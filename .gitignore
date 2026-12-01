@@ -48,3 +48,6 @@ data/
 .env
 .release-check/
 release/
+.e2e-data/
+test-results/
+playwright-report/

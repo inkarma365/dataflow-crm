@@ -9,12 +9,15 @@
     "lint": "eslint",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "user:create": "node --no-warnings scripts/create-user.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.10",
+    "better-auth": "^1.7.29",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "cn": "^0.5.2",
     "date-fns": "^4.4.0",
     "drizzle-orm": "^1.0.0-rc.6",
     "lucide-react": "^1.85.0",
