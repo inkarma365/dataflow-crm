@@ -10,6 +10,10 @@ import * as schema from "../db/schema.ts";
 export function createAuth(db: Db, extraPlugins: BetterAuthPlugin[] = []) {
   return betterAuth({
     database: drizzleAdapter(db, { provider: "sqlite", schema }),
+    // Built-in rate limiting stays on; only the e2e suite (many fast logins) turns it off.
+    ...(process.env.AUTH_RATE_LIMIT_DISABLED === "1" && {
+      rateLimit: { enabled: false },
+    }),
     emailAndPassword: { enabled: true, disableSignUp: true },
     user: {
       additionalFields: {

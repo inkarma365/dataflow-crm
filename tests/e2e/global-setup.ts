@@ -8,6 +8,7 @@ export type SeedUser = { email: string; name: string; password: string; role: "a
 /** Users created before the e2e run. Extend this list to add more. */
 export const SEED_USERS: SeedUser[] = [
   { email: "admin@test.local", name: "Admin Test", password: "Test-Password-1", role: "admin" },
+  { email: "operatore@test.local", name: "Operatore Test", password: "Test-Password-1", role: "user" },
 ];
 
 /** Seeds users into the DB; the data dir is wiped by wipe-data.mjs before the server starts. */

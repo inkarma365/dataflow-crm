@@ -31,7 +31,11 @@ export default function LoginPage() {
     });
     setPending(false);
     if (error) {
-      setError("Email o password non corretti");
+      setError(
+        error.status === 429
+          ? "Troppi tentativi, riprova tra poco"
+          : "Email o password non corretti",
+      );
       return;
     }
     router.replace("/");

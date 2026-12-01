@@ -20,6 +20,7 @@ export default defineConfig({
     reuseExistingServer: false,
     env: {
       DATA_DIR: path.resolve(process.cwd(), ".e2e-data"),
+      AUTH_RATE_LIMIT_DISABLED: "1",
       MAIL_TRANSPORT: "outbox",
       BETTER_AUTH_SECRET: "e2e-secret-e2e-secret-e2e-secret-0000",
       BETTER_AUTH_URL: baseURL,
