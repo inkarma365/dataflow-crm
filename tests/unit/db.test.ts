@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { getDb } from "@/db/client";
 import { createTestDb } from "../helpers/db";
 import { customer, device, job } from "@/db/schema";
 
@@ -40,5 +44,21 @@ describe("db", () => {
     db.insert(customer)
       .values({ id: "c1", kind: "privato", name: "Mario", createdAt: now })
       .run();
+  });
+
+  it("getDb returns the same instance", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "crm-db-"));
+    const prev = process.env.DATA_DIR;
+    const g = globalThis as { __crmDb?: unknown };
+    process.env.DATA_DIR = dir;
+    try {
+      expect(getDb()).toBe(getDb());
+    } finally {
+      (g.__crmDb as { $client: { close(): void } } | undefined)?.$client.close();
+      delete g.__crmDb;
+      if (prev === undefined) delete process.env.DATA_DIR;
+      else process.env.DATA_DIR = prev;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
