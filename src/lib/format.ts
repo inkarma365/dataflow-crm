@@ -12,3 +12,21 @@ export function formatDateTime(d: Date | string): string {
   const x = new Date(d);
   return `${dateFmt.format(x)} ${timeFmt.format(x)}`;
 }
+
+const euroFmt = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" });
+
+/** Amount in cents → "€ 1.234,50" style (it-IT). */
+export function formatEuro(cents: number): string {
+  return euroFmt.format(cents / 100);
+}
+
+/** Whole days elapsed from `from` to `now` (never negative). */
+export function daysSince(from: Date | string, now: Date = new Date()): number {
+  return Math.max(0, Math.floor((now.getTime() - new Date(from).getTime()) / 86_400_000));
+}
+
+/** "Mario Rossi" → "MR" (avatar fallback). */
+export function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? "?") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+}

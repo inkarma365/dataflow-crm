@@ -1,0 +1,55 @@
+import { cn } from "@/lib/utils";
+import { STATUS_LABELS, type Status } from "@/domain/status";
+import { URGENCY_OPTIONS, type Urgency } from "@/domain/intake";
+
+/** One tone per status (static strings so Tailwind keeps them); readable in light and dark. */
+export const STATUS_TONE: Record<Status, { badge: string; dot: string }> = {
+  preso_in_carico: { badge: "bg-slate-500/12 text-slate-700 dark:text-slate-300", dot: "bg-slate-500" },
+  in_diagnosi: { badge: "bg-violet-500/12 text-violet-700 dark:text-violet-300", dot: "bg-violet-500" },
+  preventivo_inviato: { badge: "bg-amber-500/15 text-amber-800 dark:text-amber-300", dot: "bg-amber-500" },
+  approvato: { badge: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300", dot: "bg-emerald-500" },
+  rifiutato: { badge: "bg-rose-500/12 text-rose-700 dark:text-rose-300", dot: "bg-rose-500" },
+  in_lavorazione: { badge: "bg-sky-500/12 text-sky-700 dark:text-sky-300", dot: "bg-sky-500" },
+  pronto: { badge: "bg-teal-500/15 text-teal-700 dark:text-teal-300", dot: "bg-teal-500" },
+  riconsegnato: { badge: "bg-muted text-muted-foreground", dot: "bg-muted-foreground/60" },
+  annullato: { badge: "bg-muted text-muted-foreground line-through decoration-1", dot: "bg-muted-foreground/40" },
+};
+
+export function StatusDot({ status, className }: { status: Status; className?: string }) {
+  return <span className={cn("size-2 shrink-0 rounded-full", STATUS_TONE[status].dot, className)} aria-hidden />;
+}
+
+export function StatusBadge({ status, className, ...props }: { status: Status; className?: string } & React.ComponentProps<"span">) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap",
+        STATUS_TONE[status].badge,
+        className,
+      )}
+      {...props}
+    >
+      <StatusDot status={status} />
+      {STATUS_LABELS[status]}
+    </span>
+  );
+}
+
+const URGENCY_TONE: Record<Urgency, string> = {
+  standard: "text-muted-foreground",
+  priorita: "bg-orange-500/15 text-orange-700 dark:text-orange-300",
+  emergenza: "bg-red-600 text-white dark:bg-red-500/90",
+};
+const URGENCY_LABEL = Object.fromEntries(URGENCY_OPTIONS.map((o) => [o.key, o.label])) as Record<Urgency, string>;
+
+/** Urgency badge; `standard` renders as plain muted text unless `hideStandard`. */
+export function UrgencyBadge({ urgency, hideStandard = false }: { urgency: Urgency; hideStandard?: boolean }) {
+  if (urgency === "standard") {
+    return hideStandard ? null : <span className="text-xs text-muted-foreground">Standard</span>;
+  }
+  return (
+    <span className={cn("inline-flex h-6 items-center rounded-full px-2.5 text-xs font-semibold whitespace-nowrap", URGENCY_TONE[urgency])}>
+      {URGENCY_LABEL[urgency]}
+    </span>
+  );
+}

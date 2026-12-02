@@ -1,3 +1,5 @@
+import { getMailer } from "./mailer";
+
 export type Mailer = {
   send(msg: {
     to: string;
@@ -22,18 +24,14 @@ export type Deps = {
   baseUrl: string;
 };
 
-/** Real dependencies. Mailer and notify are logging stubs until Tasks 9 / 13. */
+/** Real dependencies. `notify` is a logging stub until Task 13. */
 export function getDeps(): Deps {
   return {
     now: () => new Date(),
-    mailer: {
-      async send(msg) {
-        console.log(`[mailer:stub] to=${msg.to} subject=${msg.subject}`);
-      },
-    },
+    mailer: getMailer(),
     notify: async (p) => {
       console.log(`[notify:stub] ${p.userIds.join(",")} ${p.title}`);
     },
-    baseUrl: process.env.PUBLIC_BASE_URL ?? "http://localhost:3000",
+    baseUrl: (process.env.PUBLIC_BASE_URL ?? "http://localhost:3000").replace(/\/+$/, ""),
   };
 }

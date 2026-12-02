@@ -18,12 +18,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { clearIntakeDrafts } from "@/domain/intake";
 import { signOut } from "@/lib/auth-client";
+import { initials } from "@/lib/format";
 import { SECONDARY_NAV, type ShellUser } from "./nav-items";
-
-export function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  return ((parts[0]?.[0] ?? "?") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
-}
 
 export function UserAvatar({ name, className }: { name: string; className?: string }) {
   return (

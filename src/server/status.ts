@@ -1,0 +1,195 @@
+import { asc, eq } from "drizzle-orm";
+import { z } from "@/lib/zod-it";
+import type { Db } from "@/db/client";
+import { customer, device, EMAIL_STATUSES, job, jobDevice, statusEvent } from "@/db/schema";
+import { deviceTypeLabel } from "@/domain/intake";
+import { buildWhatsAppUrl } from "@/domain/phone";
+import { isTerminal, STATUS_LABELS, STATUSES, type Status } from "@/domain/status";
+import { renderTemplate } from "@/domain/templates";
+import { formatEuro } from "@/lib/format";
+import type { Deps } from "@/server/deps";
+import { UserError } from "@/server/errors";
+import { getSettings } from "@/server/settings";
+
+export type EmailStatus = (typeof EMAIL_STATUSES)[number];
+export type StatusEvent = typeof statusEvent.$inferSelect;
+
+export type ChangeStatusInput = {
+  jobId: string;
+  to: Status;
+  /** null for changes made by the customer (public quote page). */
+  byUserId: string | null;
+  byCustomer?: boolean;
+  sendEmail: boolean;
+  /** Replaces the status template's subject/body (used by sendQuote); placeholders still rendered. */
+  emailOverride?: { subject: string; body: string };
+};
+
+export type ChangeStatusResult = { event: StatusEvent; whatsappUrl: string | null; emailStatus: EmailStatus };
+
+const STATUS_KEYS = STATUSES.map((s) => s.key) as [Status, ...Status[]];
+
+const inputSchema = z.object({
+  jobId: z.string().min(1),
+  to: z.enum(STATUS_KEYS, { error: "Stato non valido" }),
+  byUserId: z.string().nullable(),
+  byCustomer: z.boolean().optional(),
+  sendEmail: z.boolean(),
+  emailOverride: z.object({ subject: z.string(), body: z.string() }).optional(),
+});
+
+type DeviceLike = { type: string; brand: string | null; model: string | null };
+
+/**
+ * "HDD WD Blue" for one device; "NAS (4 dischi)" for several of one type;
+ * otherwise the distinct type labels joined by ", ".
+ */
+export function describeDevices(devs: DeviceLike[]): string {
+  if (devs.length === 0) return "dispositivo";
+  if (devs.length === 1) {
+    const d = devs[0];
+    return [deviceTypeLabel(d.type), d.brand, d.model].filter(Boolean).join(" ");
+  }
+  const types = [...new Set(devs.map((d) => d.type))];
+  if (types.length === 1) return `${deviceTypeLabel(types[0])} (${devs.length} dischi)`;
+  return types.map(deviceTypeLabel).join(", ");
+}
+
+export type JobMessageContext = {
+  job: typeof job.$inferSelect;
+  customer: typeof customer.$inferSelect;
+  /** Template placeholders: cliente, codice, dispositivo, link, azienda, importo, stato. */
+  vars: Record<string, string>;
+};
+
+/**
+ * Everything a customer message about a job needs. Never includes the RD secret or internal notes.
+ * `{{link}}` is the public status page `<baseUrl>/s/<publicToken>`.
+ */
+export function jobMessageContext(db: Db, jobId: string, baseUrl: string): JobMessageContext | null {
+  const row = db
+    .select({ job, customer })
+    .from(job)
+    .innerJoin(customer, eq(customer.id, job.customerId))
+    .where(eq(job.id, jobId))
+    .get();
+  if (!row) return null;
+  const devs = db
+    .select({ type: device.type, brand: device.brand, model: device.model })
+    .from(jobDevice)
+    .innerJoin(device, eq(device.id, jobDevice.deviceId))
+    .where(eq(jobDevice.jobId, jobId))
+    .orderBy(asc(jobDevice.position))
+    .all();
+  const settings = getSettings(db);
+  const c = row.customer;
+  return {
+    job: row.job,
+    customer: c,
+    vars: {
+      cliente: c.kind === "azienda" && c.companyName ? c.companyName : c.name,
+      codice: row.job.code,
+      dispositivo: describeDevices(devs),
+      link: `${baseUrl.replace(/\/+$/, "")}/s/${row.job.publicToken}`,
+      azienda: settings.company.name,
+      importo: row.job.quoteAmountCents == null ? "" : formatEuro(row.job.quoteAmountCents),
+      stato: STATUS_LABELS[row.job.status],
+    },
+  };
+}
+
+/** wa.me link with the WhatsApp template of `status`, or null when the phone is missing/invalid. */
+export function statusWhatsAppUrl(db: Db, jobId: string, status: Status, baseUrl: string): string | null {
+  const ctx = jobMessageContext(db, jobId, baseUrl);
+  if (!ctx) return null;
+  const tpl = getSettings(db).templates[status];
+  return buildWhatsAppUrl(ctx.customer.phone, renderTemplate(tpl.whatsapp, { ...ctx.vars, stato: STATUS_LABELS[status] }));
+}
+
+/**
+ * Changes the job status: status_event + statusChangedAt, secret cleared on terminal states,
+ * then the customer email (template enabled + sendEmail + customer email). A failed send
+ * leaves the change in place with emailStatus "errore".
+ */
+export async function changeStatus(db: Db, rawInput: ChangeStatusInput, deps: Deps): Promise<ChangeStatusResult> {
+  const input = inputSchema.parse(rawInput);
+  const now = deps.now();
+  const settings = getSettings(db);
+  const tpl = settings.templates[input.to];
+  const emailEnabled = input.emailOverride ? true : tpl.emailEnabled;
+
+  const { event, email } = db.transaction((tx) => {
+    const current = tx
+      .select({ status: job.status, email: customer.email })
+      .from(job)
+      .innerJoin(customer, eq(customer.id, job.customerId))
+      .where(eq(job.id, input.jobId))
+      .get();
+    if (!current) throw new UserError("Pratica non trovata");
+    if (current.status === input.to) throw new UserError("La pratica è già in questo stato");
+    const to = current.email?.trim() || null;
+    const willSend = !!to && input.sendEmail && emailEnabled;
+    // "errore" until the send succeeds: a crash mid-send never claims the email went out
+    const emailStatus: EmailStatus = !to ? "non_inviata_no_email" : willSend ? "errore" : "disattivata";
+    tx.update(job)
+      .set({
+        status: input.to,
+        statusChangedAt: now,
+        updatedAt: now,
+        ...(isTerminal(input.to) ? { secretEnc: null } : {}),
+      })
+      .where(eq(job.id, input.jobId))
+      .run();
+    const ev = tx
+      .insert(statusEvent)
+      .values({
+        id: crypto.randomUUID(),
+        jobId: input.jobId,
+        from: current.status,
+        to: input.to,
+        byUserId: input.byUserId,
+        byCustomer: input.byCustomer ?? false,
+        at: now,
+        emailStatus,
+      })
+      .returning()
+      .get();
+    return { event: ev, email: willSend ? to : null };
+  });
+
+  const ctx = jobMessageContext(db, input.jobId, deps.baseUrl)!;
+  let finalEvent = event;
+  if (email) {
+    const subject = input.emailOverride?.subject ?? tpl.subject;
+    const body = input.emailOverride?.body ?? tpl.body;
+    let sent: EmailStatus = "errore";
+    try {
+      await deps.mailer.send({
+        to: email,
+        subject: renderTemplate(subject, ctx.vars),
+        text: renderTemplate(body, ctx.vars),
+      });
+      sent = "inviata";
+    } catch (e) {
+      console.error(`[status] invio email non riuscito per ${ctx.job.code}:`, e instanceof Error ? e.message : e);
+    }
+    if (sent !== event.emailStatus) {
+      finalEvent = db
+        .update(statusEvent)
+        .set({ emailStatus: sent })
+        .where(eq(statusEvent.id, event.id))
+        .returning()
+        .get()!;
+    }
+  }
+  const whatsappUrl = buildWhatsAppUrl(ctx.customer.phone, renderTemplate(tpl.whatsapp, ctx.vars));
+  return { event: finalEvent, whatsappUrl, emailStatus: finalEvent.emailStatus };
+}
+
+/** Records the first click on "Avvisa su WhatsApp" for a status event. */
+export function markWhatsAppClicked(db: Db, eventId: string, now: Date = new Date()): void {
+  const ev = db.select({ at: statusEvent.whatsappClickedAt }).from(statusEvent).where(eq(statusEvent.id, eventId)).get();
+  if (!ev) throw new UserError("Evento non trovato");
+  if (ev.at) return;
+  db.update(statusEvent).set({ whatsappClickedAt: now }).where(eq(statusEvent.id, eventId)).run();
+}

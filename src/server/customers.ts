@@ -1,7 +1,7 @@
 import { z } from "@/lib/zod-it";
-import { desc, eq, or, sql } from "drizzle-orm";
+import { count, desc, eq, inArray, max, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { customer } from "@/db/schema";
+import { customer, job } from "@/db/schema";
 
 export type Customer = typeof customer.$inferSelect;
 
@@ -108,4 +108,38 @@ export function findCustomers(db: Db, q: string, limit = 10): Customer[] {
     .orderBy(desc(customer.createdAt), customer.name)
     .limit(limit)
     .all();
+}
+
+export type CustomerListRow = Customer & { jobCount: number; openJobs: number; lastJobAt: Date | null };
+
+/**
+ * Customers page: the most recent customers (or the `findCustomers` matches for `q`)
+ * with job counts across both workspaces.
+ */
+export function listCustomers(db: Db, q = "", limit = 100): CustomerListRow[] {
+  const list = q.trim()
+    ? findCustomers(db, q, limit)
+    : db.select().from(customer).orderBy(desc(customer.createdAt), customer.name).limit(limit).all();
+  if (list.length === 0) return [];
+  const stats = db
+    .select({
+      customerId: job.customerId,
+      jobCount: count(),
+      openJobs: sql<number>`sum(case when ${job.status} in ('riconsegnato', 'annullato') then 0 else 1 end)`,
+      lastJobAt: max(job.createdAt),
+    })
+    .from(job)
+    .where(
+      inArray(
+        job.customerId,
+        list.map((c) => c.id),
+      ),
+    )
+    .groupBy(job.customerId)
+    .all();
+  const by = new Map(stats.map((s) => [s.customerId, s]));
+  return list.map((c) => {
+    const s = by.get(c.id);
+    return { ...c, jobCount: s?.jobCount ?? 0, openJobs: Number(s?.openJobs ?? 0), lastJobAt: s?.lastJobAt ?? null };
+  });
 }

@@ -1,0 +1,174 @@
+"use client";
+
+import { Loader2, Search, User } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { StatusBadge } from "@/components/job/status-badge";
+import {
+  Command,
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import { useHydrated } from "@/hooks/use-hydrated";
+import { cn } from "@/lib/utils";
+import type { SearchResult } from "@/server/search";
+import { searchAction } from "@/app/(app)/actions";
+import { WS_DOT } from "./nav-items";
+
+const OpenSearch = createContext<() => void>(() => {});
+
+const EMPTY: SearchResult = { jobs: [], customers: [] };
+
+/**
+ * Global search (⌘K / Ctrl+K, or the header buttons). One dialog for the whole app shell;
+ * triggers call `useOpenSearch()`. Renders a `data-hydrated` marker once interactive.
+ */
+export function SearchProvider({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const hydrated = useHydrated();
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey) && !e.altKey) {
+        e.preventDefault();
+        setOpen((o) => !o);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  return (
+    <OpenSearch.Provider value={() => setOpen(true)}>
+      {children}
+      <span hidden data-hydrated={hydrated} />
+      {open && <SearchDialog onClose={() => setOpen(false)} />}
+    </OpenSearch.Provider>
+  );
+}
+
+export const useOpenSearch = () => useContext(OpenSearch);
+
+function SearchDialog({ onClose }: { onClose: () => void }) {
+  const router = useRouter();
+  const [q, setQ] = useState("");
+  const [result, setResult] = useState<{ q: string; data: SearchResult }>({ q: "", data: EMPTY });
+  const seq = useRef(0);
+  const term = q.trim();
+  const loading = term.length >= 2 && result.q !== term;
+
+  useEffect(() => {
+    if (term.length < 2) return;
+    const n = ++seq.current;
+    const t = setTimeout(() => {
+      searchAction(term)
+        .then((data) => {
+          if (n === seq.current) setResult({ q: term, data });
+        })
+        .catch(() => {
+          if (n === seq.current) setResult({ q: term, data: EMPTY });
+        });
+    }, 180);
+    return () => clearTimeout(t);
+  }, [term]);
+
+  const go = (href: string) => {
+    onClose();
+    router.push(href);
+  };
+  const data = term.length >= 2 && result.q === term ? result.data : EMPTY;
+
+  return (
+    <CommandDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Cerca"
+      description="Cerca pratiche e clienti per codice, seriale, nome o telefono"
+      className="top-4 sm:top-1/4"
+    >
+      {/* results come from the server already ranked: no client-side filtering */}
+      <Command shouldFilter={false}>
+        <CommandInput
+          value={q}
+          onValueChange={setQ}
+          placeholder="Codice, seriale, nome, telefono…"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+        <CommandList className="max-h-[min(60dvh,26rem)]">
+          {term.length < 2 ? (
+            <p className="px-3 py-6 text-center text-sm text-muted-foreground">Scrivi almeno 2 caratteri.</p>
+          ) : loading ? (
+            <p className="flex items-center justify-center gap-2 px-3 py-6 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" aria-hidden /> Ricerca…
+            </p>
+          ) : (
+            <CommandEmpty>Nessun risultato per «{term}».</CommandEmpty>
+          )}
+          {data.jobs.length > 0 && (
+            <CommandGroup heading="Pratiche">
+              {data.jobs.map((j) => (
+                <CommandItem key={j.id} value={`job-${j.id}`} onSelect={() => go(`/pratiche/${j.id}`)} className="min-h-11 gap-3">
+                  <span className={cn("size-2 shrink-0 rounded-full", WS_DOT[j.workspace])} aria-hidden />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-mono text-sm font-medium">{j.code}</span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {j.customer} · {j.devices}
+                    </span>
+                  </span>
+                  <StatusBadge status={j.status} className="hidden h-5 px-2 sm:inline-flex" />
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+          {data.customers.length > 0 && (
+            <CommandGroup heading="Clienti">
+              {data.customers.map((c) => (
+                <CommandItem key={c.id} value={`customer-${c.id}`} onSelect={() => go(`/clienti/${c.id}`)} className="min-h-11 gap-3">
+                  <User className="size-4 text-muted-foreground" aria-hidden />
+                  <span className="truncate">{c.name}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+        </CommandList>
+      </Command>
+    </CommandDialog>
+  );
+}
+
+/** Desktop header search field (opens the dialog). */
+export function SearchBarButton() {
+  const open = useOpenSearch();
+  return (
+    <button
+      type="button"
+      onClick={open}
+      className="flex h-9 w-full max-w-sm items-center gap-2 rounded-md border bg-muted/40 px-3 text-sm text-muted-foreground transition-colors hover:bg-muted"
+    >
+      <Search className="size-4" aria-hidden />
+      <span className="flex-1 text-left">Cerca pratiche, clienti…</span>
+      <kbd className="rounded border bg-background px-1.5 font-mono text-[11px]">Ctrl K</kbd>
+    </button>
+  );
+}
+
+/** Mobile top bar icon. */
+export function SearchIconButton() {
+  const open = useOpenSearch();
+  return (
+    <button
+      type="button"
+      aria-label="Cerca"
+      onClick={open}
+      className="flex size-11 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"
+    >
+      <Search className="size-5" aria-hidden />
+    </button>
+  );
+}

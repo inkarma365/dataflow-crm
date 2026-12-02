@@ -1,0 +1,106 @@
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { and, asc, eq } from "drizzle-orm";
+import type { Db } from "@/db/client";
+import { ATTACHMENT_KINDS, attachment, job } from "@/db/schema";
+import { UserError } from "@/server/errors";
+
+export type Attachment = typeof attachment.$inferSelect;
+export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+export const ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024;
+export const ATTACHMENT_MIMES = {
+  "image/webp": "webp",
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "application/pdf": "pdf",
+} as const;
+export type AttachmentMime = keyof typeof ATTACHMENT_MIMES;
+
+export class AttachmentError extends UserError {
+  constructor(message: string) {
+    super(message);
+    this.name = "AttachmentError";
+  }
+}
+
+/** `${DATA_DIR}/uploads` (never under public/). */
+export function uploadsDir(): string {
+  return path.join(path.resolve(/*turbopackIgnore: true*/ process.env.DATA_DIR ?? "./data"), "uploads");
+}
+
+const startsWith = (b: Buffer, bytes: number[], offset = 0) => bytes.every((x, i) => b[offset + i] === x);
+
+/** The bytes must really be what the declared mime says (files are served with that mime). */
+function matchesMagic(b: Buffer, mime: AttachmentMime): boolean {
+  switch (mime) {
+    case "image/jpeg":
+      return startsWith(b, [0xff, 0xd8, 0xff]);
+    case "image/png":
+      return startsWith(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case "image/webp":
+      return b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP";
+    case "application/pdf":
+      return b.toString("latin1", 0, 5) === "%PDF-";
+  }
+}
+
+const isMime = (m: string): m is AttachmentMime => Object.hasOwn(ATTACHMENT_MIMES, m);
+
+/**
+ * Stores a file in `${DATA_DIR}/uploads/<jobId>/<uuid>.<ext>` and records it.
+ * Accepts webp/jpeg/png/pdf up to 8 MB; the stored `path` is relative to the uploads dir.
+ */
+export function saveAttachment(
+  db: Db,
+  input: { jobId: string; kind: AttachmentKind; file: { buffer: Buffer; mime: string } },
+  byUserId: string,
+  now: Date = new Date(),
+): Attachment {
+  const { buffer, mime } = input.file;
+  if (!ATTACHMENT_KINDS.includes(input.kind)) throw new AttachmentError("Tipo di allegato non valido");
+  if (!isMime(mime) || !matchesMagic(buffer, mime)) {
+    throw new AttachmentError("Formato non supportato: usa JPG, PNG, WebP o PDF");
+  }
+  if (buffer.length === 0) throw new AttachmentError("Il file è vuoto");
+  if (buffer.length > ATTACHMENT_MAX_BYTES) throw new AttachmentError("File troppo grande (massimo 8 MB)");
+  if (!db.select({ id: job.id }).from(job).where(eq(job.id, input.jobId)).get()) {
+    throw new UserError("Pratica non trovata");
+  }
+  const id = crypto.randomUUID();
+  const rel = `${input.jobId}/${id}.${ATTACHMENT_MIMES[mime]}`;
+  const abs = path.join(uploadsDir(), input.jobId, `${id}.${ATTACHMENT_MIMES[mime]}`);
+  mkdirSync(/*turbopackIgnore: true*/ path.dirname(abs), { recursive: true });
+  writeFileSync(/*turbopackIgnore: true*/ abs, buffer);
+  try {
+    return db
+      .insert(attachment)
+      .values({ id, jobId: input.jobId, kind: input.kind, path: rel, mime, size: buffer.length, createdById: byUserId, createdAt: now })
+      .returning()
+      .get();
+  } catch (e) {
+    try {
+      unlinkSync(/*turbopackIgnore: true*/ abs);
+    } catch {}
+    throw e;
+  }
+}
+
+/** The attachment row and its absolute path (null if unknown or the path escapes the uploads dir). */
+export function readAttachment(db: Db, id: string): { attachment: Attachment; absPath: string } | null {
+  const row = db.select().from(attachment).where(eq(attachment.id, id)).get();
+  if (!row) return null;
+  const base = uploadsDir();
+  const absPath = path.join(base, ...row.path.split("/"));
+  if (!absPath.startsWith(base + path.sep)) return null;
+  return { attachment: row, absPath };
+}
+
+export function listAttachments(db: Db, jobId: string, kind?: AttachmentKind): Attachment[] {
+  return db
+    .select()
+    .from(attachment)
+    .where(kind ? and(eq(attachment.jobId, jobId), eq(attachment.kind, kind)) : eq(attachment.jobId, jobId))
+    .orderBy(asc(attachment.createdAt))
+    .all();
+}

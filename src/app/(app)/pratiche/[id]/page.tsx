@@ -1,44 +1,143 @@
-import { asc, eq } from "drizzle-orm";
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import type { ReactNode } from "react";
+import { DevicesCard } from "@/components/job/devices";
+import { JobHeader } from "@/components/job/header";
+import { LinkedJobs } from "@/components/job/linked-jobs";
+import { NoteComposer } from "@/components/job/notes";
+import { PhotosCard } from "@/components/job/photos";
+import { SecretReveal } from "@/components/job/secret-reveal";
+import { Timeline } from "@/components/job/timeline";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getDb } from "@/db/client";
-import { customer, device, job, jobDevice } from "@/db/schema";
-import { DEVICE_TYPES } from "@/domain/catalog";
-import { diskLabel } from "@/domain/intake";
+import { INTAKE_MODE_OPTIONS } from "@/domain/intake";
+import { isTerminal } from "@/domain/status";
 import { requireUser } from "@/lib/session";
+import { getDeps } from "@/server/deps";
+import { loadJobPage, type JobPageData } from "@/server/job-page";
 
-// Placeholder: Task 9 replaces it with the full job page.
+export const metadata: Metadata = { title: "Pratica · Dataflow CRM" };
+
+function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between gap-2">
+        <CardTitle className="font-semibold">
+          <h2>{title}</h2>
+        </CardTitle>
+        {action}
+      </CardHeader>
+      <CardContent>{children}</CardContent>
+    </Card>
+  );
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-0.5 sm:grid-cols-[11rem_1fr] sm:gap-3">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 break-words whitespace-pre-wrap">{children}</dd>
+    </div>
+  );
+}
+
+function ProblemCard({ data }: { data: JobPageData }) {
+  const { job } = data;
+  const rd = job.workspace === "rd";
+  const mode = INTAKE_MODE_OPTIONS.find((o) => o.key === job.intakeMode)?.label ?? job.intakeMode;
+  return (
+    <div className="space-y-3 text-sm">
+      {job.symptoms.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {job.symptoms.map((s) => (
+            <span key={s} className="rounded-full border px-2.5 py-0.5 text-xs">
+              {s}
+            </span>
+          ))}
+        </div>
+      )}
+      <p className="break-words whitespace-pre-wrap">{job.description}</p>
+      <dl className="space-y-3 border-t pt-3">
+        {rd && job.priorityData && <Row label="Dati prioritari">{job.priorityData}</Row>}
+        {rd && job.destinationMedia && <Row label="Supporto di destinazione">{job.destinationMedia}</Row>}
+        {rd && (
+          <Row label="Password / cifratura">
+            {job.hasSecret ? (
+              <SecretReveal jobId={job.id} />
+            ) : (
+              <span className="text-muted-foreground">
+                {isTerminal(job.status) ? "Cancellata alla chiusura della pratica" : "Non indicata"}
+              </span>
+            )}
+          </Row>
+        )}
+        {job.accessories && <Row label="Accessori">{job.accessories}</Row>}
+        {job.visualCondition && <Row label="Condizioni visive">{job.visualCondition}</Row>}
+        <Row label="Ingresso">
+          {mode}
+          {job.tracking && <span className="ml-2 font-mono text-muted-foreground">{job.tracking}</span>}
+        </Row>
+      </dl>
+    </div>
+  );
+}
+
+/**
+ * Job page. `?stampa=1` / `?firma=1` (from the intake) are ignored here for now:
+ * Tasks 11 (receipt/labels) and 12 (signature) hook into them.
+ */
 export default async function PraticaPage({ params }: { params: Promise<{ id: string }> }) {
   await requireUser();
   const { id } = await params;
-  const db = getDb();
-  const row = db
-    .select({ code: job.code, workspace: job.workspace, customerName: customer.name })
-    .from(job)
-    .innerJoin(customer, eq(customer.id, job.customerId))
-    .where(eq(job.id, id))
-    .get();
-  if (!row) notFound();
-  const devices = db
-    .select({ id: device.id, type: device.type, serial: device.serial, position: jobDevice.position })
-    .from(jobDevice)
-    .innerJoin(device, eq(device.id, jobDevice.deviceId))
-    .where(eq(jobDevice.jobId, id))
-    .orderBy(asc(jobDevice.position))
-    .all();
-  const many = devices.length > 1;
+  const data = loadJobPage(getDb(), id, getDeps().baseUrl);
+  if (!data) notFound();
+  const { job } = data;
+
   return (
-    <div className="space-y-4">
-      <h1 className="font-mono text-2xl font-semibold tracking-tight">{row.code}</h1>
-      <p className="text-muted-foreground">{row.customerName}</p>
-      <ul className="space-y-1">
-        {devices.map((d, i) => (
-          <li key={d.id} className="text-sm">
-            {many && <span className="mr-2 text-muted-foreground">{diskLabel((d.position ?? i + 1) - 1)}</span>}
-            {DEVICE_TYPES[row.workspace].find((t) => t.key === d.type)?.label ?? d.type} ·{" "}
-            <span className="font-mono">{d.serial}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <>
+      <JobHeader data={data} />
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
+        <div className="min-w-0 space-y-4">
+          <Section title={data.devices.length > 1 ? `Dispositivi (${data.devices.length})` : "Dispositivo"}>
+            <DevicesCard devices={data.devices} />
+          </Section>
+          <Section title="Problema">
+            <ProblemCard data={data} />
+          </Section>
+
+          {/* SLOT Task 10: <QuoteCard … /> (preventivo) mounts here, between Problema and Foto. */}
+
+          <Card>
+            <CardContent>
+              <PhotosCard jobId={job.id} photos={data.photos} />
+            </CardContent>
+          </Card>
+          <Section title="Cronologia e note">
+            <div className="space-y-6">
+              <NoteComposer jobId={job.id} />
+              <Timeline items={data.timeline} />
+            </div>
+          </Section>
+        </div>
+
+        <aside className="min-w-0 space-y-4">
+          <Section title="Assegnata a">
+            {data.assignees.length ? (
+              <p className="text-sm">{data.assignees.map((a) => a.name).join(", ")}</p>
+            ) : (
+              <p className="text-sm text-muted-foreground">Nessuno</p>
+            )}
+          </Section>
+
+          {/* SLOT Task 11: documenti (ricevuta, etichette) · SLOT Task 12: firma — mount here. */}
+
+          {(data.linked.length > 0 || job.workspace === "rd") && (
+            <Section title="Pratiche collegate">
+              <LinkedJobs jobId={job.id} workspace={job.workspace} linked={data.linked} />
+            </Section>
+          )}
+        </aside>
+      </div>
+    </>
   );
 }
