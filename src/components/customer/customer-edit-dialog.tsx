@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { customerFormPayload, type CustomerFormValues } from "@/domain/customer-form";
 import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -29,17 +30,7 @@ export type EditableCustomer = {
   privacyAcceptedAt: Date | null;
 };
 
-type Form = {
-  kind: "privato" | "azienda";
-  name: string;
-  companyName: string;
-  taxCode: string;
-  phone: string;
-  email: string;
-  address: string;
-  notes: string;
-  privacyAccepted: boolean;
-};
+type Form = CustomerFormValues;
 
 const toForm = (c: EditableCustomer): Form => ({
   kind: c.kind,
@@ -91,6 +82,9 @@ export function CustomerEditDialog({ customer, compact = false }: { customer: Ed
 
 function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone: () => void }) {
   const router = useRouter();
+  // the consent as it was when the dialog opened: a page refresh meanwhile must not turn the
+  // untouched checkbox into a change (fix N-2)
+  const [opened] = useState(() => customer.privacyAcceptedAt);
   const [f, setF] = useState<Form>(() => toForm(customer));
   const [error, setError] = useState<{ field: CustomerFormField | null; message: string } | null>(null);
   const [pending, start] = useTransition();
@@ -108,15 +102,7 @@ function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone
     e.preventDefault();
     setError(null);
     start(async () => {
-      // a private customer has no company name (the field is hidden, its value must not linger);
-      // the consent only when the operator changed the checkbox: an untouched (possibly stale) box
-      // never revokes a consent recorded meanwhile, e.g. by the customer signing the receipt
-      const { privacyAccepted, ...fields } = f;
-      const r = await updateCustomerAction(customer.id, {
-        ...fields,
-        companyName: azienda ? f.companyName : "",
-        ...(privacyAccepted !== !!customer.privacyAcceptedAt ? { privacyAccepted } : {}),
-      });
+      const r = await updateCustomerAction(customer.id, customerFormPayload(f, !!opened));
       if (!r.ok) {
         setError({ field: r.field, message: r.error });
         if (r.field) document.getElementById(id(r.field))?.focus();
@@ -210,10 +196,10 @@ function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone
         </div>
         <p className="mt-1 pl-8 text-xs text-muted-foreground">
           {f.privacyAccepted
-            ? customer.privacyAcceptedAt
-              ? `Acquisito il ${formatDate(customer.privacyAcceptedAt)}. Togli la spunta per revocarlo.`
+            ? opened
+              ? `Acquisito il ${formatDate(opened)}. Togli la spunta per revocarlo.`
               : "Verrà registrato con la data di oggi."
-            : customer.privacyAcceptedAt
+            : opened
               ? "Il consenso verrà revocato."
               : "Si registra anche quando il cliente firma la ricevuta."}
         </p>

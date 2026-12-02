@@ -139,6 +139,28 @@ describe("proxy: public POST body cap", () => {
     const post = proxy(req("/pratiche/x.png", { method: "POST", headers: { "content-length": "10", "next-action": "abc" } }));
     expect(post.headers.get("location")).toMatch(/\/login/);
   });
+
+  it("a GET to a static-looking path still drops a forged client-IP header (fix N-1)", () => {
+    const names = (res: Response) => (res.headers.get("x-middleware-override-headers") ?? "").split(",");
+    const prev = process.env.TRUSTED_PROXY_HOPS;
+    try {
+      process.env.TRUSTED_PROXY_HOPS = "0";
+      for (const method of ["GET", "HEAD"]) {
+        const res = proxy(req("/api/auth/x.png", { method, headers: { [TRUSTED_IP_HEADER]: "6.6.6.6" } }));
+        expect(res.headers.get("location")).toBeNull();
+        // headers explicitly overridden (a plain next() would pass the client's copy through)
+        expect(res.headers.get("x-middleware-override-headers"), method).not.toBeNull();
+        expect(names(res), method).not.toContain(TRUSTED_IP_HEADER);
+        expect(res.headers.get(`x-middleware-request-${TRUSTED_IP_HEADER}`)).toBeNull();
+      }
+      delete process.env.TRUSTED_PROXY_HOPS;
+      const res = proxy(req("/api/auth/x.png", { headers: { "x-real-ip": "198.51.100.2", [TRUSTED_IP_HEADER]: "6.6.6.6" } }));
+      expect(res.headers.get(`x-middleware-request-${TRUSTED_IP_HEADER}`)).toBe("198.51.100.2");
+    } finally {
+      if (prev === undefined) delete process.env.TRUSTED_PROXY_HOPS;
+      else process.env.TRUSTED_PROXY_HOPS = prev;
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------------------------

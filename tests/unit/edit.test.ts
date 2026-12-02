@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
 import { assignmentRule, customer as customerTable, job, jobAssignee, note, user } from "@/db/schema";
+import { customerFormPayload } from "@/domain/customer-form";
 import { describeJobChanges } from "@/domain/job-changes";
 import { createCustomer, customerFormInput, updateCustomer } from "@/server/customers";
 import { UserError } from "@/server/errors";
@@ -334,6 +335,32 @@ describe("customer form: privacy sent only when changed (fix M-4)", () => {
     updateCustomer(s.db, s.customer.id, { name: "Mario Rossi", phone: "333 1234567", privacyAccepted: true }, new Date(T0)); // the signature
     const c = updateCustomer(s.db, s.customer.id, customerFormInput(stale));
     expect(c.email).toBe("nuova@example.com");
+    expect(c.privacyAcceptedAt?.getTime()).toBe(T0);
+  });
+});
+
+describe("customer dialog payload (fix N-2)", () => {
+  const form = { kind: "privato" as const, name: "Mario Rossi", companyName: "ACME", taxCode: "", phone: "333 1234567", email: "", address: "", notes: "", privacyAccepted: false };
+
+  it("compares the checkbox with the value captured when the dialog opened, not with fresher data", () => {
+    // opened without consent, untouched: nothing sent even if the customer signed meanwhile
+    expect("privacyAccepted" in customerFormPayload(form, false)).toBe(false);
+    // opened with consent, unchecked by the operator: revocation sent
+    expect(customerFormPayload(form, true).privacyAccepted).toBe(false);
+    expect(customerFormPayload({ ...form, privacyAccepted: true }, false).privacyAccepted).toBe(true);
+    expect("privacyAccepted" in customerFormPayload({ ...form, privacyAccepted: true }, true)).toBe(false);
+  });
+
+  it("a private customer sends no company name", () => {
+    expect(customerFormPayload(form, false).companyName).toBe("");
+    expect(customerFormPayload({ ...form, kind: "azienda" }, false).companyName).toBe("ACME");
+  });
+
+  it("an untouched stale form does not revoke a consent recorded after it opened", () => {
+    const s = setup();
+    const payload = customerFormPayload({ ...form, email: "nuova@example.com" }, false); // opened before the signature
+    updateCustomer(s.db, s.customer.id, { name: "Mario Rossi", phone: "333 1234567", privacyAccepted: true }, new Date(T0)); // signature
+    const c = updateCustomer(s.db, s.customer.id, customerFormInput(payload));
     expect(c.privacyAcceptedAt?.getTime()).toBe(T0);
   });
 });

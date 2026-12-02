@@ -7,9 +7,10 @@ import { type NextRequest, NextResponse } from "next/server";
 // Optimistic check only: real authorisation is requireUser()/requireAdmin().
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
-  // static files (public/, icons) are served as before; any other method still goes through the checks
+  // static files (public/, icons) skip the checks below; any other method still goes through them.
+  // forward(): even here the client-IP header is overwritten or dropped (/api/auth/x.png reaches Better Auth)
   if ((request.method === "GET" || request.method === "HEAD") && STATIC_FILE.test(pathname)) {
-    return NextResponse.next();
+    return forward(request);
   }
   // unauthenticated public actions: refuse oversized bodies before they are read
   if (publicPostTooLarge(request.method, pathname, request.headers.get("content-length"))) {
