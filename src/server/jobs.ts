@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { z } from "zod";
+import { z } from "@/lib/zod-it";
 import { eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { assignmentRule, customer, device, job, jobAssignee, jobDevice, statusEvent } from "@/db/schema";
@@ -10,13 +10,23 @@ import { matchAssignees, type Rule } from "@/domain/rules";
 import { isNoSerial, normalizeSerial } from "@/domain/serial";
 import { getActiveUserIds } from "@/server/active-users";
 import type { Deps } from "@/server/deps";
-import { DuplicateSerialError, intakeDevice, resolveDevice, type IntakeDevice } from "@/server/devices";
+import { DuplicateSerialError, InvalidSerialError, intakeDevice, resolveDevice, type IntakeDevice } from "@/server/devices";
 import { getSecretsKey } from "@/server/secrets";
 import { nextSequence } from "@/server/sequences";
 
 export { getActiveUserIds };
 export type { IntakeDevice };
 export type Job = typeof job.$inferSelect;
+
+/** A business-rule failure tied to one input field (`null` = whole form). Message in Italian. */
+export class IntakeFieldError extends Error {
+  field: string | null;
+  constructor(field: string | null, message: string) {
+    super(message);
+    this.name = "IntakeFieldError";
+    this.field = field;
+  }
+}
 
 const optText = z
   .string()
@@ -30,7 +40,7 @@ const URG = ["standard", "priorita", "emergenza"] as const;
 export const intakeInput = z
   .object({
     workspace: z.enum(WS),
-    customerId: z.string().min(1),
+    customerId: z.string({ error: "Seleziona o crea un cliente" }).min(1, "Seleziona o crea un cliente"),
     devices: z.array(intakeDevice).min(1, "Aggiungi almeno un dispositivo"),
     category: optText,
     symptoms: z.array(z.string()).default([]),
@@ -43,7 +53,7 @@ export const intakeInput = z
     intakeMode: z.enum(["banco", "corriere"]),
     tracking: optText,
     urgency: z.enum(URG),
-    linkedJobId: z.string().optional(),
+    linkedJobId: optText,
   })
   .superRefine((v, ctx) => {
     const allowed = DEVICE_TYPES[v.workspace].map((t) => t.key);
@@ -145,7 +155,10 @@ export function createJob(
   const result = db.transaction((txn) => {
     const tx = asDb(txn);
     const cust = tx.select().from(customer).where(eq(customer.id, input.customerId)).get();
-    if (!cust) throw new Error("Cliente non trovato");
+    if (!cust) throw new IntakeFieldError("customerId", "Cliente non trovato");
+    if (input.linkedJobId && !tx.select({ id: job.id }).from(job).where(eq(job.id, input.linkedJobId)).get()) {
+      throw new IntakeFieldError("linkedJobId", "La pratica collegata non esiste");
+    }
 
     const deviceIds: string[] = [];
     const types: string[] = [];
@@ -154,14 +167,14 @@ export function createJob(
       try {
         deviceIds.push(resolveDevice(tx, d, now).deviceId);
       } catch (e) {
-        if (e instanceof DuplicateSerialError) e.deviceIndex = i;
+        if (e instanceof DuplicateSerialError || e instanceof InvalidSerialError) e.deviceIndex = i;
         throw e;
       }
       types.push(d.type);
       positions.push(d.position ?? i + 1);
     });
     if (new Set(deviceIds).size !== deviceIds.length) {
-      throw new Error("Dispositivo ripetuto nella stessa pratica");
+      throw new IntakeFieldError(null, "Dispositivo ripetuto nella stessa pratica");
     }
 
     const n = nextSequence(tx, `job:${WORKSPACES[ws].prefix}:${romeYear(now)}`);
@@ -272,7 +285,12 @@ export function updateJobDetails(
     if (p.visualCondition !== undefined) set.visualCondition = emptyToNull(p.visualCondition);
     if (p.intakeMode !== undefined) set.intakeMode = p.intakeMode;
     if (p.tracking !== undefined) set.tracking = emptyToNull(p.tracking);
-    if (p.linkedJobId !== undefined) set.linkedJobId = p.linkedJobId;
+    if (p.linkedJobId !== undefined) {
+      set.linkedJobId = emptyToNull(p.linkedJobId);
+      if (set.linkedJobId && !tx.select({ id: job.id }).from(job).where(eq(job.id, set.linkedJobId)).get()) {
+        throw new IntakeFieldError("linkedJobId", "La pratica collegata non esiste");
+      }
+    }
     if (rd) {
       if (p.priorityData !== undefined) set.priorityData = emptyToNull(p.priorityData);
       if (p.destinationMedia !== undefined) set.destinationMedia = emptyToNull(p.destinationMedia);

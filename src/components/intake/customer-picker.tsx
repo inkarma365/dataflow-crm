@@ -1,0 +1,283 @@
+"use client";
+
+import { Building2, Loader2, Plus, UserRound } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createCustomerAction, searchCustomersAction } from "@/app/(app)/w/[ws]/nuova/actions";
+import { Button } from "@/components/ui/button";
+import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import type { CustomerOption, FieldErrors } from "@/domain/intake";
+import { cn } from "@/lib/utils";
+
+/** "Ditta Srl · Mario Rossi" for companies, the name otherwise. */
+export function customerTitle(c: Pick<CustomerOption, "name" | "companyName">): string {
+  return c.companyName ? `${c.companyName} · ${c.name}` : c.name;
+}
+
+function contactLine(c: CustomerOption): string {
+  return [c.phone, c.email].filter(Boolean).join(" · ");
+}
+
+type NewCustomer = { kind: "privato" | "azienda"; name: string; companyName: string; phone: string; email: string };
+
+/** Guess which field the search text belongs to. */
+function fromQuery(q: string): NewCustomer {
+  const t = q.trim();
+  const base: NewCustomer = { kind: "privato", name: "", companyName: "", phone: "", email: "" };
+  if (t.includes("@")) return { ...base, email: t };
+  if (/^[+\d][\d\s./()-]{5,}$/.test(t)) return { ...base, phone: t };
+  return { ...base, name: t };
+}
+
+/**
+ * Customer search (debounced server lookup) with inline "Crea nuovo «testo»".
+ * Keyboard: type, ↑/↓, Enter. Reusable wherever a customer must be chosen.
+ */
+export function CustomerPicker({
+  value,
+  onChange,
+  error,
+}: {
+  value: CustomerOption | null;
+  onChange: (c: CustomerOption | null) => void;
+  error?: string;
+}) {
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<{ for: string; items: CustomerOption[] }>({ for: "", items: [] });
+  const [creating, setCreating] = useState<NewCustomer | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const q = query.trim();
+
+  useEffect(() => {
+    if (!q) return;
+    let stale = false;
+    const t = setTimeout(async () => {
+      try {
+        const items = await searchCustomersAction(q);
+        if (!stale) setFound({ for: q, items });
+      } catch {
+        if (!stale) setFound({ for: q, items: [] });
+      }
+    }, 250);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  }, [q]);
+
+  if (value) {
+    return (
+      <div
+        data-testid="selected-customer"
+        className="flex items-center gap-3 rounded-lg border bg-muted/30 px-3 py-2.5"
+      >
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-background ring-1 ring-border">
+          {value.kind === "azienda" ? <Building2 className="size-4" aria-hidden /> : <UserRound className="size-4" aria-hidden />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-medium">{customerTitle(value)}</p>
+          {contactLine(value) && <p className="truncate text-sm text-muted-foreground">{contactLine(value)}</p>}
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-11 md:h-8"
+          onClick={() => {
+            onChange(null);
+            setQuery("");
+            requestAnimationFrame(() => inputRef.current?.focus());
+          }}
+        >
+          Cambia
+        </Button>
+      </div>
+    );
+  }
+
+  if (creating) {
+    return (
+      <NewCustomerForm
+        initial={creating}
+        onCancel={() => setCreating(null)}
+        onCreated={(c) => {
+          setCreating(null);
+          setQuery("");
+          onChange(c);
+        }}
+      />
+    );
+  }
+
+  const items = found.for === q ? found.items : [];
+  const searching = !!q && found.for !== q;
+  return (
+    <Field data-invalid={!!error || undefined}>
+      <Command
+        label="Cerca cliente"
+        shouldFilter={false}
+        className={cn(
+          "overflow-visible rounded-lg bg-transparent p-0",
+          "[&_[data-slot=command-input-wrapper]]:p-0",
+          "[&_[data-slot=input-group]]:h-11! [&_[data-slot=input-group]]:border-input! [&_[data-slot=input-group]]:bg-transparent! md:[&_[data-slot=input-group]]:h-9!",
+          "dark:[&_[data-slot=input-group]]:bg-input/30!",
+          error && "[&_[data-slot=input-group]]:border-destructive!",
+        )}
+      >
+        <CommandInput
+          ref={inputRef}
+          value={query}
+          onValueChange={setQuery}
+          placeholder="Cerca per nome, telefono o email"
+          aria-invalid={!!error || undefined}
+          className="text-base md:text-sm"
+        />
+        {q && (
+          <CommandList className="mt-1.5 rounded-lg border bg-popover p-1 shadow-sm">
+            <CommandGroup className="p-0">
+              {items.map((c) => (
+                <CommandItem key={c.id} value={c.id} onSelect={() => onChange(c)} className="min-h-11 gap-3 py-2">
+                  {c.kind === "azienda" ? <Building2 aria-hidden /> : <UserRound aria-hidden />}
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{customerTitle(c)}</p>
+                    {contactLine(c) && <p className="truncate text-xs text-muted-foreground">{contactLine(c)}</p>}
+                  </div>
+                </CommandItem>
+              ))}
+              <CommandItem
+                value="__create__"
+                onSelect={() => setCreating(fromQuery(query))}
+                className="min-h-11 gap-3 py-2 text-brand data-selected:text-brand"
+              >
+                <Plus aria-hidden className="text-brand!" />
+                <span className="truncate">
+                  Crea nuovo «<span className="font-medium">{q}</span>»
+                </span>
+              </CommandItem>
+            </CommandGroup>
+            {searching && (
+              <p className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground" aria-live="polite">
+                <Loader2 className="size-3 animate-spin" aria-hidden /> Ricerca…
+              </p>
+            )}
+          </CommandList>
+        )}
+      </Command>
+      <FieldError>{error}</FieldError>
+    </Field>
+  );
+}
+
+function NewCustomerForm({
+  initial,
+  onCancel,
+  onCreated,
+}: {
+  initial: NewCustomer;
+  onCancel: () => void;
+  onCreated: (c: CustomerOption) => void;
+}) {
+  const [v, setV] = useState(initial);
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [pending, setPending] = useState(false);
+  const azienda = v.kind === "azienda";
+  const set = (patch: Partial<NewCustomer>) => {
+    setV((p) => ({ ...p, ...patch }));
+    setErrors((e) => {
+      const next = { ...e };
+      for (const k of Object.keys(patch)) delete next[k];
+      return next;
+    });
+  };
+
+  async function create() {
+    if (pending) return;
+    setPending(true);
+    try {
+      const r = await createCustomerAction({
+        kind: v.kind,
+        name: v.name,
+        companyName: azienda ? v.companyName : "",
+        phone: v.phone,
+        email: v.email,
+      });
+      if (r.ok) onCreated(r.customer);
+      else setErrors(r.fieldErrors);
+    } catch {
+      setErrors({ form: "Creazione non riuscita. Riprova." });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  // Inside the intake <form>: Enter creates the customer instead of doing nothing.
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void create();
+    }
+    if (e.key === "Escape") onCancel();
+  };
+
+  const field = (
+    key: "name" | "companyName" | "phone" | "email",
+    label: string,
+    props: React.ComponentProps<typeof Input> = {},
+  ) => (
+    <Field data-invalid={!!errors[key] || undefined}>
+      <FieldLabel htmlFor={`nc-${key}`}>{label}</FieldLabel>
+      <Input
+        id={`nc-${key}`}
+        value={v[key]}
+        onChange={(e) => set({ [key]: e.target.value })}
+        aria-invalid={!!errors[key] || undefined}
+        className="h-11 md:h-9"
+        {...props}
+      />
+      <FieldError>{errors[key]}</FieldError>
+    </Field>
+  );
+
+  return (
+    <div role="group" aria-label="Nuovo cliente" onKeyDown={onKeyDown} className="rounded-lg border bg-muted/20 p-3 md:p-4">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <p className="font-medium">Nuovo cliente</p>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          spacing={0}
+          value={v.kind}
+          onValueChange={(k) => k && set({ kind: k as NewCustomer["kind"] })}
+          aria-label="Tipo cliente"
+        >
+          <ToggleGroupItem value="privato" className="h-10 px-3 md:h-8">
+            Privato
+          </ToggleGroupItem>
+          <ToggleGroupItem value="azienda" className="h-10 px-3 md:h-8">
+            Azienda
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+      <FieldGroup className="gap-4">
+        {azienda && field("companyName", "Ragione sociale", { autoComplete: "organization", autoFocus: true })}
+        {field("name", azienda ? "Referente" : "Nome e cognome", { autoComplete: "name", autoFocus: !azienda && !initial.name })}
+        <div className="grid gap-4 md:grid-cols-2">
+          {field("phone", "Telefono", { type: "tel", inputMode: "tel", autoComplete: "tel" })}
+          {field("email", "Email", { type: "email", inputMode: "email", autoComplete: "email" })}
+        </div>
+        <p className="-mt-2 text-xs text-muted-foreground">Serve almeno il telefono o l&apos;email.</p>
+        {errors.form && <FieldError>{errors.form}</FieldError>}
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button type="button" variant="ghost" className="h-11 md:h-9" onClick={onCancel}>
+            Annulla
+          </Button>
+          <Button type="button" className="h-11 md:h-9" onClick={create} disabled={pending}>
+            {pending && <Loader2 className="animate-spin" aria-hidden />}
+            Crea cliente
+          </Button>
+        </div>
+      </FieldGroup>
+    </div>
+  );
+}

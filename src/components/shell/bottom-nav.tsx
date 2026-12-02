@@ -24,10 +24,14 @@ function BarLink({ item, pathname }: { item: NavItem; pathname: string }) {
   );
 }
 
+/** Focused task screens with their own sticky action bar: no bottom bar there. */
+const HIDDEN_ON = /^\/w\/[^/]+\/nuova$/;
+
 /** Mobile bottom bar: Oggi, RD, [+], RE, Calendario. */
 export function BottomNav() {
   const pathname = usePathname();
   const [oggi, rd, re, cal] = MAIN_NAV;
+  if (HIDDEN_ON.test(pathname)) return null;
   return (
     <nav
       aria-label="Navigazione principale"

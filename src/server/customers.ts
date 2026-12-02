@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "@/lib/zod-it";
 import { desc, eq, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer } from "@/db/schema";
@@ -29,6 +29,10 @@ export const customerInput = z
   .refine((v) => !!v.phone || !!v.email, {
     message: "Inserisci almeno telefono o email",
     path: ["phone"],
+  })
+  .refine((v) => v.kind !== "azienda" || !!v.companyName, {
+    message: "Inserisci la ragione sociale",
+    path: ["companyName"],
   });
 export type CustomerInput = z.input<typeof customerInput>;
 export type ParsedCustomerInput = z.output<typeof customerInput>;

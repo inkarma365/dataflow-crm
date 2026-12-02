@@ -26,6 +26,7 @@ export default defineConfig({
       BETTER_AUTH_SECRET: "e2e-secret-e2e-secret-e2e-secret-0000",
       BETTER_AUTH_URL: baseURL,
       PUBLIC_BASE_URL: baseURL,
+      SECRETS_KEY: Buffer.alloc(32, 7).toString("base64"), // test-only key
     },
   },
 });

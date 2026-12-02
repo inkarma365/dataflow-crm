@@ -1,10 +1,53 @@
+import { and, eq } from "drizzle-orm";
 import { notFound } from "next/navigation";
-import { PageHeader } from "@/components/shell/page-header";
+import { getDb } from "@/db/client";
+import { customer, job } from "@/db/schema";
+import { IntakeForm, type IntakePrefill } from "@/components/intake/intake-form";
+import { WS_DOT } from "@/components/shell/nav-items";
 import { WORKSPACES, type Workspace } from "@/domain/catalog";
+import { requireUser } from "@/lib/session";
+import { cn } from "@/lib/utils";
+import { toCustomerOption } from "@/server/intake";
 
-// Placeholder: replaced by the intake wizard task.
-export default async function NuovaPage({ params }: { params: Promise<{ ws: string }> }) {
+/** `/w/re/nuova?da=<rdJobId>`: customer and recovery link pre-filled ("Crea riparazione collegata"). */
+function loadPrefill(da: string | undefined): IntakePrefill | undefined {
+  if (!da) return undefined;
+  const row = getDb()
+    .select({ job: { id: job.id, code: job.code }, customer })
+    .from(job)
+    .innerJoin(customer, eq(customer.id, job.customerId))
+    .where(and(eq(job.id, da), eq(job.workspace, "rd")))
+    .get();
+  if (!row) return undefined;
+  return { customer: toCustomerOption(row.customer), linkedJob: row.job, deviceType: "pcb_hdd_ssd" };
+}
+
+export default async function NuovaPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ ws: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  await requireUser();
   const { ws } = await params;
   if (!(ws in WORKSPACES)) notFound();
-  return <PageHeader title={`Nuova presa in carico — ${WORKSPACES[ws as Workspace].label}`} />;
+  const workspace = ws as Workspace;
+  const { da } = await searchParams;
+  const prefill = workspace === "re" && typeof da === "string" ? loadPrefill(da) : undefined;
+  return (
+    <>
+      <div className="mx-auto mb-5 max-w-3xl md:mb-6">
+        <h1 className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xl font-semibold tracking-tight">
+          Nuova presa in carico
+          <span className="sr-only"> — </span>
+          <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-sm font-medium text-muted-foreground">
+            <span className={cn("size-2 rounded-full", WS_DOT[workspace])} aria-hidden />
+            {WORKSPACES[workspace].label}
+          </span>
+        </h1>
+      </div>
+      <IntakeForm workspace={workspace} prefill={prefill} />
+    </>
+  );
 }

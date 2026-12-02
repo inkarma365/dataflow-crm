@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "@/lib/zod-it";
 import { eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { device, job, jobDevice } from "@/db/schema";
@@ -15,7 +15,7 @@ const optText = z
   .transform((v) => (v ? v : undefined));
 
 export const intakeDevice = z.object({
-  type: z.string().min(1),
+  type: z.string().min(1, "Scegli il tipo di dispositivo"),
   brand: optText,
   model: optText,
   capacity: optText,
@@ -86,9 +86,12 @@ export function checkSerial(db: Db, raw: string): SerialCheck {
 }
 
 export class InvalidSerialError extends Error {
-  constructor(message: string) {
+  /** Index in `input.devices`; -1 when unknown (set by createJob). */
+  deviceIndex: number;
+  constructor(message: string, deviceIndex = -1) {
     super(message);
     this.name = "InvalidSerialError";
+    this.deviceIndex = deviceIndex;
   }
 }
 
