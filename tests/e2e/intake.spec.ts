@@ -192,6 +192,7 @@ test("È un altro dispositivo: DF code assigned, printed serial kept (M7)", asyn
 });
 
 test("errors are announced: aria-describedby on customer and description, focusable form alert (M4)", async ({ page }) => {
+  test.slow(); // several form loads / saves; WebKit emulation on a loaded machine needs >60s
   await openForm(page);
   await page.getByRole("button", { name: "Salva", exact: true }).click();
   const search = page.getByLabel("Cerca cliente");
@@ -216,12 +217,15 @@ test("errors are announced: aria-describedby on customer and description, focusa
 });
 
 test("a save whose response is lost is retried without a second job (M3)", async ({ page }) => {
+  test.slow(); // several form loads / saves; WebKit emulation on a loaded machine needs >60s
   const serial = `IDEM-${uid()}`;
   await openForm(page);
   await createCustomer(page, `Idempotenza ${uid()}`);
   await page.getByRole("radio", { name: "HDD" }).click();
   await page.getByLabel("Seriale").fill(serial);
   await page.getByLabel("Descrizione del problema").fill("Risposta persa al primo salvataggio");
+  // the live serial check has settled (a late check would find the job the dropped save created)
+  await expect(page.getByRole("img", { name: "Seriale nuovo" })).toBeVisible();
   // the server creates the job, the browser never sees the answer
   let dropped = false;
   await page.route("**/w/rd/nuova", async (r) => {
@@ -240,6 +244,7 @@ test("a save whose response is lost is retried without a second job (M3)", async
 });
 
 test("the offered draft is not overwritten by a first edit before the user chooses (M2)", async ({ page }) => {
+  test.slow(); // several form loads / saves; WebKit emulation on a loaded machine needs >60s
   await openForm(page);
   await page.getByLabel("Descrizione del problema").fill("Bozza originale da tenere");
   await expect.poll(() => rdDraft(page)).toContain("Bozza originale da tenere");
