@@ -21,6 +21,15 @@ export type RuleJob = {
   urgency: Urgency;
 };
 
+/** Whether an enabled rule applies to the job (null field = any). */
+export function ruleMatches(r: Rule, job: RuleJob): boolean {
+  if (!r.enabled || r.workspace !== job.workspace) return false;
+  if (r.deviceType != null && !job.deviceTypes.includes(r.deviceType)) return false;
+  if (r.category != null && r.category !== (job.category ?? null)) return false;
+  if (r.urgency != null && r.urgency !== job.urgency) return false;
+  return true;
+}
+
 /**
  * Union of the userIds of enabled, matching rules (null field = any), restricted
  * to active users. No match (or only inactive users) → all active users.
@@ -29,10 +38,7 @@ export function matchAssignees(rules: Rule[], job: RuleJob, activeUserIds: strin
   const active = new Set(activeUserIds);
   const out = new Set<string>();
   for (const r of rules) {
-    if (!r.enabled || r.workspace !== job.workspace) continue;
-    if (r.deviceType != null && !job.deviceTypes.includes(r.deviceType)) continue;
-    if (r.category != null && r.category !== (job.category ?? null)) continue;
-    if (r.urgency != null && r.urgency !== job.urgency) continue;
+    if (!ruleMatches(r, job)) continue;
     for (const id of r.userIds) if (active.has(id)) out.add(id);
   }
   return out.size > 0 ? [...out] : [...activeUserIds];

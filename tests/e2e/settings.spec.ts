@@ -1,0 +1,256 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { expect as baseExpect, test, type Page } from "@playwright/test";
+import { readPdf } from "../helpers/pdf-text";
+import { E2E_DATA_DIR } from "./global-setup";
+import { ADMIN, createJobViaIntake, login, OPERATOR, uid } from "./helpers";
+
+// server actions revalidate the page; on a loaded machine the refresh can take a few seconds
+const expect = baseExpect.configure({ timeout: 15_000 });
+
+async function hydrated(page: Page) {
+  await expect(page.locator("[data-hydrated=true]").first()).toBeAttached({ timeout: 30_000 });
+}
+
+async function save(page: Page, toast: string) {
+  const btn = page.getByRole("button", { name: "Salva", exact: true });
+  await expect(btn).toBeEnabled();
+  await btn.click();
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: toast })).toBeVisible();
+  await expect(btn).toBeDisabled(); // nothing left to save
+}
+
+/** Radix select by its accessible label. */
+async function pick(page: Page, scope: ReturnType<Page["locator"]> | Page, label: string, option: string) {
+  await scope.getByRole("combobox", { name: label }).click();
+  await page.getByRole("option", { name: option, exact: true }).click();
+}
+
+test("operator gets 403 on every settings page and the PDF preview", async ({ page }) => {
+  test.setTimeout(180_000);
+  await login(page, OPERATOR);
+  for (const p of ["/impostazioni", "/impostazioni/utenti", "/impostazioni/regole", "/impostazioni/condizioni", "/impostazioni/messaggi"]) {
+    const res = await page.goto(p);
+    expect(res?.status(), p).toBe(403);
+    await expect(page.getByText("Non hai i permessi")).toBeVisible();
+  }
+  const pdf = await page.request.post("/impostazioni/condizioni/anteprima", {
+    form: { workspace: "rd", text: "x", custodyDays: "90", workCopyDays: "30" },
+  });
+  expect(pdf.status()).toBe(403);
+  expect(pdf.headers()["content-type"] ?? "").not.toContain("pdf");
+});
+
+test("admin creates an operator who can log in; deactivation locks them out", async ({ page, browser }) => {
+  test.setTimeout(300_000); // intake + settings round trips; the CI box is shared
+  const id = uid().toLowerCase();
+  const name = `Giulia ${id}`;
+  const email = `giulia-${id}@test.local`;
+  const password = "Tempor-Pass-77";
+  await login(page, ADMIN);
+  await page.goto("/impostazioni/utenti");
+  await hydrated(page);
+  await page.getByRole("button", { name: "Aggiungi utente" }).click();
+  const dialog = page.getByRole("dialog", { name: "Nuovo utente" });
+  await expect(dialog.getByLabel("Password temporanea")).not.toHaveValue(""); // a generated one is offered
+  await dialog.getByLabel("Nome").fill(name);
+  await dialog.getByLabel("Email").fill(email);
+  await dialog.getByLabel("Password temporanea").fill(password);
+  await expect(dialog.getByRole("radio", { name: "Operatore" })).toHaveAttribute("aria-checked", "true");
+  await dialog.getByRole("button", { name: "Crea utente" }).click();
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Utente creato" })).toBeVisible();
+  const team = page.getByRole("region", { name: "Utenti" });
+  const row = team.getByRole("listitem").filter({ hasText: email });
+  await expect(row).toContainText("Operatore");
+  await expect(row).toContainText("Attivo");
+
+  // the new operator logs in
+  const ctx = await browser.newContext();
+  const op = await ctx.newPage();
+  await login(op, { email, password });
+  await expect(op.getByRole("heading", { name: "Oggi" })).toBeVisible();
+
+  // the admin cannot deactivate themselves (no menu entry), but can deactivate the operator
+  await row.getByRole("button", { name: `Azioni per ${name}` }).click();
+  await page.getByRole("menuitem", { name: "Disattiva" }).click();
+  const confirm = page.getByRole("alertdialog");
+  await expect(confirm).toContainText(name);
+  await confirm.getByRole("button", { name: "Disattiva" }).click();
+  await expect(row).toContainText("Disattivato");
+
+  // their session is revoked and they cannot log in again
+  await op.goto("/");
+  await expect(op).toHaveURL(/\/login/);
+  await op.getByLabel("Email").fill(email);
+  await op.getByLabel("Password").fill(password);
+  await op.getByRole("button", { name: "Accedi" }).click();
+  await expect(op.getByText("Account disattivato")).toBeVisible();
+  await ctx.close();
+
+  // the admin's own row offers no self-deactivation
+  const me = team.getByRole("listitem").filter({ hasText: ADMIN.email });
+  await me.getByRole("button", { name: /^Azioni per/ }).click();
+  await expect(page.getByRole("menuitem", { name: "Disattiva" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Apri il profilo" })).toBeVisible();
+  await page.keyboard.press("Escape");
+});
+
+test("rule NAS → operatore: preview, then a new NAS job is assigned to the operator only", async ({ page }) => {
+  test.setTimeout(300_000); // intake + settings round trips; the CI box is shared
+  await login(page, ADMIN);
+  await page.goto("/impostazioni/regole");
+  await hydrated(page);
+  const rd = page.getByRole("region", { name: "Recupero dati" });
+  await rd.getByRole("button", { name: "Aggiungi regola" }).click();
+  const rule = rd.getByRole("group", { name: /^Regola \d+$/ }).last();
+  await pick(page, rule, "Tipo di dispositivo", "NAS");
+  await rule.getByRole("button", { name: "Operatore Test" }).click();
+  await expect(rule.getByRole("button", { name: "Operatore Test" })).toHaveAttribute("aria-pressed", "true");
+
+  // live preview with the real matchAssignees
+  const preview = rd.getByRole("group", { name: "Prova le regole" });
+  await pick(page, preview, "Tipo di prova", "NAS");
+  await expect(preview).toContainText("andrebbe a: Operatore Test");
+  await pick(page, preview, "Tipo di prova", "HDD");
+  await expect(preview).toContainText("tutti gli utenti attivi");
+
+  await save(page, "Regole salvate");
+  await page.reload();
+  await hydrated(page);
+  await expect(rd.getByRole("group", { name: /^Regola \d+$/ }).last().getByRole("combobox", { name: "Tipo di dispositivo" })).toHaveText("NAS");
+
+  // a new NAS job
+  const id = uid();
+  await page.goto("/w/rd/nuova");
+  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled({ timeout: 30_000 });
+  await page.getByLabel("Cerca cliente").fill(`Cliente Nas ${id}`);
+  await page.getByRole("option", { name: `Crea nuovo «Cliente Nas ${id}»` }).click();
+  await page.getByLabel("Telefono").fill("347 1234567");
+  await page.getByRole("button", { name: "Crea cliente" }).click();
+  await page.getByRole("radio", { name: "NAS" }).click();
+  await page.getByRole("group", { name: "Disco 1" }).getByLabel("Seriale").fill(`NASR-${id}`);
+  await page.getByLabel("Descrizione del problema").fill("Volume non montato");
+  await page.getByRole("button", { name: "Salva", exact: true }).click();
+  await expect(page).toHaveURL(/\/pratiche\/[^/?]+$/, { timeout: 30_000 });
+  const assigned = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Assegnata a" }) });
+  await expect(assigned).toContainText("Operatore Test");
+  await expect(assigned).not.toContainText("Admin Test");
+
+  // cleanup: remove the rule so other specs keep the default routing
+  await page.goto("/impostazioni/regole");
+  await hydrated(page);
+  const last = rd.getByRole("group", { name: /^Regola \d+$/ }).last();
+  await last.getByRole("button", { name: /^Elimina regola/ }).click();
+  await save(page, "Regole salvate");
+});
+
+test("the edited 'Pronto' template is what the customer receives", async ({ page, isMobile }) => {
+  test.setTimeout(300_000); // intake + settings round trips; the CI box is shared
+  const marker = `MK${uid()}`;
+  await login(page, ADMIN);
+  await page.goto("/impostazioni/messaggi");
+  await hydrated(page);
+  if (isMobile) await pick(page, page, "Messaggio", "Pronto");
+  else await page.getByRole("button", { name: "Pronto", exact: true }).click();
+  const editor = page.getByRole("region", { name: "Modifica messaggio" });
+  await expect(editor).toContainText("Pronto");
+  const subject = editor.getByLabel("Oggetto");
+  const original = await subject.inputValue();
+
+  // unknown placeholder → Italian warning, cannot save
+  await subject.fill(`${original} {{nome}}`);
+  await expect(editor.getByText("Variabile sconosciuta: {{nome}}")).toBeVisible();
+  await page.getByRole("button", { name: "Salva", exact: true }).click();
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "variabili sconosciute" })).toBeVisible();
+
+  await subject.fill(`${original} ${marker}`);
+  await expect(editor.getByText(/Variabile sconosciuta/)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Anteprima" })).toContainText(marker);
+  await save(page, "Messaggi salvati");
+
+  const job = await createJobViaIntake(page);
+  await page.getByRole("region", { name: "Intestazione pratica" }).getByRole("button", { name: "Cambia stato" }).click();
+  await page.getByRole("menuitem", { name: "Pronto" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Conferma" }).click();
+
+  const outbox = path.resolve(process.cwd(), E2E_DATA_DIR, "outbox");
+  await expect
+    .poll(() =>
+      existsSync(outbox) &&
+      readdirSync(outbox)
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => JSON.parse(readFileSync(path.join(outbox, f), "utf8")) as { to: string; subject: string })
+        .some((m) => m.to === job.email && m.subject.includes(marker) && m.subject.includes(job.code)),
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+
+  // restore the default subject for the other specs
+  await page.goto("/impostazioni/messaggi");
+  await hydrated(page);
+  if (isMobile) await pick(page, page, "Messaggio", "Pronto");
+  else await page.getByRole("button", { name: "Pronto", exact: true }).click();
+  await page.getByRole("region", { name: "Modifica messaggio" }).getByLabel("Oggetto").fill(original);
+  await save(page, "Messaggi salvati");
+});
+
+test("conditions: live count, unsaved guard and admin-only PDF preview of the unsaved text", async ({ page }) => {
+  test.setTimeout(300_000); // intake + settings round trips; the CI box is shared
+  const marker = `Clausola di prova ${uid()}`;
+  await login(page, ADMIN);
+  await page.goto("/impostazioni/condizioni");
+  await hydrated(page);
+  const rd = page.getByRole("region", { name: "Recupero dati" });
+  const text = rd.getByLabel("Condizioni Recupero dati");
+  const before = (await text.inputValue()).length;
+  const nf = new Intl.NumberFormat("it-IT");
+  await expect(rd.getByTestId("char-count")).toContainText(`${nf.format(before)} /`);
+  await text.fill(`${marker} entro {{custodyDays}} giorni.`);
+  await expect(rd.getByTestId("char-count")).toContainText(`${nf.format(`${marker} entro {{custodyDays}} giorni.`.length)} /`);
+  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled();
+
+  // leaving with unsaved edits asks first
+  await page.getByRole("link", { name: "Azienda" }).click();
+  const leave = page.getByRole("alertdialog", { name: "Modifiche non salvate" });
+  await expect(leave).toBeVisible();
+  await leave.getByRole("button", { name: "Resta" }).click();
+  await expect(page).toHaveURL(/\/impostazioni\/condizioni$/);
+
+  // the preview renders the current (unsaved) text, marked ANTEPRIMA, via POST
+  const res = await page.request.post("/impostazioni/condizioni/anteprima", {
+    form: { workspace: "rd", text: await text.inputValue(), custodyDays: "45", workCopyDays: "30" },
+  });
+  expect(res.status()).toBe(200);
+  expect(res.headers()["content-type"]).toBe("application/pdf");
+  const pdf = readPdf(Buffer.from(await res.body()));
+  expect(pdf.flat).toContain("ANTEPRIMA");
+  expect(pdf.flat.replace(/\s+/g, " ")).toContain(`${marker} entro 45 giorni.`);
+
+  // "Ripristina bozza predefinita" asks for confirmation, then nothing is left to save
+  await rd.getByRole("button", { name: "Ripristina bozza predefinita" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Ripristina" }).click();
+  await expect(text).toHaveValue(/^BOZZA/);
+  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeDisabled();
+});
+
+test("company form validates VAT and saves", async ({ page }) => {
+  test.setTimeout(180_000);
+  await login(page, ADMIN);
+  await page.goto("/impostazioni");
+  await hydrated(page);
+  await expect(page.getByRole("navigation", { name: "Sezioni impostazioni" })).toBeVisible();
+  const phone = page.getByLabel("Telefono");
+  const original = await phone.inputValue();
+  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeDisabled();
+  await page.getByLabel("Partita IVA").fill("123");
+  await page.getByRole("button", { name: "Salva", exact: true }).click();
+  await expect(page.getByText("La partita IVA deve avere 11 cifre")).toBeVisible();
+  await page.getByLabel("Partita IVA").fill("02211980384");
+  await phone.fill("+39 0532 000000");
+  await save(page, "Dati aziendali salvati");
+  await page.reload();
+  await expect(page.getByLabel("Telefono")).toHaveValue("+39 0532 000000");
+  await hydrated(page);
+  await page.getByLabel("Telefono").fill(original);
+  await save(page, "Dati aziendali salvati");
+});

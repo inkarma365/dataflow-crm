@@ -1,8 +1,10 @@
-import { PageHeader } from "@/components/shell/page-header";
+import { CompanyForm } from "@/components/settings/company-form";
+import { getDb } from "@/db/client";
 import { requireAdmin } from "@/lib/session";
+import { getSettings } from "@/server/settings";
 
-// Placeholder: replaced by the real settings area (admin only).
-export default async function ImpostazioniPage() {
+export default async function AziendaPage() {
   await requireAdmin();
-  return <PageHeader title="Impostazioni" />;
+  const s = getSettings(getDb());
+  return <CompanyForm initial={{ company: s.company, staleDays: s.staleDays }} />;
 }
