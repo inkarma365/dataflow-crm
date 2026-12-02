@@ -43,8 +43,9 @@ test("protected non-root path redirects to login with a return path", async ({ p
   }
 });
 
-test("login ignores an off-site next", async ({ page }) => {
-  await page.goto(`/login?next=${encodeURIComponent("//evil.example/x")}`);
+test("login ignores an off-site next (incl. dot-segment tricks)", async ({ page }) => {
+  // "/.//evil.example/x" normalizes to the protocol-relative "//evil.example/x"
+  await page.goto(`/login?next=${encodeURIComponent("/.//evil.example/x")}`);
   await page.getByLabel("Email").fill(ADMIN.email);
   await page.getByLabel("Password").fill(ADMIN.password);
   const submit = page.getByRole("button", { name: "Accedi" });

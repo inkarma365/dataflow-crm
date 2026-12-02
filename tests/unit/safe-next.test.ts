@@ -7,7 +7,19 @@ describe("safeNext", () => {
     ["/w/rd?stato=pronto&urgenza=emergenza", "/w/rd?stato=pronto&urgenza=emergenza"],
     ["/clienti/x#pratiche", "/clienti/x#pratiche"],
     ["/", "/"],
+    ["/pratiche/abc?stampa=1", "/pratiche/abc?stampa=1"],
+    ["/w/rd", "/w/rd"],
+    ["/w/./rd", "/w/rd"],
   ])("keeps same-site path %s", (raw, out) => expect(safeNext(raw)).toBe(out));
+
+  // dot segments normalize these into the protocol-relative "//evil.com": the output is checked too
+  it.each(["/.//evil.com", "/a/..//evil.com", "/%2e//evil.com", "/%2e%2e//evil.com", "/\t/evil.com", "/./\\evil.com"])(
+    "rejects normalization tricks %j → /",
+    (raw) => {
+      expect(safeNext(raw)).toBe("/");
+      expect(loginUrl(raw)).toBe("/login");
+    },
+  );
 
   it.each([
     null,
