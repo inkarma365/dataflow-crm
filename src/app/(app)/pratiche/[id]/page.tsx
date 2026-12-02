@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import { AssigneesCard } from "@/components/job/assignees-card";
 import { DevicesCard } from "@/components/job/devices";
 import { DocumentsCard, PrintPrompt } from "@/components/job/documents";
+import { EditJobDialog } from "@/components/job/edit-job-dialog";
 import { JobHeader } from "@/components/job/header";
 import { LinkedJobs } from "@/components/job/linked-jobs";
 import { NoteComposer } from "@/components/job/notes";
@@ -17,6 +19,7 @@ import { INTAKE_MODE_OPTIONS } from "@/domain/intake";
 import { isTerminal } from "@/domain/status";
 import { requireUser } from "@/lib/session";
 import { getDeps } from "@/server/deps";
+import { assignableUsers, linkCandidates } from "@/server/job-edit";
 import { loadJobPage, type JobPageData } from "@/server/job-page";
 
 export const metadata: Metadata = { title: "Pratica · Dataflow CRM" };
@@ -102,6 +105,23 @@ export default async function PraticaPage({
   const data = loadJobPage(getDb(), id, getDeps().baseUrl);
   if (!data) notFound();
   const { job } = data;
+  // Task 12b (I4): "Modifica pratica" and "Assegnatari"
+  const db = getDb();
+  const editable = {
+    id: job.id,
+    workspace: job.workspace,
+    updatedAt: job.updatedAt.getTime(),
+    urgency: job.urgency,
+    symptoms: job.symptoms,
+    description: job.description,
+    accessories: job.accessories,
+    visualCondition: job.visualCondition,
+    intakeMode: job.intakeMode,
+    tracking: job.tracking,
+    priorityData: job.priorityData,
+    destinationMedia: job.destinationMedia,
+    linkedJobId: job.linkedJobId,
+  };
 
   return (
     <>
@@ -117,7 +137,10 @@ export default async function PraticaPage({
           <Section title={data.devices.length > 1 ? `Dispositivi (${data.devices.length})` : "Dispositivo"}>
             <DevicesCard devices={data.devices} />
           </Section>
-          <Section title="Problema">
+          <Section
+            title="Problema"
+            action={<EditJobDialog job={editable} deviceType={data.devices[0]?.type ?? null} candidates={linkCandidates(db, job.id)} />}
+          >
             <ProblemCard data={data} />
           </Section>
 
@@ -143,12 +166,8 @@ export default async function PraticaPage({
         </div>
 
         <aside className="min-w-0 space-y-4">
-          <Section title="Assegnata a">
-            {data.assignees.length ? (
-              <p className="text-sm">{data.assignees.map((a) => a.name).join(", ")}</p>
-            ) : (
-              <p className="text-sm text-muted-foreground">Nessuno</p>
-            )}
+          <Section title="Assegnatari">
+            <AssigneesCard jobId={job.id} assignees={data.assignees} users={assignableUsers(db)} />
           </Section>
 
           <Section title="Documenti">
