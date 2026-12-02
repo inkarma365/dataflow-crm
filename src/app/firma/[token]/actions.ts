@@ -6,7 +6,7 @@ import { clientIp } from "@/lib/client-ip";
 import { getDeps } from "@/server/deps";
 import { userMessage } from "@/server/errors";
 import { isPublicToken } from "@/server/public-job";
-import { signByToken } from "@/server/signature";
+import { SIGNATURE_DATA_URL_MAX, SIGNATURE_TOO_LARGE, signByToken } from "@/server/signature";
 
 export type SignState =
   | { kind: "idle" }
@@ -18,7 +18,8 @@ export type SignState =
 
 /**
  * Public action: NO session. The token (unguessable, from the page URL) is the only
- * authorisation; signByToken checks it and writes in one synchronous transaction, so a double
+ * authorisation; signByToken resolves it before touching the image, then checks again and writes
+ * in one synchronous transaction, so a double
  * submit answers "used". FormData (strings only): token, name, signature (PNG data URL).
  * The page is not revalidated: the panel keeps showing the outcome; a later visit shows
  * "Ricevuta già firmata".
@@ -31,6 +32,9 @@ export async function signByTokenAction(_prev: SignState, form: FormData): Promi
   };
   const token = field("token");
   if (!isPublicToken(token)) return { kind: "not_found" };
+  // before anything else: an oversized signature string is refused unread (the proxy already caps
+  // the body at 512 KB; signByToken resolves the token before decoding the image)
+  if (field("signature").length > SIGNATURE_DATA_URL_MAX) return { kind: "error", error: SIGNATURE_TOO_LARGE };
   const h = await headers();
   try {
     const r = signByToken(

@@ -1,10 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { deflateSync, crc32 } from "node:zlib";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
 import { readPdf } from "../helpers/pdf-text";
@@ -17,9 +17,13 @@ import { createCustomer, type CustomerInput } from "@/server/customers";
 import { UserError } from "@/server/errors";
 import { createJob, intakeInput } from "@/server/jobs";
 import { loadJobPage } from "@/server/job-page";
+import * as png from "@/server/png";
 import { inspectPng } from "@/server/png";
 import {
   ALREADY_SIGNED,
+  linkHashCondition,
+  SIGN_LINK_CLOSED,
+  SIGNATURE_DATA_URL_MAX,
   createSignLink,
   decodeSignaturePng,
   loadSignPage,
@@ -139,6 +143,33 @@ describe("decodeSignaturePng", () => {
     expect(SIGNATURE_MAX_BYTES).toBe(300 * 1024);
   });
 
+  it("refuses oversized dimensions from the header, before decoding or inflating", () => {
+    const spy = vi.spyOn(png, "inspectPng");
+    try {
+      // 4000×4000 zeros: 62 KB as PNG, 64 MB once inflated
+      expect(() => decodeSignaturePng(dataUrl(makePng(4000, 4000, () => [0, 0, 0, 0])))).toThrow(SIGNATURE_NOT_PNG);
+      expect(() => decodeSignaturePng(dataUrl(makePng(1601, 10)))).toThrow(SIGNATURE_NOT_PNG);
+      expect(() => decodeSignaturePng(dataUrl(makePng(10, 801)))).toThrow(SIGNATURE_NOT_PNG);
+      expect(spy).not.toHaveBeenCalled();
+      // the largest export (900×300) and the cap itself are fine
+      expect(decodeSignaturePng(dataUrl(makePng(900, 300))).length).toBeGreaterThan(0);
+      expect(decodeSignaturePng(dataUrl(makePng(1600, 800, () => [0, 0, 0, 0]))).length).toBeGreaterThan(0);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(inspectPng(makePng(1601, 10), { w: 1600, h: 800 })).toBeNull();
+  });
+
+  it("refuses an over-long string arithmetically, without decoding", () => {
+    const from = vi.spyOn(Buffer, "from");
+    try {
+      expect(() => decodeSignaturePng("data:image/png;base64," + "A".repeat(SIGNATURE_DATA_URL_MAX))).toThrow(SIGNATURE_TOO_LARGE);
+      expect(from).not.toHaveBeenCalled();
+    } finally {
+      from.mockRestore();
+    }
+  });
+
   it("inspectPng checks structure, CRCs and pixel data length", () => {
     expect(inspectPng(SIGN_PNG)).toEqual({ width: 240, height: 80 });
     const badCrc = Buffer.from(SIGN_PNG);
@@ -198,11 +229,18 @@ describe("saveScreenSignature", () => {
     expect(getJob(s).signature!.name).toBe("Luca Bianchi");
     expect(second.attachmentId).not.toBe(first.attachmentId);
     expect(readAttachment(s.db, first.attachmentId!)).not.toBeNull();
-    const archived = notes(s).map((n) => n.body);
+    const archived = notes(s)
+      .map((n) => n.body)
+      .filter((b) => b.startsWith("Firma precedente"));
     expect(archived).toHaveLength(1);
     expect(archived[0]).toContain("Firma precedente sostituita");
     expect(archived[0]).toContain("sullo schermo da Mario Rossi il 02/12/2026 alle 10:30");
     expect(archived[0]).toContain("Anna Operatrice");
+    // M-4: each signature leaves a timeline note, written with it
+    expect(notes(s).filter((n) => n.body.startsWith("Ricevuta firmata")).map((n) => [n.body, n.authorId])).toEqual([
+      ["Ricevuta firmata su schermo da Mario Rossi", "u1"],
+      ["Ricevuta firmata su schermo da Luca Bianchi", "u1"],
+    ]);
   });
 });
 
@@ -234,6 +272,33 @@ describe("createSignLink", () => {
     expect(r.whatsappUrl).toMatch(/^https:\/\/wa\.me\/393471234567\?text=/);
     expect(decodeURIComponent(r.whatsappUrl!)).toContain(r.url);
     expect(notes(s).map((n) => n.body)).toEqual([expect.stringContaining("Link per la firma inviato a mario@example.com")]);
+  });
+
+  it("re-sign: the attached receipt is unsigned (never shows the signature being replaced)", async () => {
+    const s = setup();
+    saveScreenSignature(s.db, { jobId: s.job.id, pngDataUrl: SIGN, signerName: "Mario Rossi" }, "u1");
+    const signedPdf = readPdf(await renderReceipt(s.db, s.job.id, { copies: "cliente", baseUrl: BASE }));
+    expect(signedPdf.flat).toContain("Mario Rossi il");
+    const { deps, sent } = testDeps({ baseUrl: BASE });
+    await createSignLink(s.db, s.job.id, deps, { byUserId: "u1", replace: true });
+    const pdf = readPdf(sent[0].attachments![0].content);
+    expect(pdf.flat).toContain("Copia cliente");
+    expect(pdf.flat).not.toMatch(/Firmato (sullo schermo|online|su carta)/i);
+    expect(pdf.flat).not.toContain("Mario Rossi il");
+  });
+
+  it("closed job (riconsegnato / annullato): no link, Italian error, nothing written", async () => {
+    for (const status of ["riconsegnato", "annullato"] as const) {
+      const s = setup();
+      s.db.update(job).set({ status }).where(eq(job.id, s.job.id)).run();
+      const { deps, sent } = testDeps({ baseUrl: BASE });
+      await expect(createSignLink(s.db, s.job.id, deps, { byUserId: "u1" })).rejects.toThrow(SIGN_LINK_CLOSED);
+      expect(getJob(s).signToken).toBeNull();
+      expect(sent).toHaveLength(0);
+      expect(notes(s)).toHaveLength(0);
+      // screen and paper stay available
+      expect(saveScreenSignature(s.db, { jobId: s.job.id, pngDataUrl: SIGN, signerName: "Mario Rossi" }, "u1").mode).toBe("schermo");
+    }
   });
 
   it("a new link replaces the previous token", async () => {
@@ -309,6 +374,9 @@ describe("signByToken", () => {
     expect(notified).toEqual([
       { userIds: ["u1"], title: `Ricevuta firmata · ${s.job.code}`, body: expect.stringContaining("Mario Rossi"), url: `/pratiche/${s.job.id}` },
     ]);
+    expect(notes(s).filter((n) => n.body.startsWith("Ricevuta firmata")).map((n) => [n.body, n.authorId])).toEqual([
+      ["Ricevuta firmata online da Mario Rossi", "cliente"],
+    ]);
 
     // double submit: nothing written a second time
     expect(signByToken(s.db, { ...input, signerName: "Luca Bianchi" }, deps)).toBe("used");
@@ -341,6 +409,57 @@ describe("signByToken", () => {
     expect(getJob(s).signToken).toBe(token);
   });
 
+  it("resolves the token before touching the image: unknown, used or expired tokens never decode it", async () => {
+    const s = setup();
+    const { deps } = testDeps({ baseUrl: BASE });
+    // a 4000×4000 all-zero PNG: ~60 KB compressed, 64 MB inflated
+    const bomb = dataUrl(makePng(4000, 4000, () => [0, 0, 0, 0]));
+    const spy = vi.spyOn(png, "inspectPng");
+    const dims = vi.spyOn(png, "pngDimensions");
+    try {
+      expect(signByToken(s.db, { token: "a".repeat(43), pngDataUrl: bomb, signerName: "Mario Rossi", ip: null }, deps)).toBe("not_found");
+      const { token } = await createSignLink(s.db, s.job.id, deps, { byUserId: "u1" });
+      const late = testDeps({ baseUrl: BASE, now: () => new Date(deps.now().getTime() + 15 * DAY) }).deps;
+      expect(signByToken(s.db, { token, pngDataUrl: bomb, signerName: "Mario Rossi", ip: null }, late)).toBe("expired");
+      expect(spy).not.toHaveBeenCalled();
+      expect(dims).not.toHaveBeenCalled();
+      // an active token gets to the image check, which refuses the size from the header alone
+      expect(() => signByToken(s.db, { token, pngDataUrl: bomb, signerName: "Mario Rossi", ip: null }, deps)).toThrow(SIGNATURE_NOT_PNG);
+      expect(dims).toHaveBeenCalled();
+      expect(spy).not.toHaveBeenCalled();
+      expect(getJob(s).signToken).toBe(token);
+      expect(signByToken(s.db, { token, pngDataUrl: SIGN, signerName: "Mario Rossi", ip: null }, deps)).toBe("ok");
+      spy.mockClear();
+      expect(signByToken(s.db, { token, pngDataUrl: bomb, signerName: "Mario Rossi", ip: null }, deps)).toBe("used");
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      dims.mockRestore();
+    }
+  });
+
+  it("a link on a job closed after it was sent counts as expired", async () => {
+    const s = setup();
+    const { deps } = testDeps({ baseUrl: BASE });
+    const { token } = await createSignLink(s.db, s.job.id, deps, { byUserId: "u1" });
+    const closedAt = new Date(deps.now().getTime() + DAY);
+    s.db.update(job).set({ status: "annullato", statusChangedAt: closedAt }).where(eq(job.id, s.job.id)).run();
+    const p = loadSignPage(s.db, token, deps.now());
+    expect(p.state).toBe("expired");
+    expect(p.state === "expired" && p.expiredAt.getTime()).toBe(closedAt.getTime());
+    expect(signByToken(s.db, { token, pngDataUrl: SIGN, signerName: "Mario Rossi", ip: null }, deps)).toBe("expired");
+    expect(getJob(s).signature).toBeNull();
+    expect(loadJobPage(s.db, s.job.id, BASE, deps.now())!.signLink).toMatchObject({ expired: true, closed: true });
+  });
+
+  it("“already signed” lookups use the link-hash index, not a table scan", () => {
+    const s = setup();
+    const plan = s.db.all<{ detail: string }>(
+      sql`EXPLAIN QUERY PLAN SELECT id FROM ${job} WHERE ${linkHashCondition("z".repeat(43))}`,
+    );
+    expect(plan.map((r) => r.detail).join(" ")).toContain("job_signature_linkHash_idx");
+  });
+
   it("signing a re-sign link archives the previous signature", async () => {
     const s = setup();
     const { deps } = testDeps({ baseUrl: BASE });
@@ -358,6 +477,7 @@ describe("markPaperSigned", () => {
     const sig = markPaperSigned(s.db, { jobId: s.job.id }, "u1", now);
     expect(sig).toEqual({ mode: "carta", signedAt: now.getTime(), byUserId: "u1" });
     expect(getJob(s).signature).toEqual(sig);
+    expect(notes(s).map((n) => n.body)).toEqual(["Ricevuta firmata su carta"]);
 
     const t = setup();
     const scan = saveAttachment(t.db, { jobId: t.job.id, kind: "scansione_firma", file: { buffer: Buffer.from("%PDF-1.4\n%%EOF"), mime: "application/pdf" } }, "u1");
@@ -390,18 +510,20 @@ describe("markPaperSigned", () => {
 });
 
 describe("loadSignPage", () => {
-  it("active: code, devices with identifiers, rendered conditions; never the secret or contacts", async () => {
+  it("active: code, device type and brand/model, rendered conditions; never serials, the secret or contacts", async () => {
     const s = setup();
     const { deps } = testDeps({ baseUrl: BASE });
     const { token } = await createSignLink(s.db, s.job.id, deps, { byUserId: "u1" });
     const p = loadSignPage(s.db, token, deps.now());
     if (p.state !== "active") throw new Error(p.state);
     expect(p.code).toBe(s.job.code);
-    expect(p.devices).toEqual([expect.objectContaining({ type: "HDD", brand: "WD", model: "Blue", identifier: "WD-SIGN-001" })]);
+    expect(p.devices).toEqual([{ type: "HDD", brand: "WD", model: "Blue" }]);
     expect(p.conditions).toContain("entro 90 giorni");
     expect(p.conditions).not.toContain("{{");
     const json = JSON.stringify(p);
-    for (const secret of ["pin-4321", "mario@example.com", "347", "Disco non rilevato", "Anna"]) expect(json).not.toContain(secret);
+    for (const secret of ["pin-4321", "mario@example.com", "347", "Disco non rilevato", "Anna", "WD-SIGN-001"]) {
+      expect(json).not.toContain(secret);
+    }
   });
 
   it("expired / used / not_found", async () => {

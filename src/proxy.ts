@@ -1,11 +1,15 @@
 import { getSessionCookie } from "better-auth/cookies";
-import { isPublicPath } from "@/lib/public-paths";
+import { isPublicPath, publicPostTooLarge } from "@/lib/public-paths";
 import { loginUrl, NEXT_PATH_HEADER } from "@/lib/safe-next";
 import { type NextRequest, NextResponse } from "next/server";
 
 // Optimistic check only: real authorisation is requireUser()/requireAdmin().
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  // unauthenticated sign action: refuse oversized bodies before they are read
+  if (publicPostTooLarge(request.method, pathname, request.headers.get("content-length"))) {
+    return new NextResponse("Richiesta troppo grande", { status: 413 });
+  }
   if (isPublicPath(pathname)) {
     return NextResponse.next();
   }

@@ -5,10 +5,11 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { attachment, device, job, jobAssignee, jobDevice, note, user, type JobSignature, type SignatureMode } from "@/db/schema";
 import { WORKSPACES, type Workspace } from "@/domain/catalog";
-import { receiptFilename } from "@/domain/documents";
+import { receiptFilename, SIGN_LINK_CLOSED } from "@/domain/documents";
 import { deviceTypeLabel } from "@/domain/intake";
 import { cleanPersonName, NAME_ERROR, personNameError } from "@/domain/person-name";
 import { buildWhatsAppUrl } from "@/domain/phone";
+import { isTerminal } from "@/domain/status";
 import { renderTemplate } from "@/domain/templates";
 import { formatDate, formatWhen } from "@/lib/format";
 import { renderReceipt } from "@/pdf/receipt";
@@ -18,7 +19,7 @@ import { UserError } from "@/server/errors";
 import { fireNotify, type Job } from "@/server/jobs";
 import { SMTP_MISSING } from "@/server/mailer";
 import { addNote } from "@/server/notes";
-import { inspectPng } from "@/server/png";
+import { inspectPng, pngDimensions } from "@/server/png";
 import { isPublicToken } from "@/server/public-job";
 import { getSettings, type Settings } from "@/server/settings";
 import { jobMessageContext } from "@/server/status";
@@ -39,9 +40,17 @@ export const SIGNATURE_NOT_PNG = "Firma non valida: serve un'immagine PNG. Cance
 export const SIGNATURE_TOO_LARGE = "Firma troppo grande (massimo 300 KB): cancella e firma di nuovo";
 export const ALREADY_SIGNED = "La ricevuta è già firmata: conferma la sostituzione della firma";
 export const SIGN_LINK_EMAIL_FAILED = "Invio dell'email non riuscito: copia il link o invialo su WhatsApp";
+export { SIGN_LINK_CLOSED };
 
 const DAY_MS = 86_400_000;
 const PNG_PREFIX = "data:image/png;base64,";
+/**
+ * Largest accepted image size in pixels. The pad exports at most 900×300 (EXPORT_MAX): this bounds
+ * the inflated pixel data to ~5 MB whatever the client sends.
+ */
+export const SIGNATURE_MAX_SIDE = { w: 1600, h: 800 } as const;
+/** Longest acceptable data URL (prefix + base64 of 300 KB): anything longer is refused unread. */
+export const SIGNATURE_DATA_URL_MAX = PNG_PREFIX.length + Math.ceil(SIGNATURE_MAX_BYTES / 3) * 4;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 /** "sullo schermo" / "online" / "su carta", for sentences ("Firmata sullo schermo da …"). */
@@ -57,17 +66,23 @@ export const SIGNATURE_MODE_TEXT: Record<SignatureMode, string> = {
 
 /**
  * Accepts only `data:image/png;base64,…` whose decoded bytes are at most 300 KB and form a
- * well-formed PNG (inspectPng: magic bytes, chunk CRCs, pixel data). Returns the bytes.
+ * well-formed PNG of at most 1600×800 (inspectPng: magic bytes, chunk CRCs, pixel data). Cheapest
+ * checks first: prefix, string length (arithmetic), alphabet, then the dimensions from the header
+ * alone (44 base64 characters), and only then the full decode and inflate. Returns the bytes.
  */
 export function decodeSignaturePng(dataUrl: unknown): Buffer {
   if (typeof dataUrl !== "string" || !dataUrl.startsWith(PNG_PREFIX)) throw new UserError(SIGNATURE_NOT_PNG);
-  const b64 = dataUrl.slice(PNG_PREFIX.length);
   // checked before decoding, so an oversized string is never decoded
-  if (b64.length > Math.ceil(SIGNATURE_MAX_BYTES / 3) * 4) throw new UserError(SIGNATURE_TOO_LARGE);
+  if (dataUrl.length > SIGNATURE_DATA_URL_MAX) throw new UserError(SIGNATURE_TOO_LARGE);
+  const b64 = dataUrl.slice(PNG_PREFIX.length);
   if (b64.length % 4 !== 0 || !BASE64.test(b64)) throw new UserError(SIGNATURE_NOT_PNG);
+  const dims = pngDimensions(Buffer.from(b64.slice(0, 32), "base64")); // 24 header bytes
+  if (!dims || !dims.width || !dims.height || dims.width > SIGNATURE_MAX_SIDE.w || dims.height > SIGNATURE_MAX_SIDE.h) {
+    throw new UserError(SIGNATURE_NOT_PNG);
+  }
   const buf = Buffer.from(b64, "base64");
   if (buf.length > SIGNATURE_MAX_BYTES) throw new UserError(SIGNATURE_TOO_LARGE);
-  if (!inspectPng(buf)) throw new UserError(SIGNATURE_NOT_PNG);
+  if (!inspectPng(buf, SIGNATURE_MAX_SIDE)) throw new UserError(SIGNATURE_NOT_PNG);
   return buf;
 }
 
@@ -98,12 +113,19 @@ export function archivedSignatureText(sig: JobSignature, recordedBy: string | nu
   return `Firma precedente sostituita: ${details.join(", ")}. L'immagine resta tra gli allegati della pratica.`;
 }
 
+/** Timeline note recorded with every signature: "Ricevuta firmata su schermo / online da <nome>", "… su carta". */
+export function signedNoteText(sig: JobSignature): string {
+  if (sig.mode === "carta") return `Ricevuta firmata su carta${sig.scanAttachmentId ? " (scansione allegata)" : ""}`;
+  return `Ricevuta firmata ${sig.mode === "link" ? "online" : "su schermo"}${sig.name ? ` da ${sig.name}` : ""}`;
+}
+
 type Tx = Db;
 
 /**
  * Inside a transaction: refuses to overwrite an existing signature unless `replace`, archives
  * the previous one as a note (same transaction), closes any open sign link (its hash is kept on
- * the new signature so the link answers "already signed") and writes `job.signature`.
+ * the new signature so the link answers "already signed"), writes `job.signature` and records the
+ * timeline note "Ricevuta firmata …".
  */
 function writeSignature(tx: Tx, current: Job, sig: JobSignature, o: { replace: boolean; actorId: string; now: Date }) {
   const previous = current.signature;
@@ -123,6 +145,9 @@ function writeSignature(tx: Tx, current: Job, sig: JobSignature, o: { replace: b
       .run();
   }
   if (current.signToken) sig.linkHash = signLinkHash(current.signToken);
+  tx.insert(note)
+    .values({ id: crypto.randomUUID(), jobId: current.id, authorId: o.actorId, body: signedNoteText(sig), createdAt: o.now })
+    .run();
   tx.update(job)
     .set({ signature: sig, signToken: null, signTokenExpiresAt: null, updatedAt: o.now })
     .where(eq(job.id, current.id))
@@ -263,6 +288,8 @@ export type SignLinkResult = {
  * to the customer with the customer copy of the receipt attached. With no email (or a failed send)
  * the link still exists: the operator copies it or sends it on WhatsApp. A timeline note records it.
  * An already signed job needs `replace` (the old signature is archived when the new one arrives).
+ * Closed jobs (riconsegnato / annullato) get no link: SIGN_LINK_CLOSED. The attached receipt is
+ * always rendered unsigned (on a re-sign it must not show the signature being replaced).
  */
 export async function createSignLink(
   db: Db,
@@ -272,6 +299,7 @@ export async function createSignLink(
 ): Promise<SignLinkResult> {
   const ctx = jobMessageContext(db, jobId, deps.baseUrl);
   if (!ctx) throw new UserError("Pratica non trovata");
+  if (isTerminal(ctx.job.status)) throw new UserError(SIGN_LINK_CLOSED);
   if (ctx.job.signature && !opts.replace) throw new UserError(ALREADY_SIGNED);
   requirePublicBaseUrl(); // production without PUBLIC_BASE_URL: never send a localhost link
 
@@ -288,7 +316,7 @@ export async function createSignLink(
   let emailError: string | null = null;
   if (email) {
     try {
-      const pdf = await renderReceipt(db, jobId, { copies: "cliente", baseUrl: deps.baseUrl, now });
+      const pdf = await renderReceipt(db, jobId, { copies: "cliente", baseUrl: deps.baseUrl, now, unsigned: true });
       await deps.mailer.send({
         to: email,
         subject: `Firma la ricevuta — pratica ${vars.codice}`,
@@ -334,32 +362,66 @@ export type SignByTokenInput = {
 };
 export type SignByTokenResult = "ok" | "expired" | "used" | "not_found";
 
-/** Job whose current signature was recorded while the link `token` was open. */
+/**
+ * Job whose current signature was recorded while the link `token` was open. Uses the expression
+ * index `job_signature_linkHash_idx` (same expression as in the schema), not a table scan.
+ */
 function jobSignedWithLink(db: Db, token: string): Job | undefined {
-  return db
-    .select()
-    .from(job)
-    .where(sql`json_extract(${job.signature}, '$.linkHash') = ${signLinkHash(token)}`)
-    .get();
+  return db.select().from(job).where(linkHashCondition(token)).get();
+}
+
+/** WHERE condition matching the indexed expression of `job_signature_linkHash_idx` exactly. */
+export function linkHashCondition(token: string) {
+  return sql`json_extract(${job.signature}, '$.linkHash') = ${signLinkHash(token)}`;
+}
+
+type TokenState =
+  | { kind: "active"; job: Job }
+  | { kind: "expired"; job: Job; expiredAt: Date }
+  | { kind: "used"; job: Job; signedAt: Date }
+  | { kind: "not_found" };
+
+/**
+ * What a sign token currently means, from indexed lookups only (signToken, then the link hash).
+ * A link on a job that has since been closed (riconsegnato / annullato) counts as expired, from
+ * the moment it was closed.
+ */
+function resolveToken(db: Db, token: string, now: Date): TokenState {
+  if (typeof token !== "string" || !isPublicToken(token)) return { kind: "not_found" };
+  const j = db.select().from(job).where(eq(job.signToken, token)).get();
+  if (!j) {
+    const signed = jobSignedWithLink(db, token);
+    return signed?.signature ? { kind: "used", job: signed, signedAt: new Date(signed.signature.signedAt) } : { kind: "not_found" };
+  }
+  const exp = j.signTokenExpiresAt;
+  if (isTerminal(j.status)) {
+    return { kind: "expired", job: j, expiredAt: exp && exp < j.statusChangedAt ? exp : j.statusChangedAt };
+  }
+  if (!exp || exp.getTime() < now.getTime()) return { kind: "expired", job: j, expiredAt: exp ?? now };
+  return { kind: "active", job: j };
 }
 
 /**
  * The customer signs from `/firma/<token>` (no session: the token is the authorisation).
- * `ok` stores the attachment "firma" and `job.signature = {mode: "link", name, dataUrl, attachmentId,
- * signedAt, ip, userAgent, byUserId: null}`, clears the token and notifies the assignees. The check
- * and the write happen in one synchronous transaction, so a double submit gets `used` and writes
- * nothing. Invalid name or image → UserError (nothing written, the link stays valid).
+ * Order matters (unauthenticated endpoint): the token is resolved first, with indexed lookups, and
+ * only an active link leads to decoding the image (bounded: 300 KB, 1600×800). `ok` stores the
+ * attachment "firma" and `job.signature = {mode: "link", name, dataUrl, attachmentId, signedAt,
+ * ip, userAgent, byUserId: null}`, clears the token, records the timeline note and notifies the
+ * assignees. The check is repeated and the write done in one synchronous transaction, so a double
+ * submit gets `used` and writes nothing. Invalid name or image → UserError (nothing written, the
+ * link stays valid).
  */
 export function signByToken(db: Db, input: SignByTokenInput, deps: Deps): SignByTokenResult {
-  if (typeof input.token !== "string" || !isPublicToken(input.token)) return "not_found";
+  const now = deps.now();
+  const early = resolveToken(db, input.token, now);
+  if (early.kind !== "active") return early.kind;
   const png = decodeSignaturePng(input.pngDataUrl);
   const name = signerNameOf(input.signerName);
-  const now = deps.now();
 
   const out = inTransaction(db, (tx, track): { kind: SignByTokenResult; job?: Job } => {
-    const current = tx.select().from(job).where(eq(job.signToken, input.token)).get();
-    if (!current) return { kind: jobSignedWithLink(tx, input.token) ? "used" : "not_found" };
-    if (!current.signTokenExpiresAt || current.signTokenExpiresAt.getTime() < now.getTime()) return { kind: "expired" };
+    const state = resolveToken(tx, input.token, now);
+    if (state.kind !== "active") return { kind: state.kind };
+    const current = state.job;
     const a = track(
       saveAttachment(tx, { jobId: current.id, kind: "firma", file: { buffer: png, mime: "image/png" } }, CUSTOMER_ACTOR, now),
     );
@@ -401,19 +463,13 @@ export function signByToken(db: Db, input: SignByTokenInput, deps: Deps): SignBy
 
 type SignPageCompany = Pick<Settings["company"], "name" | "legalName" | "vat" | "address" | "phone" | "email" | "website">;
 type SignPageBase = { code: string; workspace: Workspace; workspaceLabel: string; company: SignPageCompany };
-export type SignPageDevice = {
-  type: string;
-  brand: string | null;
-  model: string | null;
-  capacity: string | null;
-  /** Serial or DF- code (what the customer finds on the receipt and the label). */
-  identifier: string;
-};
+/** Type and brand/model only: serials, DF- codes and capacity are not shown on public pages. */
+export type SignPageDevice = { type: string; brand: string | null; model: string | null };
 
 /**
- * What `/firma/<token>` may show: code, workspace, intake date, devices with their identifiers,
- * the workspace conditions and the company contacts. Never the secret, notes, problem description,
- * customer contacts or operator names.
+ * What `/firma/<token>` may show (global constraint for public pages): code, workspace, device type
+ * and brand/model, dates, the workspace conditions and the company data. Never serials, the secret,
+ * notes, problem description, customer contacts or operator names.
  */
 export type SignPage =
   | { state: "not_found"; company: SignPageCompany }
@@ -440,30 +496,27 @@ export function loadSignPage(db: Db, token: string, now: Date = new Date()): Sig
     email: c.email,
     website: c.website,
   };
-  if (!isPublicToken(token)) return { state: "not_found", company };
   const base = (j: Job): SignPageBase => ({ code: j.code, workspace: j.workspace, workspaceLabel: WORKSPACES[j.workspace].label, company });
 
-  const j = db.select().from(job).where(eq(job.signToken, token)).get();
-  if (!j) {
-    const signed = jobSignedWithLink(db, token);
-    return signed?.signature ? { ...base(signed), state: "used", signedAt: new Date(signed.signature.signedAt) } : { state: "not_found", company };
-  }
-  if (!j.signTokenExpiresAt || j.signTokenExpiresAt.getTime() < now.getTime()) {
-    return { ...base(j), state: "expired", expiredAt: j.signTokenExpiresAt ?? now };
-  }
+  const t = resolveToken(db, token, now);
+  if (t.kind === "not_found") return { state: "not_found", company };
+  if (t.kind === "used") return { ...base(t.job), state: "used", signedAt: t.signedAt };
+  if (t.kind === "expired") return { ...base(t.job), state: "expired", expiredAt: t.expiredAt };
+  const j = t.job;
+  // explicit columns: no serial, DF- code or capacity reaches the public page (or its RSC payload)
   const devices = db
-    .select({ type: device.type, brand: device.brand, model: device.model, capacity: device.capacity, serial: device.serial })
+    .select({ type: device.type, brand: device.brand, model: device.model })
     .from(jobDevice)
     .innerJoin(device, eq(device.id, jobDevice.deviceId))
     .where(eq(jobDevice.jobId, j.id))
     .orderBy(asc(jobDevice.position))
     .all()
-    .map((d) => ({ type: deviceTypeLabel(d.type), brand: d.brand, model: d.model, capacity: d.capacity, identifier: d.serial }));
+    .map((d) => ({ type: deviceTypeLabel(d.type), brand: d.brand, model: d.model }));
   return {
     ...base(j),
     state: "active",
     createdAt: j.createdAt,
-    expiresAt: j.signTokenExpiresAt,
+    expiresAt: j.signTokenExpiresAt!,
     devices,
     conditions: renderTemplate(settings.conditions[j.workspace], {
       custodyDays: String(settings.custodyDays),

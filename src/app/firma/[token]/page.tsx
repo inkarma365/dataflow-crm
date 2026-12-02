@@ -63,9 +63,10 @@ function StateCard({ icon: Icon, title, children }: { icon: typeof Clock; title:
 
 /**
  * Remote signature of the intake receipt (public: no session; the unguessable token is the
- * access). Shows only the code, workspace, intake date, devices with their identifiers, the
- * workspace conditions and the company contacts; then the declaration, the name and the pad.
- * Never: password/secret, notes, problem description, customer contacts, operator names.
+ * access). Shows only what the global constraint allows on public pages: code, workspace, device
+ * type and brand/model, dates and company data, plus the workspace conditions, the declaration,
+ * the name and the pad. Never: serials or DF- codes, capacity, password/secret, notes, problem
+ * description, customer contacts, operator names.
  * Not indexed; no referrer is sent (next.config headers + metadata).
  */
 export default async function SignPageRoute({ params }: Props) {
@@ -109,9 +110,8 @@ export default async function SignPageRoute({ params }: Props) {
           <div className="min-w-0">
             <dt className="text-muted-foreground">{page.devices.length > 1 ? "Dispositivi" : "Dispositivo"}</dt>
             {page.devices.map((d, i) => (
-              <dd key={i} className="mt-1.5 break-words">
-                <span className="font-medium">{[d.type, d.brand, d.model, d.capacity].filter(Boolean).join(" ")}</span>
-                <span className="block font-mono text-xs text-muted-foreground">{d.identifier}</span>
+              <dd key={i} className="mt-1.5 font-medium break-words">
+                {[d.type, d.brand, d.model].filter(Boolean).join(" ")}
               </dd>
             ))}
           </div>

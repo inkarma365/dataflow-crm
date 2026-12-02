@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer, device, job, jobAssignee, jobDevice, note, statusEvent, user, type QuoteResponse, type SignatureMode } from "@/db/schema";
 import type { Workspace } from "@/domain/catalog";
-import type { Status } from "@/domain/status";
+import { isTerminal, type Status } from "@/domain/status";
 import { listAttachments } from "@/server/attachments";
 import { getSettings } from "@/server/settings";
 import { CUSTOMER_ACTOR, signatureAttachment } from "@/server/signature";
@@ -66,7 +66,7 @@ export type JobSignatureView = {
 };
 
 /** The open remote sign link (operators may copy it again); null when none. */
-export type JobSignLink = { url: string; expiresAt: Date; expired: boolean };
+export type JobSignLink = { url: string; expiresAt: Date; expired: boolean; /** The job was closed: the link no longer works. */ closed: boolean };
 
 /**
  * Everything the job page renders, as plain data. The RD secret is reduced to `hasSecret`;
@@ -204,7 +204,9 @@ export function loadJobPage(db: Db, id: string, baseUrl: string, now: Date = new
       ? {
           url: `${baseUrl.replace(/\/+$/, "")}/firma/${j.signToken}`,
           expiresAt: j.signTokenExpiresAt,
-          expired: j.signTokenExpiresAt.getTime() < now.getTime(),
+          // a link on a closed job no longer works (server/signature.ts resolveToken)
+          expired: j.signTokenExpiresAt.getTime() < now.getTime() || isTerminal(j.status),
+          closed: isTerminal(j.status),
         }
       : null;
 

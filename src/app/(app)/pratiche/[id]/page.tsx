@@ -163,6 +163,7 @@ export default async function PraticaPage({
               signLink={data.signLink}
               customerName={data.customer.name}
               customerEmail={data.customer.email}
+              closed={isTerminal(job.status)}
               autoOpen={firma === "1"}
             />
           </Section>

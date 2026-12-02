@@ -6,12 +6,26 @@ const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 const MAX_SIDE = 4000;
 
 /**
+ * Width and height from the PNG header only (magic + IHDR, the first 24 bytes), without reading or
+ * inflating anything else: lets callers refuse oversized images before any decompression.
+ */
+export function pngDimensions(head: Buffer): { width: number; height: number } | null {
+  if (head.length < 24 || !head.subarray(0, 8).equals(SIGNATURE)) return null;
+  if (head.readUInt32BE(8) !== 13 || head.toString("latin1", 12, 16) !== "IHDR") return null;
+  return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+}
+
+/**
  * Structural check of a PNG received from a browser (signature pad): signature, chunk lengths and
  * CRCs, IHDR first with sane size, non-interlaced, a PLTE for palette images, IDAT data that
  * inflates to exactly the expected pixel rows, IEND last. A file passing this decodes in the PDF
- * renderer (pdfkit), so a crafted upload cannot break the receipt. Returns the size, or null.
+ * renderer (pdfkit), so a crafted upload cannot break the receipt. `max` bounds the dimensions
+ * (checked on IHDR, before inflating). Returns the size, or null.
  */
-export function inspectPng(buf: Buffer): { width: number; height: number } | null {
+export function inspectPng(
+  buf: Buffer,
+  max: { w: number; h: number } = { w: MAX_SIDE, h: MAX_SIDE },
+): { width: number; height: number } | null {
   if (buf.length < 8 + 25 + 12 || !buf.subarray(0, 8).equals(SIGNATURE)) return null;
   let off = 8;
   let width = 0;
@@ -38,7 +52,8 @@ export function inspectPng(buf: Buffer): { width: number; height: number } | nul
       const channels = CHANNELS[colorType];
       if (!channels || data[10] !== 0 || data[11] !== 0 || data[12] !== 0) return null; // compression, filter, no interlace
       if (colorType === 3 ? ![1, 2, 4, 8].includes(depth) : depth !== 8) return null;
-      if (!width || !height || width > MAX_SIDE || height > MAX_SIDE) return null;
+      // before any inflate: the pixel buffer is bounded by max.w × max.h
+      if (!width || !height || width > max.w || height > max.h) return null;
       bitsPerPixel = channels * depth;
       palette = colorType === 3;
     } else if (type === "PLTE") {

@@ -1,7 +1,7 @@
 "use client";
 
 import { CircleCheck, Clock, Copy, FileSignature, FileText, Link2, PenLine } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -13,6 +13,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { SIGN_LINK_CLOSED } from "@/domain/documents";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { formatDate, formatWhen } from "@/lib/format";
 import type { JobSignatureView, JobSignLink } from "@/server/job-page";
@@ -38,6 +39,8 @@ export function signatureHeadline(s: Pick<JobSignatureView, "mode" | "name">): s
  * "Firma" card on the job page: the current signature (who, how, when, image or scan) and three
  * actions: "Firma su schermo", "Invia link per firmare", "Firmata su carta". When the receipt is
  * already signed, each action first asks to confirm that the signature will be replaced.
+ * On a closed job (`closed`: riconsegnato / annullato) the link action is disabled with the
+ * reason; on-screen and paper signatures stay available.
  * `autoOpen` (`?firma=1`, intake "Salva e firma") opens the on-screen dialog; the parameter is
  * removed from the URL at once, so a reload does not open it again.
  */
@@ -48,6 +51,7 @@ export function SignatureCard({
   signLink,
   customerName,
   customerEmail,
+  closed,
   autoOpen,
 }: {
   jobId: string;
@@ -56,9 +60,11 @@ export function SignatureCard({
   signLink: JobSignLink | null;
   customerName: string;
   customerEmail: string | null;
+  closed: boolean;
   autoOpen: boolean;
 }) {
   const hydrated = useHydrated();
+  const closedReasonId = useId();
   const signed = !!signature;
   const [open, setOpen] = useState<Action | null>(autoOpen && !signed ? "schermo" : null);
   const [ask, setAsk] = useState<Action | null>(autoOpen && signed ? "schermo" : null);
@@ -95,18 +101,26 @@ export function SignatureCard({
         {signed && <p className="text-xs font-medium text-muted-foreground">Sostituisci la firma</p>}
         {(["schermo", "link", "carta"] as const).map((a) => {
           const Icon = a === "schermo" ? PenLine : a === "link" ? Link2 : FileSignature;
+          const blocked = a === "link" && closed;
           return (
-            <Button
-              key={a}
-              type="button"
-              variant={a === "schermo" && !signed ? "default" : "outline"}
-              className="h-11 w-full justify-start md:h-9"
-              disabled={!hydrated}
-              onClick={() => start(a)}
-            >
-              <Icon aria-hidden />
-              {ACTION_LABEL[a]}
-            </Button>
+            <div key={a} className="grid gap-1">
+              <Button
+                type="button"
+                variant={a === "schermo" && !signed ? "default" : "outline"}
+                className="h-11 w-full justify-start md:h-9"
+                disabled={!hydrated || blocked}
+                aria-describedby={blocked ? closedReasonId : undefined}
+                onClick={() => start(a)}
+              >
+                <Icon aria-hidden />
+                {ACTION_LABEL[a]}
+              </Button>
+              {blocked && (
+                <p id={closedReasonId} className="text-xs text-muted-foreground">
+                  {SIGN_LINK_CLOSED}
+                </p>
+              )}
+            </div>
           );
         })}
       </div>
@@ -192,7 +206,7 @@ function PendingLink({ link }: { link: JobSignLink }) {
     return (
       <p className="flex gap-2 text-sm text-muted-foreground">
         <Clock className="mt-0.5 size-4 shrink-0" aria-hidden />
-        Link per la firma scaduto il {formatDate(link.expiresAt)}.
+        {link.closed ? "Link per la firma non più valido: la pratica è chiusa." : `Link per la firma scaduto il ${formatDate(link.expiresAt)}.`}
       </p>
     );
   }

@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
   index,
@@ -158,6 +159,8 @@ export const job = sqliteTable(
     index("job_customerId_idx").on(t.customerId),
     index("job_status_idx").on(t.status),
     index("job_signToken_idx").on(t.signToken),
+    // "already signed" lookups of used sign links (server/signature.ts jobSignedWithLink)
+    index("job_signature_linkHash_idx").on(sql`json_extract(${t.signature}, '$.linkHash')`),
   ],
 );
 

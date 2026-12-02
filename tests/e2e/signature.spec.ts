@@ -123,10 +123,15 @@ test("remote link: the customer signs logged out; a second visit says it is alre
   expect(res!.headers()["x-robots-tag"]).toContain("noindex");
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(job.code);
-  await expect(page.getByText(job.serial)).toBeVisible();
   await expect(page.getByRole("region", { name: "Condizioni di servizio" })).toContainText("90 giorni");
+  // public page rule: no serial (nor the secret, contacts or problem) in the HTML or in the RSC payload
+  await expect(page.getByText(job.serial)).toHaveCount(0);
+  const forbidden = ["pin-4321", job.email, "1234567", "Il disco ticchetta", job.serial];
   const html = await page.content();
-  for (const secret of ["pin-4321", job.email, "1234567", "Il disco ticchetta"]) expect(html).not.toContain(secret);
+  const raw = await (await page.request.get(linkPath)).text();
+  const rsc = await (await page.request.get(linkPath, { headers: { RSC: "1" } })).text();
+  expect(rsc).toContain(job.code); // it is the flight payload of this page
+  for (const body of [html, raw, rsc]) for (const secret of forbidden) expect(body).not.toContain(secret);
   await expect(page.locator("[data-hydrated=true]").first()).toBeAttached({ timeout: 30_000 });
 
   const submit = page.getByRole("button", { name: "Firma la ricevuta" });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPublicPath } from "@/lib/public-paths";
+import { isPublicPath, PUBLIC_SIGN_POST_MAX, publicPostTooLarge } from "@/lib/public-paths";
 
 describe("isPublicPath", () => {
   it.each([
@@ -21,4 +21,18 @@ describe("isPublicPath", () => {
     "%s is protected",
     (p) => expect(isPublicPath(p)).toBe(false),
   );
+});
+
+describe("publicPostTooLarge (proxy guard for the public sign action)", () => {
+  it("refuses POSTs to /firma/* without a size or above the limit", () => {
+    expect(publicPostTooLarge("POST", "/firma/abc", null)).toBe(true);
+    expect(publicPostTooLarge("POST", "/firma/abc", "abc")).toBe(true);
+    expect(publicPostTooLarge("POST", "/firma/abc", String(PUBLIC_SIGN_POST_MAX + 1))).toBe(true);
+    expect(publicPostTooLarge("POST", "/firma/abc", String(420 * 1024))).toBe(false);
+  });
+  it("leaves every other request alone", () => {
+    expect(publicPostTooLarge("GET", "/firma/abc", null)).toBe(false);
+    expect(publicPostTooLarge("POST", "/pratiche/1", String(8 * 1024 * 1024))).toBe(false);
+    expect(publicPostTooLarge("POST", "/s/abc", null)).toBe(false);
+  });
 });
