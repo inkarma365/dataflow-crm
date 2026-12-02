@@ -6,7 +6,11 @@ import { type NextRequest, NextResponse } from "next/server";
 // Optimistic check only: real authorisation is requireUser()/requireAdmin().
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
-  // unauthenticated sign action: refuse oversized bodies before they are read
+  // static files (public/, icons) are served as before; any other method still goes through the checks
+  if ((request.method === "GET" || request.method === "HEAD") && STATIC_FILE.test(pathname)) {
+    return NextResponse.next();
+  }
+  // unauthenticated public actions: refuse oversized bodies before they are read
   if (publicPostTooLarge(request.method, pathname, request.headers.get("content-length"))) {
     return new NextResponse("Richiesta troppo grande", { status: 413 });
   }
@@ -23,7 +27,12 @@ export function proxy(request: NextRequest) {
   return NextResponse.next({ request: { headers } });
 }
 
+/** A path ending in a file extension (public/ assets). */
+const STATIC_FILE = /\.[a-zA-Z0-9]+$/;
+
 export const config = {
-  // Skip static assets (anything with a file extension) and Next internals.
-  matcher: ["/((?!_next/static|_next/image|.*\\.[a-zA-Z0-9]+$).*)"],
+  // Skip only Next internals. Paths with a file extension are matched too, so a POST to
+  // `/firma/x.png` (which reaches the /firma/[token] action) cannot bypass the body cap or the
+  // session check; GET/HEAD for static files return early above.
+  matcher: ["/((?!_next/static|_next/image).*)"],
 };

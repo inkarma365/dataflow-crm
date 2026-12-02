@@ -33,6 +33,7 @@ describe("publicPostTooLarge (proxy guard for the public sign action)", () => {
   it("leaves every other request alone", () => {
     expect(publicPostTooLarge("GET", "/firma/abc", null)).toBe(false);
     expect(publicPostTooLarge("POST", "/pratiche/1", String(8 * 1024 * 1024))).toBe(false);
-    expect(publicPostTooLarge("POST", "/s/abc", null)).toBe(false);
+    // /s/ (quote answer) is capped too since Task 12b M8: see tests/unit/security.test.ts
+    expect(publicPostTooLarge("POST", "/s/abc", null)).toBe(true);
   });
 });
