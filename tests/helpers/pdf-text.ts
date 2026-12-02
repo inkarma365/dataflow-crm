@@ -96,6 +96,16 @@ export type PdfInfo = {
   everything: string;
 };
 
+/**
+ * True when `needle` appears anywhere in the PDF: in the decoded text even if wrapped across lines
+ * or split by spaces (whitespace is removed on both sides before searching), or in the raw
+ * file / inflated streams. Use it for "never printed" checks such as the RD secret.
+ */
+export function pdfMentions(pdf: PdfInfo, needle: string): boolean {
+  const compact = (s: string) => s.replace(/\s+/g, "");
+  return pdf.flat.includes(needle) || compact(pdf.text).includes(compact(needle)) || pdf.everything.includes(needle);
+}
+
 export function readPdf(pdf: Buffer): PdfInfo {
   const objs = parseObjects(pdf);
   // font resource name (F1…) → ToUnicode map

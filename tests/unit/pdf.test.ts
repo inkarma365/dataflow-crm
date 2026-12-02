@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import jsQR from "jsqr";
 import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
-import { readPdf } from "../helpers/pdf-text";
+import { pdfMentions, readPdf, type PdfInfo } from "../helpers/pdf-text";
 import { device, job, note, user, type JobSignature } from "@/db/schema";
 import { cleanText, labelCustomerName, parseCopies } from "@/domain/documents";
 import { labelGrid } from "@/domain/label-grid";
@@ -81,6 +81,26 @@ function setup(
 }
 
 const getJob = (db: ReturnType<typeof createTestDb>, id: string) => db.select().from(job).where(eq(job.id, id)).get()!;
+
+describe("pdfMentions (secret-absence helper)", () => {
+  const info = (text: string): PdfInfo => ({
+    text,
+    flat: text.replace(/\s+/g, " "),
+    pages: 1,
+    pageTexts: [text],
+    everything: "",
+  });
+  it("catches an occurrence wrapped across lines or split by spaces", () => {
+    expect(pdfMentions(info("Password: pin-\n4321"), SECRET)).toBe(true);
+    expect(pdfMentions(info("pin-43\n21 altro"), SECRET)).toBe(true);
+    expect(pdfMentions(info("p i n - 4 3 2 1"), SECRET)).toBe(true);
+    expect(pdfMentions(info("pin-\n4321"), "pin- 4321")).toBe(true);
+  });
+  it("catches the raw file / streams too, and stays quiet otherwise", () => {
+    expect(pdfMentions({ ...info(""), everything: "(pin-4321) Tj" }, SECRET)).toBe(true);
+    expect(pdfMentions(info("pin 1234 · 4321"), SECRET)).toBe(false);
+  });
+});
 
 describe("labelGrid", () => {
   it("places labels on an A4 2×5 grid (99×55 mm, margins 6/11 mm)", () => {
@@ -209,8 +229,7 @@ describe("renderReceipt", () => {
     expect(pdf.flat).toContain("Copia laboratorio");
     expect(pdf.flat).toContain("Segui lo stato della tua pratica");
     // the secret, in clear or encrypted, appears nowhere in the file (streams inflated)
-    expect(pdf.flat).not.toContain(SECRET);
-    expect(pdf.everything).not.toContain(SECRET);
+    expect(pdfMentions(pdf, SECRET)).toBe(false);
     expect(pdf.everything).not.toContain(getJob(s.db, s.job.id).secretEnc!);
   });
 
@@ -456,7 +475,7 @@ describe("renderLabels", () => {
     expect(pdf.flat).not.toContain("Rossi");
     expect(pdf.flat).not.toContain("347");
     expect(pdf.flat).not.toContain("mario@example.com");
-    expect(pdf.everything).not.toContain(SECRET);
+    expect(pdfMentions(pdf, SECRET)).toBe(false);
   });
 
   it("extreme text is cut with an ellipsis instead of overflowing the card", async () => {
@@ -497,7 +516,7 @@ describe("sendReceiptEmail", () => {
     const pdf = readPdf(att.content);
     expect(pdf.flat).toContain("Copia cliente");
     expect(pdf.flat).not.toContain("Copia laboratorio");
-    expect(pdf.everything).not.toContain(SECRET);
+    expect(pdfMentions(pdf, SECRET)).toBe(false);
     const notes = s.db.select().from(note).where(eq(note.jobId, s.job.id)).all();
     expect(notes.map((n) => n.body)).toEqual(["Ricevuta inviata via email a mario@example.com"]);
     expect(notes[0].authorId).toBe("u1");
