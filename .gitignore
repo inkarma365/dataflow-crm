@@ -43,11 +43,10 @@ next-env.d.ts
 
 # project
 .superpowers/
-data/
+/data/
 .e2e-data/
 .env
 .release-check/
-release/
-.e2e-data/
+/release/
 test-results/
 playwright-report/
