@@ -211,7 +211,7 @@ function IntakeFormInner({
     setPending(after);
     setFormError(null);
     try {
-      const r = await createJobAction(draftToPayload(draft), after);
+      const r = await createJobAction(draftToPayload(draft), after, draft.intakeId);
       if (r.ok) {
         saved.current = true;
         try {

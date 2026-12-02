@@ -19,10 +19,11 @@ const AFTER: IntakeAfter[] = ["open", "print", "sign"];
 /**
  * Creates the job. On success the client clears the draft and navigates to `url`
  * (`/pratiche/<id>`, `?stampa=1` or `?firma=1` according to `after`).
+ * `intakeId` (the draft's uuid) makes a retried save return the job already created.
  */
-export async function createJobAction(input: IntakePayload, after: IntakeAfter): Promise<IntakeResult> {
+export async function createJobAction(input: IntakePayload, after: IntakeAfter, intakeId?: string): Promise<IntakeResult> {
   const user = await requireUser();
-  return submitIntake(getDb(), input, AFTER.includes(after) ? after : "open", user.id, getDeps());
+  return submitIntake(getDb(), input, AFTER.includes(after) ? after : "open", user.id, getDeps(), intakeId);
 }
 
 export async function searchCustomersAction(q: string): Promise<CustomerOption[]> {

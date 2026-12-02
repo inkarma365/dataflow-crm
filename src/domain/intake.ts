@@ -71,6 +71,8 @@ export type DraftDevice = {
 };
 
 export type IntakeDraft = {
+  /** Client id of this intake (uuid), sent with the submit so a retried save never creates a second job. */
+  intakeId: string;
   workspace: Workspace;
   customer: CustomerOption | null;
   /** One device type per intake; "" until chosen. */
@@ -90,6 +92,20 @@ export type IntakeDraft = {
   linkedJob: { id: string; code: string } | null;
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isIntakeId = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
+
+/** uuid v4; `crypto.randomUUID` is missing outside secure contexts, `getRandomValues` is not. */
+export function newIntakeId(): string {
+  const c = globalThis.crypto;
+  if (typeof c.randomUUID === "function") return c.randomUUID();
+  const b = c.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 let keySeq = 0;
 export function newDevice(): DraftDevice {
   keySeq += 1;
@@ -101,6 +117,7 @@ export function emptyDraft(
   prefill: Partial<Pick<IntakeDraft, "customer" | "linkedJob" | "deviceType">> = {},
 ): IntakeDraft {
   return {
+    intakeId: newIntakeId(),
     workspace,
     customer: prefill.customer ?? null,
     deviceType: prefill.deviceType ?? "",
@@ -206,6 +223,7 @@ export function parseDraft(raw: string | null, ws: Workspace): { draft: IntakeDr
   const lj = draft.linkedJob as Record<string, unknown> | null | undefined;
   const result: IntakeDraft = {
     ...base,
+    intakeId: isIntakeId(draft.intakeId) ? draft.intakeId : base.intakeId,
     customer:
       c && isStr(c.id) && isStr(c.name)
         ? {
