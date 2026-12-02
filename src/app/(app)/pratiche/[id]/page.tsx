@@ -6,6 +6,7 @@ import { JobHeader } from "@/components/job/header";
 import { LinkedJobs } from "@/components/job/linked-jobs";
 import { NoteComposer } from "@/components/job/notes";
 import { PhotosCard } from "@/components/job/photos";
+import { QuoteCard } from "@/components/job/quote-card";
 import { SecretReveal } from "@/components/job/secret-reveal";
 import { Timeline } from "@/components/job/timeline";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -105,7 +106,13 @@ export default async function PraticaPage({ params }: { params: Promise<{ id: st
             <ProblemCard data={data} />
           </Section>
 
-          {/* SLOT Task 10: <QuoteCard … /> (preventivo) mounts here, between Problema and Foto. */}
+          <QuoteCard
+            jobId={job.id}
+            status={job.status}
+            quote={data.quote}
+            emailEnabled={data.emailEnabled}
+            customerEmail={data.customer.email}
+          />
 
           <Card>
             <CardContent>

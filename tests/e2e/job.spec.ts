@@ -2,35 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "./global-setup";
-import { ADMIN, login } from "./helpers";
-
-const uid = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`.toUpperCase();
-
-type Created = { url: string; code: string; serial: string; email: string; name: string };
-
-/** Creates an RD job through the intake form (customer with email + phone, RD password). */
-async function createJobViaIntake(page: Page): Promise<Created> {
-  const id = uid();
-  const name = `Pratica Test ${id}`;
-  const email = `cliente-${id.toLowerCase()}@example.com`;
-  const serial = `JOB-${id}`;
-  await page.goto("/w/rd/nuova");
-  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled({ timeout: 30_000 });
-  await page.getByLabel("Cerca cliente").fill(name);
-  await page.getByRole("option", { name: `Crea nuovo «${name}»` }).click();
-  await page.getByLabel("Telefono").fill("347 1234567");
-  await page.getByLabel("Email").fill(email);
-  await page.getByRole("button", { name: "Crea cliente" }).click();
-  await expect(page.getByTestId("selected-customer")).toContainText(name);
-  await page.getByRole("radio", { name: "HDD" }).click();
-  await page.getByLabel("Seriale").fill(serial);
-  await page.getByLabel("Descrizione del problema").fill("Il disco ticchetta e non viene rilevato");
-  await page.getByLabel("Password / cifratura").fill("pin-4321");
-  await page.getByRole("button", { name: "Salva", exact: true }).click();
-  await expect(page).toHaveURL(/\/pratiche\/[^/?]+$/, { timeout: 30_000 });
-  const code = (await page.getByRole("heading", { level: 1 }).textContent())!.trim();
-  return { url: new URL(page.url()).pathname, code, serial, email, name };
-}
+import { ADMIN, createJobViaIntake, login, uid, type Created } from "./helpers";
 
 let job: Created;
 
@@ -83,8 +55,9 @@ test("status change updates the badge and emails the customer", async ({ page })
   const header = page.getByRole("region", { name: "Intestazione pratica" });
   const status = header.getByTestId("job-status");
   const current = (await status.textContent())!.trim();
-  // a retry reuses the job (beforeAll runs once per worker): pick a step that changes the state
-  const target = current === "In diagnosi" ? "Preventivo inviato" : "In diagnosi";
+  // a retry reuses the job (beforeAll runs once per worker): pick a step that changes the state.
+  // "Preventivo inviato" is not a plain status change (it opens the quote dialog), so step back instead.
+  const target = current === "In diagnosi" ? "Preso in carico" : "In diagnosi";
   if (current === "Preso in carico") {
     await header.getByRole("button", { name: `Passa a ${target}` }).click();
   } else {

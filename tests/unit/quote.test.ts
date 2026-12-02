@@ -1,0 +1,326 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { eq } from "drizzle-orm";
+import { ZodError } from "zod";
+import { createTestDb } from "../helpers/db";
+import { testDeps } from "../helpers/deps";
+import { job, note, statusEvent, user } from "@/db/schema";
+import { parseEuro } from "@/domain/money";
+import { clientIp } from "@/lib/client-ip";
+import { createCustomer, type CustomerInput } from "@/server/customers";
+import { UserError } from "@/server/errors";
+import { createJob, intakeInput } from "@/server/jobs";
+import { loadJobPage } from "@/server/job-page";
+import { loadPublicJob } from "@/server/public-job";
+import { manualStatusError, recordQuoteResponse, respondToQuote, sendQuote } from "@/server/quote";
+import { updateSettings } from "@/server/settings";
+import { changeStatus } from "@/server/status";
+
+const KEY = Buffer.alloc(32, 7).toString("base64");
+let dataDir = "";
+beforeAll(() => {
+  process.env.SECRETS_KEY = KEY;
+  dataDir = mkdtempSync(path.join(tmpdir(), "crm-quote-"));
+  process.env.DATA_DIR = dataDir;
+});
+afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
+
+function setup(c: Partial<CustomerInput> = {}) {
+  const db = createTestDb();
+  db.insert(user).values({ id: "u1", name: "Anna", email: "anna@x.it", role: "user" }).run();
+  const customer = createCustomer(db, {
+    name: "Mario Rossi",
+    phone: "+39 347 123 4567",
+    email: "mario@example.com",
+    ...c,
+  });
+  const { deps } = testDeps();
+  const { job: j } = createJob(
+    db,
+    intakeInput.parse({
+      workspace: "rd",
+      customerId: customer.id,
+      devices: [{ type: "hdd", brand: "WD", model: "Blue", serial: "WD-AAA111" }],
+      symptoms: [],
+      description: "Disco non rilevato",
+      intakeMode: "banco",
+      urgency: "standard",
+      secret: "pin-4321",
+    }),
+    "u1",
+    deps,
+  );
+  return { db, customer, job: j };
+}
+
+const getJob = (db: ReturnType<typeof createTestDb>, id: string) => db.select().from(job).where(eq(job.id, id)).get()!;
+const events = (db: ReturnType<typeof createTestDb>, id: string) =>
+  db.select().from(statusEvent).where(eq(statusEvent.jobId, id)).all();
+
+async function quoted(c: Partial<CustomerInput> = {}) {
+  const s = setup(c);
+  const { deps } = testDeps();
+  await sendQuote(db(s), { jobId: s.job.id, amountCents: 25_000, description: "Recupero completo con sostituzione testine", byUserId: "u1" }, deps);
+  return s;
+}
+const db = (s: { db: ReturnType<typeof createTestDb> }) => s.db;
+const customerInput = (token: string, version: number, decision: "approve" | "reject" = "approve") => ({
+  token,
+  version,
+  decision,
+  name: "Mario Rossi",
+  ip: "203.0.113.7",
+});
+
+describe("respondToQuote", () => {
+  it("approve moves to approvato and notifies", async () => {
+    const s = await quoted();
+    const { deps, notified, sent } = testDeps();
+    const r = await respondToQuote(s.db, customerInput(s.job.publicToken, 1), deps);
+    expect(r.result).toBe("ok");
+    const row = getJob(s.db, s.job.id);
+    expect(row.status).toBe("approvato");
+    expect(r.job?.status).toBe("approvato");
+    expect(row.quoteResponse).toEqual({
+      decision: "approvato",
+      name: "Mario Rossi",
+      ip: "203.0.113.7",
+      at: new Date("2026-12-02T09:00:00Z").getTime(),
+      channel: "link",
+      version: 1,
+    });
+    const last = events(s.db, s.job.id).at(-1)!;
+    expect(last).toMatchObject({ from: "preventivo_inviato", to: "approvato", byUserId: null, byCustomer: true });
+    expect(notified).toEqual([
+      expect.objectContaining({ userIds: ["u1"], title: `Preventivo approvato · ${s.job.code}`, url: `/pratiche/${s.job.id}` }),
+    ]);
+    // the "approvato" customer email is disabled by default: a customer change honours the template
+    expect(last.emailStatus).toBe("disattivata");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("second approve returns already without new event or notify", async () => {
+    const s = await quoted();
+    const { deps, notified } = testDeps();
+    expect((await respondToQuote(s.db, customerInput(s.job.publicToken, 1), deps)).result).toBe("ok");
+    const before = events(s.db, s.job.id).length;
+    const again = await respondToQuote(s.db, customerInput(s.job.publicToken, 1, "reject"), deps);
+    expect(again.result).toBe("already");
+    // the recorded outcome is returned unchanged
+    expect(again.job?.quoteResponse?.decision).toBe("approvato");
+    expect(events(s.db, s.job.id)).toHaveLength(before);
+    expect(notified).toHaveLength(1);
+    expect(getJob(s.db, s.job.id).status).toBe("approvato");
+  });
+
+  it("old version returns stale", async () => {
+    const s = setup();
+    const { deps, sent } = testDeps();
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 25_000, description: "Prima stima", byUserId: "u1" }, deps);
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 30_000, description: "Stima rivista", byUserId: "u1" }, deps);
+    const { deps: d2, notified } = testDeps();
+    const r = await respondToQuote(s.db, customerInput(s.job.publicToken, 1), d2);
+    expect(r.result).toBe("stale");
+    expect(r.job?.quoteVersion).toBe(2);
+    expect(r.job?.quoteAmountCents).toBe(30_000);
+    const row = getJob(s.db, s.job.id);
+    expect(row.status).toBe("preventivo_inviato");
+    expect(row.quoteResponse).toBeNull();
+    expect(notified).toHaveLength(0);
+    // the revision is a real event and a second email
+    expect(sent).toHaveLength(2);
+    expect(events(s.db, s.job.id).at(-1)).toMatchObject({ from: "preventivo_inviato", to: "preventivo_inviato" });
+  });
+
+  it("reject moves to rifiutato", async () => {
+    const s = await quoted();
+    const { deps, notified } = testDeps();
+    const r = await respondToQuote(s.db, customerInput(s.job.publicToken, 1, "reject"), deps);
+    expect(r.result).toBe("ok");
+    const row = getJob(s.db, s.job.id);
+    expect(row.status).toBe("rifiutato");
+    expect(row.quoteResponse).toMatchObject({ decision: "rifiutato", channel: "link", version: 1, name: "Mario Rossi" });
+    expect(notified[0].title).toBe(`Preventivo rifiutato · ${s.job.code}`);
+  });
+
+  it("operator manual response records channel", async () => {
+    const s = await quoted();
+    const { deps, notified } = testDeps();
+    await recordQuoteResponse(s.db, { jobId: s.job.id, decision: "approve", channel: "telefono", byUserId: "u1" }, deps);
+    const row = getJob(s.db, s.job.id);
+    expect(row.status).toBe("approvato");
+    expect(row.quoteResponse).toMatchObject({ decision: "approvato", channel: "telefono", version: 1, byUserId: "u1" });
+    expect(events(s.db, s.job.id).at(-1)).toMatchObject({ to: "approvato", byUserId: "u1", byCustomer: false });
+    // the operator who recorded it is not notified about their own action
+    expect(notified).toHaveLength(0);
+    // a link response afterwards is "already"
+    expect((await respondToQuote(s.db, customerInput(s.job.publicToken, 1, "reject"), deps)).result).toBe("already");
+  });
+
+  it("unknown token not_found", async () => {
+    const s = await quoted();
+    const { deps } = testDeps();
+    const r = await respondToQuote(s.db, customerInput("x".repeat(43), 1), deps);
+    expect(r).toEqual({ result: "not_found", job: null });
+  });
+
+  it("name shorter than 2 characters is rejected", async () => {
+    const s = await quoted();
+    const { deps } = testDeps();
+    await expect(respondToQuote(s.db, { ...customerInput(s.job.publicToken, 1), name: " M " }, deps)).rejects.toBeInstanceOf(ZodError);
+    expect(getJob(s.db, s.job.id).status).toBe("preventivo_inviato");
+  });
+
+  it("status moved on without a response → closed, nothing written", async () => {
+    const s = await quoted();
+    const { deps, notified } = testDeps();
+    await changeStatus(s.db, { jobId: s.job.id, to: "annullato", byUserId: "u1", sendEmail: false }, deps);
+    const r = await respondToQuote(s.db, customerInput(s.job.publicToken, 1), deps);
+    expect(r.result).toBe("closed");
+    expect(getJob(s.db, s.job.id)).toMatchObject({ status: "annullato", quoteResponse: null });
+    expect(notified).toHaveLength(0);
+  });
+
+  it("customer change sends the approvato email when the template is enabled", async () => {
+    const s = await quoted();
+    updateSettings(s.db, { templates: { approvato: { emailEnabled: true } } });
+    const { deps, sent } = testDeps();
+    await respondToQuote(s.db, customerInput(s.job.publicToken, 1), deps);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toBe(`Preventivo approvato — pratica ${s.job.code}`);
+    expect(sent[0].text).toContain("250,00");
+  });
+});
+
+describe("sendQuote", () => {
+  it("emails the quote template with importo, link and description; bumps the version", async () => {
+    const s = setup();
+    const { deps, sent } = testDeps();
+    const r = await sendQuote(
+      s.db,
+      { jobId: s.job.id, amountCents: 123_450, description: "Sostituzione PCB e clonazione", byUserId: "u1" },
+      deps,
+    );
+    expect(r.version).toBe(1);
+    expect(r.emailStatus).toBe("inviata");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toBe(`Preventivo pratica ${s.job.code} — Dataflow`);
+    expect(sent[0].text).toMatch(/1234,50\s€/); // it-IT does not group 4-digit amounts
+    expect(sent[0].text).toContain(`http://localhost:3000/s/${s.job.publicToken}`);
+    expect(sent[0].text).toContain("Sostituzione PCB e clonazione");
+    expect(sent[0].text).not.toContain("pin-4321");
+    const row = getJob(s.db, s.job.id);
+    expect(row).toMatchObject({
+      status: "preventivo_inviato",
+      quoteAmountCents: 123_450,
+      quoteDescription: "Sostituzione PCB e clonazione",
+      quoteVersion: 1,
+      quoteResponse: null,
+    });
+    expect(row.quoteSentAt?.toISOString()).toBe("2026-12-02T09:00:00.000Z");
+    expect(r.whatsappUrl).toContain("wa.me");
+  });
+
+  it("a new quote after a response clears it and asks again", async () => {
+    const s = await quoted();
+    const { deps } = testDeps();
+    await respondToQuote(s.db, customerInput(s.job.publicToken, 1, "reject"), deps);
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 9_900, description: "Solo diagnosi avanzata", byUserId: "u1" }, deps);
+    expect(getJob(s.db, s.job.id)).toMatchObject({ status: "preventivo_inviato", quoteVersion: 2, quoteResponse: null });
+    expect((await respondToQuote(s.db, customerInput(s.job.publicToken, 2), deps)).result).toBe("ok");
+  });
+
+  it("validates amount and description", async () => {
+    const s = setup();
+    const { deps, sent } = testDeps();
+    const base = { jobId: s.job.id, description: "x", byUserId: "u1" };
+    await expect(sendQuote(s.db, { ...base, amountCents: 0 }, deps)).rejects.toThrow("L'importo deve essere maggiore di zero");
+    await expect(sendQuote(s.db, { ...base, amountCents: 12.5 }, deps)).rejects.toThrow(UserError);
+    await expect(sendQuote(s.db, { ...base, amountCents: 100, description: "   " }, deps)).rejects.toThrow(
+      "Scrivi la descrizione del preventivo",
+    );
+    expect(sent).toHaveLength(0);
+    expect(getJob(s.db, s.job.id)).toMatchObject({ status: "preso_in_carico", quoteVersion: 0 });
+  });
+
+  it("refuses closed jobs and stale expectedFrom", async () => {
+    const s = setup();
+    const { deps } = testDeps();
+    await expect(
+      sendQuote(s.db, { jobId: s.job.id, amountCents: 100, description: "x", byUserId: "u1", expectedFrom: "in_diagnosi" }, deps),
+    ).rejects.toThrow("ricarica la pagina");
+    expect(getJob(s.db, s.job.id).quoteVersion).toBe(0);
+    await changeStatus(s.db, { jobId: s.job.id, to: "annullato", byUserId: "u1", sendEmail: false }, deps);
+    await expect(sendQuote(s.db, { jobId: s.job.id, amountCents: 100, description: "x", byUserId: "u1" }, deps)).rejects.toThrow(
+      "La pratica è chiusa",
+    );
+  });
+
+  it("recording a response needs a pending quote", async () => {
+    const s = setup();
+    const { deps } = testDeps();
+    await expect(
+      recordQuoteResponse(s.db, { jobId: s.job.id, decision: "approve", channel: "email", byUserId: "u1" }, deps),
+    ).rejects.toThrow("Nessun preventivo in attesa di risposta");
+  });
+
+  it("generic status changes cannot move to preventivo_inviato", () => {
+    expect(manualStatusError("preventivo_inviato")).toMatch(/Invia preventivo/);
+    expect(manualStatusError("in_diagnosi")).toBeNull();
+  });
+});
+
+describe("page data", () => {
+  it("job page carries the quote and the revision label", async () => {
+    const s = setup();
+    const { deps } = testDeps();
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 100, description: "a", byUserId: "u1" }, deps);
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 200, description: "b", byUserId: "u1" }, deps);
+    const data = loadJobPage(s.db, s.job.id, deps.baseUrl)!;
+    expect(data.quote).toMatchObject({ amountCents: 200, description: "b", version: 2, response: null, pending: true });
+    const quoteEvents = data.timeline.filter((t) => t.kind === "status" && t.to === "preventivo_inviato");
+    expect(quoteEvents.map((t) => (t.kind === "status" ? t.quoteVersion : 0))).toEqual([2, 1]);
+  });
+
+  it("public data has no serial, secret, notes, contacts or internal users", async () => {
+    const s = await quoted();
+    s.db.insert(note).values({ id: "n1", jobId: s.job.id, authorId: "u1", body: "nota interna riservata", createdAt: new Date() }).run();
+    const pub = loadPublicJob(s.db, s.job.publicToken)!;
+    expect(pub.code).toBe(s.job.code);
+    expect(pub.devices).toEqual([{ type: "HDD", brand: "WD", model: "Blue" }]);
+    expect(pub.quote).toMatchObject({ amountCents: 25_000, version: 1, canRespond: true });
+    expect(pub.timeline.map((t) => t.status)).toEqual(["preso_in_carico", "preventivo_inviato"]);
+    const json = JSON.stringify(pub);
+    for (const secret of ["WD-AAA111", "pin-4321", s.job.secretEnc!, "nota interna", "mario@example.com", "123 4567", "Anna", "u1", "Disco non rilevato", s.job.id]) {
+      expect(json).not.toContain(secret);
+    }
+    expect(loadPublicJob(s.db, "nope")).toBeNull();
+  });
+});
+
+describe("parseEuro", () => {
+  it.each([
+    ["250", 25_000],
+    ["250,5", 25_050],
+    ["250,50", 25_050],
+    ["1.250,00", 125_000],
+    ["1250.50", 125_050],
+    ["€ 99,90", 9_990],
+    [" 12 ", 1_200],
+    ["0,01", 1],
+  ])("%s → %i cents", (s, cents) => expect(parseEuro(s)).toBe(cents));
+
+  it.each(["", "abc", "12,345", "1,2,3", "-5", "1.25.0", "12.345.67"])("%s → null", (s) => expect(parseEuro(s)).toBeNull());
+});
+
+describe("clientIp", () => {
+  const h = (o: Record<string, string>) => new Headers(o);
+  it("first x-forwarded-for entry (nginx), then x-real-ip, else null", () => {
+    expect(clientIp(h({ "x-forwarded-for": "203.0.113.7, 10.0.0.1", "x-real-ip": "10.0.0.1" }))).toBe("203.0.113.7");
+    expect(clientIp(h({ "x-real-ip": "198.51.100.2" }))).toBe("198.51.100.2");
+    expect(clientIp(h({ "x-forwarded-for": " , 1.2.3.4", "x-real-ip": "198.51.100.2" }))).toBe("198.51.100.2");
+    expect(clientIp(h({}))).toBeNull();
+  });
+});

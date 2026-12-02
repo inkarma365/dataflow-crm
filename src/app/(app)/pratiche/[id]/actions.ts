@@ -8,6 +8,8 @@ import { saveAttachment } from "@/server/attachments";
 import { getDeps } from "@/server/deps";
 import { userMessage } from "@/server/errors";
 import { addNote } from "@/server/notes";
+import { parseEuro } from "@/domain/money";
+import { manualStatusError, recordQuoteResponse, sendQuote, type QuoteChannel, type QuoteDecision } from "@/server/quote";
 import { revealSecret } from "@/server/secrets";
 import { changeStatus, markWhatsAppClicked, type EmailStatus } from "@/server/status";
 
@@ -52,6 +54,9 @@ export async function changeStatusAction(
 ): Promise<ActionResult<StatusChangeOk>> {
   const user = await requireUser();
   if (!isId(jobId) || !isStatus(to) || !isStatus(expectedFrom)) return { ok: false, error: "Richiesta non valida" };
+  // "Preventivo inviato" only through sendQuoteAction (amount + description, quote email)
+  const blocked = manualStatusError(to);
+  if (blocked) return { ok: false, error: blocked };
   try {
     const r = await changeStatus(
       getDb(),
@@ -108,5 +113,73 @@ export async function revealSecretAction(jobId: string): Promise<ActionResult<{ 
     return { ok: true, secret: revealSecret(getDb(), jobId, user.id) };
   } catch (e) {
     return { ok: false, error: userMessage(e, "revealSecret") };
+  }
+}
+
+const AMOUNT_INVALID = "Inserisci un importo valido, ad esempio 250,00";
+
+/**
+ * Sends or revises the quote (amount typed in euros, Italian comma; stored in cents). The
+ * status becomes / stays "Preventivo inviato" and the quote email goes out with the link.
+ */
+export async function sendQuoteAction(
+  jobId: string,
+  amount: string,
+  description: string,
+  expectedFrom: string,
+): Promise<ActionResult<StatusChangeOk & { version: number }>> {
+  const user = await requireUser();
+  if (!isId(jobId) || !isStatus(expectedFrom) || typeof amount !== "string" || typeof description !== "string") {
+    return { ok: false, error: "Richiesta non valida" };
+  }
+  const cents = parseEuro(amount);
+  if (cents === null) return { ok: false, error: AMOUNT_INVALID };
+  try {
+    const r = await sendQuote(getDb(), { jobId, amountCents: cents, description, byUserId: user.id, expectedFrom }, getDeps());
+    revalidatePath(`/pratiche/${jobId}`);
+    return {
+      ok: true,
+      eventId: r.event.id,
+      label: STATUS_LABELS.preventivo_inviato,
+      emailStatus: r.emailStatus,
+      whatsappUrl: r.whatsappUrl,
+      version: r.version,
+    };
+  } catch (e) {
+    return { ok: false, error: userMessage(e, "sendQuote") };
+  }
+}
+
+const isDecision = (v: unknown): v is QuoteDecision => v === "approve" || v === "reject";
+const isChannel = (v: unknown): v is QuoteChannel => v === "telefono" || v === "email" || v === "di_persona";
+
+/** The customer answered by phone, email or in person; `version` is the quote the operator saw. */
+export async function recordQuoteResponseAction(
+  jobId: string,
+  decision: string,
+  channel: string,
+  version: number,
+  sendEmail: boolean,
+): Promise<ActionResult<StatusChangeOk>> {
+  const user = await requireUser();
+  if (!isId(jobId) || !isDecision(decision) || !isChannel(channel) || !Number.isInteger(version)) {
+    return { ok: false, error: "Richiesta non valida" };
+  }
+  try {
+    const r = await recordQuoteResponse(
+      getDb(),
+      { jobId, decision, channel, version, byUserId: user.id, sendEmail: sendEmail === true },
+      getDeps(),
+    );
+    revalidatePath(`/pratiche/${jobId}`);
+    return {
+      ok: true,
+      eventId: r.event.id,
+      label: STATUS_LABELS[decision === "approve" ? "approvato" : "rifiutato"],
+      emailStatus: r.emailStatus,
+      whatsappUrl: r.whatsappUrl,
+    };
+  } catch (e) {
+    return { ok: false, error: userMessage(e, "recordQuoteResponse") };
   }
 }

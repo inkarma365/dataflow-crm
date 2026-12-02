@@ -165,7 +165,7 @@ export const DEFAULT_SETTINGS: Settings = {
   templates: TEMPLATES,
   quoteTemplate: {
     subject: "Preventivo pratica {{codice}} — {{azienda}}",
-    body: "Gentile {{cliente}},\n\nil preventivo per il suo {{dispositivo}} (pratica {{codice}}) è di {{importo}}.\n\nPuò leggerne il dettaglio e approvarlo o rifiutarlo da questo link: {{link}}\n\nNon procederemo con l'intervento senza la sua approvazione. Per qualsiasi chiarimento siamo a disposizione." + SIGN,
+    body: "Gentile {{cliente}},\n\nil preventivo per il suo {{dispositivo}} (pratica {{codice}}) è di {{importo}}.\n\nDettaglio dell'intervento:\n{{preventivo}}\n\nPuò approvarlo o rifiutarlo da questo link: {{link}}\n\nNon procederemo con l'intervento senza la sua approvazione. Per qualsiasi chiarimento siamo a disposizione." + SIGN,
   },
   staleDays: 7,
   custodyDays: 90,

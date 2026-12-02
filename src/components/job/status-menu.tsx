@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, ChevronDown, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowRight, ChevronDown, Loader2, Send, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -27,18 +27,16 @@ import { isTerminal, STATUS_LABELS, STATUSES, suggestedNext, type Status } from 
 import { useHydrated } from "@/hooks/use-hydrated";
 import { HIT_44 } from "@/lib/utils";
 import { changeStatusAction } from "@/app/(app)/pratiche/[id]/actions";
+import type { JobQuote } from "@/server/job-page";
+import { QuoteDialog, RecordResponseDialog } from "./quote-card";
 import { StatusDot } from "./status-badge";
-import { WHATSAPP_UNAVAILABLE, WhatsAppButton } from "./whatsapp-button";
-
-const EMAIL_RESULT: Record<string, string> = {
-  non_inviata_no_email: "Email non inviata: il cliente non ha un'email.",
-  disattivata: "Email al cliente non inviata.",
-  errore: "Invio dell'email non riuscito: avvisa il cliente in altro modo.",
-};
+import { showStatusToast } from "./status-toast";
 
 /**
  * Header status actions: primary "→ <suggested next>" and the "Cambia stato" menu. Both open
  * the same confirm dialog (email switch); on success a toast offers "Avvisa su WhatsApp".
+ * Routing: "Preventivo inviato" always opens the quote dialog (amount + description, quote
+ * email); Approvato / Rifiutato while a quote awaits an answer open "Registra risposta".
  */
 export function StatusActions({
   jobId,
@@ -46,6 +44,7 @@ export function StatusActions({
   emailEnabled,
   customerEmail,
   clearsSecret,
+  quote,
 }: {
   jobId: string;
   status: Status;
@@ -54,15 +53,22 @@ export function StatusActions({
   customerEmail: string | null;
   /** The job still holds an RD secret (cleared by terminal statuses). */
   clearsSecret: boolean;
+  quote: JobQuote | null;
 }) {
   const hydrated = useHydrated();
   const router = useRouter();
   const [target, setTarget] = useState<Status | null>(null);
   const [sendEmail, setSendEmail] = useState(true);
   const [pending, start] = useTransition();
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [recordDecision, setRecordDecision] = useState<"approve" | "reject" | null>(null);
   const next = suggestedNext(status);
 
   function open(to: Status) {
+    if (to === "preventivo_inviato") return setQuoteOpen(true);
+    if ((to === "approvato" || to === "rifiutato") && quote?.pending) {
+      return setRecordDecision(to === "approvato" ? "approve" : "reject");
+    }
     setTarget(to);
     setSendEmail(emailEnabled[to] && !!customerEmail);
   }
@@ -79,20 +85,7 @@ export function StatusActions({
         return;
       }
       setTarget(null);
-      const emailLine = r.emailStatus === "inviata" ? "Email inviata al cliente." : EMAIL_RESULT[r.emailStatus];
-      const id = toast.success(`Stato: ${r.label}`, {
-        description: r.whatsappUrl ? emailLine : `${emailLine} WhatsApp: ${WHATSAPP_UNAVAILABLE.toLowerCase()}.`,
-        duration: 12_000,
-        action: (
-          <WhatsAppButton
-            url={r.whatsappUrl}
-            eventId={r.eventId}
-            size="sm"
-            className="ml-auto"
-            onDone={() => toast.dismiss(id)}
-          />
-        ),
-      });
+      showStatusToast(r);
     });
   }
 
@@ -109,12 +102,12 @@ export function StatusActions({
         <Button
           type="button"
           className="h-11 flex-1 sm:flex-none md:h-9"
-          aria-label={`Passa a ${STATUS_LABELS[next]}`}
+          aria-label={next === "preventivo_inviato" ? undefined : `Passa a ${STATUS_LABELS[next]}`}
           disabled={!hydrated}
           onClick={() => open(next)}
         >
-          <ArrowRight aria-hidden />
-          {STATUS_LABELS[next]}
+          {next === "preventivo_inviato" ? <Send aria-hidden /> : <ArrowRight aria-hidden />}
+          {next === "preventivo_inviato" ? "Invia preventivo" : STATUS_LABELS[next]}
         </Button>
       )}
       <DropdownMenu>
@@ -139,6 +132,26 @@ export function StatusActions({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <QuoteDialog
+        open={quoteOpen}
+        onOpenChange={setQuoteOpen}
+        jobId={jobId}
+        status={status}
+        current={quote}
+        customerEmail={customerEmail}
+      />
+      {quote && (
+        <RecordResponseDialog
+          open={recordDecision !== null}
+          onOpenChange={(o) => !o && setRecordDecision(null)}
+          jobId={jobId}
+          quote={quote}
+          initialDecision={recordDecision ?? undefined}
+          emailEnabled={emailEnabled}
+          customerEmail={customerEmail}
+        />
+      )}
 
       <AlertDialog open={target !== null} onOpenChange={(o) => !o && !pending && setTarget(null)}>
         <AlertDialogContent>

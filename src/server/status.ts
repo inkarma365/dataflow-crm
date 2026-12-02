@@ -13,6 +13,12 @@ import { getSettings } from "@/server/settings";
 
 export type EmailStatus = (typeof EMAIL_STATUSES)[number];
 export type StatusEvent = typeof statusEvent.$inferSelect;
+type JobRow = typeof job.$inferSelect;
+
+/** Job columns a caller may write together with the status (quote data, see quote.ts). */
+export type JobStatusExtras = Partial<
+  Pick<typeof job.$inferInsert, "quoteAmountCents" | "quoteDescription" | "quoteVersion" | "quoteSentAt" | "quoteResponse">
+>;
 
 export type ChangeStatusInput = {
   jobId: string;
@@ -28,6 +34,17 @@ export type ChangeStatusInput = {
   expectedFrom?: Status;
   /** Replaces the status template's subject/body (used by sendQuote); placeholders still rendered. */
   emailOverride?: { subject: string; body: string };
+  /**
+   * Records an event even when the job is already in `to` (a revised quote:
+   * preventivo_inviato → preventivo_inviato). Otherwise that throws "La pratica è già in questo stato".
+   */
+  allowSame?: boolean;
+  /**
+   * Runs inside the status transaction, after the job row is read (and expectedFrom checked) and
+   * before anything is written. It may throw to abort (nothing is written, no email), or return
+   * extra job columns written atomically with the status. Used by quote.ts.
+   */
+  inTransaction?: (tx: Db, current: JobRow) => JobStatusExtras | void;
 };
 
 export type ChangeStatusResult = { event: StatusEvent; whatsappUrl: string | null; emailStatus: EmailStatus };
@@ -42,6 +59,7 @@ const inputSchema = z.object({
   sendEmail: z.boolean(),
   expectedFrom: z.enum(STATUS_KEYS).optional(),
   emailOverride: z.object({ subject: z.string(), body: z.string() }).optional(),
+  allowSame: z.boolean().optional(),
 });
 
 export const STALE_STATUS = "La pratica è stata aggiornata da un altro utente: ricarica la pagina";
@@ -66,7 +84,7 @@ export function describeDevices(devs: DeviceLike[]): string {
 export type JobMessageContext = {
   job: typeof job.$inferSelect;
   customer: typeof customer.$inferSelect;
-  /** Template placeholders: cliente, codice, dispositivo, link, azienda, importo, stato. */
+  /** Template placeholders: cliente, codice, dispositivo, link, azienda, importo, preventivo, stato. */
   vars: Record<string, string>;
 };
 
@@ -101,6 +119,8 @@ export function jobMessageContext(db: Db, jobId: string, baseUrl: string): JobMe
       link: `${baseUrl.replace(/\/+$/, "")}/s/${row.job.publicToken}`,
       azienda: settings.company.name,
       importo: row.job.quoteAmountCents == null ? "" : formatEuro(row.job.quoteAmountCents),
+      /** The quote description (what the amount covers). */
+      preventivo: row.job.quoteDescription ?? "",
       stato: STATUS_LABELS[row.job.status],
     },
   };
@@ -121,27 +141,31 @@ export function statusWhatsAppUrl(db: Db, jobId: string, status: Status, baseUrl
  */
 export async function changeStatus(db: Db, rawInput: ChangeStatusInput, deps: Deps): Promise<ChangeStatusResult> {
   const input = inputSchema.parse(rawInput);
+  const hook = rawInput.inTransaction; // a function: not part of the zod schema
   const now = deps.now();
   const settings = getSettings(db);
   const tpl = settings.templates[input.to];
   const emailEnabled = input.emailOverride ? true : tpl.emailEnabled;
 
   const { event, email } = db.transaction((tx) => {
-    const current = tx
-      .select({ status: job.status, email: customer.email })
+    const row = tx
+      .select({ job, email: customer.email })
       .from(job)
       .innerJoin(customer, eq(customer.id, job.customerId))
       .where(eq(job.id, input.jobId))
       .get();
-    if (!current) throw new UserError("Pratica non trovata");
+    if (!row) throw new UserError("Pratica non trovata");
+    const current = { status: row.job.status, email: row.email };
     if (input.expectedFrom && current.status !== input.expectedFrom) throw new UserError(STALE_STATUS);
-    if (current.status === input.to) throw new UserError("La pratica è già in questo stato");
+    const extras = hook?.(tx as unknown as Db, row.job) ?? {};
+    if (current.status === input.to && !input.allowSame) throw new UserError("La pratica è già in questo stato");
     const to = current.email?.trim() || null;
     const willSend = !!to && input.sendEmail && emailEnabled;
     // "errore" until the send succeeds: a crash mid-send never claims the email went out
     const emailStatus: EmailStatus = !to ? "non_inviata_no_email" : willSend ? "errore" : "disattivata";
     tx.update(job)
       .set({
+        ...extras,
         status: input.to,
         statusChangedAt: now,
         updatedAt: now,

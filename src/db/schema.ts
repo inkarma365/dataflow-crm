@@ -83,12 +83,20 @@ export type JobSignature = {
   ip?: string;
   userAgent?: string;
 };
+export const QUOTE_RESPONSE_CHANNELS = ["link", "telefono", "email", "di_persona"] as const;
+/** The customer's answer to quote `version` (JSON column: adding fields needs no migration). */
 export type QuoteResponse = {
   decision: "approvato" | "rifiutato";
+  /** "link": the customer on the public page; otherwise recorded by an operator. */
+  channel: (typeof QUOTE_RESPONSE_CHANNELS)[number];
   at: number;
   version: number;
+  /** Name typed by the customer (link only). */
+  name?: string;
   ip?: string;
   userAgent?: string;
+  /** Operator who recorded a telefono / email / di_persona answer. */
+  byUserId?: string;
 };
 
 export const job = sqliteTable(

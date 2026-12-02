@@ -1,0 +1,262 @@
+"use client";
+
+import { CircleAlert, CircleCheck, Info, Loader2, RefreshCw, ThumbsDown, ThumbsUp } from "lucide-react";
+import { startTransition, useActionState, useEffect, useId, useRef, useState } from "react";
+import { respondToQuoteAction, type RespondState } from "@/app/s/[token]/actions";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { useHydrated } from "@/hooks/use-hydrated";
+import { cn } from "@/lib/utils";
+
+/** Preformatted on the server (Europe/Rome, it-IT), so server and client render the same text. */
+export type PublicQuoteView = {
+  amount: string;
+  description: string;
+  version: number;
+  sentAt: string | null;
+  canRespond: boolean;
+  response: { decision: "approvato" | "rifiutato"; at: string } | null;
+};
+
+const NAME_MIN = 2;
+const NAME_ERROR = "Inserisci nome e cognome (almeno 2 caratteri)";
+
+type Tone = "success" | "info" | "warning" | "error";
+const TONE: Record<Tone, { box: string; icon: typeof Info }> = {
+  success: { box: "border-emerald-600/25 bg-emerald-500/8 text-emerald-900 dark:text-emerald-100", icon: CircleCheck },
+  info: { box: "border-border bg-muted/60 text-foreground", icon: Info },
+  warning: { box: "border-amber-600/30 bg-amber-500/10 text-amber-950 dark:text-amber-100", icon: RefreshCw },
+  error: { box: "border-destructive/30 bg-destructive/8 text-destructive", icon: CircleAlert },
+};
+
+function outcome(s: RespondState): { tone: Tone; title: string; body: string } | null {
+  switch (s.kind) {
+    case "ok":
+      return s.decision === "approvato"
+        ? {
+            tone: "success",
+            title: "Grazie, abbiamo registrato la tua approvazione",
+            body: "Avvieremo l'intervento a breve. Puoi seguire l'avanzamento da questa pagina.",
+          }
+        : {
+            tone: "info",
+            title: "Abbiamo registrato il rifiuto del preventivo",
+            body: "Non eseguiremo alcun intervento. Ti contatteremo per la restituzione del dispositivo.",
+          };
+    case "already":
+      return {
+        tone: "info",
+        title: "Avevamo già registrato la tua risposta",
+        body: `Preventivo ${s.decision} il ${s.at}.`,
+      };
+    case "stale":
+      return {
+        tone: "warning",
+        title: "Il preventivo è stato aggiornato",
+        body: `Il nuovo importo è ${s.amount}. Leggi il preventivo aggiornato qui sopra prima di rispondere.`,
+      };
+    case "closed":
+      return {
+        tone: "info",
+        title: "Il preventivo non è più in attesa di risposta",
+        body: "Lo stato aggiornato della pratica è indicato in alto. Per chiarimenti contattaci.",
+      };
+    case "not_found":
+      return { tone: "error", title: "Pratica non trovata", body: "Il link potrebbe non essere più valido. Contattaci." };
+    case "error":
+      return { tone: "error", title: "Risposta non registrata", body: s.error };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Quote on the customer page: amount, description and, while it awaits an answer, the
+ * "Nome e cognome" field with "Approvo il preventivo" / "Rifiuto". Each choice asks for
+ * confirmation; the version travels in the request so a revised quote is never approved blindly.
+ * The component stays mounted across the post-answer refresh, so the outcome message persists.
+ */
+export function QuotePanel({ token, code, quote }: { token: string; code: string; quote: PublicQuoteView }) {
+  const hydrated = useHydrated();
+  const [state, dispatch, pending] = useActionState(respondToQuoteAction, { kind: "idle" });
+  const [name, setName] = useState("");
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [ask, setAsk] = useState<"approve" | "reject">("approve");
+  const [askOpen, setAskOpen] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const bannerRef = useRef<HTMLDivElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const ids = { title: useId(), name: useId(), nameHelp: useId(), nameErr: useId() };
+
+  // move focus to the outcome so screen readers and small screens see it
+  useEffect(() => {
+    if (state.kind !== "idle") bannerRef.current?.focus();
+  }, [state]);
+
+  function choose(decision: "approve" | "reject") {
+    if (name.trim().length < NAME_MIN) {
+      setNameError(NAME_ERROR);
+      nameRef.current?.focus();
+      return;
+    }
+    setNameError(null);
+    setAsk(decision);
+    setAskOpen(true);
+  }
+
+  function confirm() {
+    if (!formRef.current) return;
+    const fd = new FormData(formRef.current); // token + version (hidden fields) + name
+    fd.set("decision", ask);
+    fd.set("name", name.trim());
+    setAskOpen(false);
+    startTransition(() => dispatch(fd));
+  }
+
+  const msg = outcome(state);
+  const Icon = msg ? TONE[msg.tone].icon : Info;
+  const showSummary = quote.response && state.kind !== "ok" && state.kind !== "already";
+
+  return (
+    <section
+      aria-labelledby={ids.title}
+      className="overflow-hidden rounded-xl border bg-card shadow-xs"
+      data-hydrated={hydrated}
+    >
+      <div className="p-5 sm:p-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h2 id={ids.title} className="text-base font-semibold">
+            Preventivo
+          </h2>
+          {quote.sentAt && (
+            <p className="text-xs text-muted-foreground">
+              {quote.version > 1 ? `Versione ${quote.version} · ` : ""}inviato il {quote.sentAt}
+            </p>
+          )}
+        </div>
+        <p className="mt-3 text-3xl font-semibold tracking-tight tabular-nums">{quote.amount}</p>
+        <p className="mt-3 text-sm leading-relaxed break-words whitespace-pre-wrap">{quote.description}</p>
+      </div>
+
+      {msg && (
+        <div className="px-5 pb-5 sm:px-6">
+          <div
+            ref={bannerRef}
+            tabIndex={-1}
+            role="status"
+            data-testid="quote-outcome"
+            className={cn("flex gap-3 rounded-lg border p-3.5 text-sm outline-none", TONE[msg.tone].box)}
+          >
+            <Icon className="mt-0.5 size-5 shrink-0" aria-hidden />
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-semibold">{msg.title}</p>
+              <p className="opacity-90">{msg.body}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {quote.canRespond ? (
+        <form
+          ref={formRef}
+          className="space-y-4 border-t bg-muted/40 p-5 sm:p-6"
+          onSubmit={(e) => {
+            e.preventDefault(); // Enter in the name field: nothing is sent without choosing
+          }}
+        >
+          <div className="space-y-1">
+            <p className="text-sm font-semibold">La tua risposta</p>
+            <p className="text-sm text-muted-foreground">Non procediamo con l&apos;intervento senza la tua approvazione.</p>
+          </div>
+          <input type="hidden" name="token" value={token} />
+          <input type="hidden" name="version" value={quote.version} />
+          <div className="space-y-2">
+            <Label htmlFor={ids.name}>Nome e cognome</Label>
+            <Input
+              ref={nameRef}
+              id={ids.name}
+              name="name"
+              autoComplete="name"
+              maxLength={120}
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (nameError && e.target.value.trim().length >= NAME_MIN) setNameError(null);
+              }}
+              aria-invalid={!!nameError || undefined}
+              aria-describedby={nameError ? `${ids.nameErr} ${ids.nameHelp}` : ids.nameHelp}
+              className="h-11 bg-background"
+              disabled={pending}
+            />
+            {nameError && (
+              <p id={ids.nameErr} className="text-sm text-destructive">
+                {nameError}
+              </p>
+            )}
+            <p id={ids.nameHelp} className="text-xs text-muted-foreground">
+              Registriamo nome, data, ora e indirizzo IP della risposta.
+            </p>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+            <Button type="button" className="h-11" disabled={!hydrated || pending} onClick={() => choose("approve")}>
+              {pending ? <Loader2 className="animate-spin" aria-hidden /> : <ThumbsUp aria-hidden />}
+              Approvo il preventivo
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11 bg-background sm:px-6"
+              disabled={!hydrated || pending}
+              onClick={() => choose("reject")}
+            >
+              <ThumbsDown aria-hidden />
+              Rifiuto
+            </Button>
+          </div>
+        </form>
+      ) : (
+        showSummary && (
+          <p className="flex items-center gap-2 border-t bg-muted/40 px-5 py-3.5 text-sm sm:px-6">
+            {quote.response!.decision === "approvato" ? (
+              <CircleCheck className="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden />
+            ) : (
+              <Info className="size-4 text-muted-foreground" aria-hidden />
+            )}
+            Preventivo {quote.response!.decision} il {quote.response!.at}
+          </p>
+        )
+      )}
+
+      <AlertDialog open={askOpen} onOpenChange={setAskOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{ask === "reject" ? "Confermi il rifiuto?" : "Confermi l'approvazione?"}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {ask === "reject" ? "Rifiuti" : "Approvi"} il preventivo di {quote.amount} per la pratica {code}, a nome di{" "}
+              <strong className="font-medium text-foreground">{name.trim()}</strong>.{" "}
+              {ask === "reject"
+                ? "Non eseguiremo alcun intervento e ti contatteremo per la restituzione."
+                : "Avvieremo l'intervento descritto."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-11 md:h-9">Annulla</AlertDialogCancel>
+            <Button type="button" className="h-11 md:h-9" onClick={confirm}>
+              {ask === "reject" ? "Sì, rifiuto" : "Sì, approvo"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}

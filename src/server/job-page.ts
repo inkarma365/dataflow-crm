@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, inArray, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { customer, device, job, jobAssignee, jobDevice, note, statusEvent, user } from "@/db/schema";
+import { customer, device, job, jobAssignee, jobDevice, note, statusEvent, user, type QuoteResponse } from "@/db/schema";
 import type { Workspace } from "@/domain/catalog";
 import type { Status } from "@/domain/status";
 import { listAttachments } from "@/server/attachments";
@@ -22,7 +22,33 @@ export type TimelineItem =
       whatsappClickedAt: Date | null;
       /** Only on the latest status event: the WhatsApp message for the current status. */
       whatsappUrl?: string | null;
+      /**
+       * Events to preventivo_inviato: the quote version they sent (1, 2, …). Every such event comes
+       * from sendQuote, so it is the event's ordinal; from === to means "Preventivo aggiornato".
+       */
+      quoteVersion?: number;
     };
+
+/** Operator view of the quote; null until the first sendQuote. */
+export type JobQuote = {
+  amountCents: number;
+  description: string;
+  version: number;
+  sentAt: Date | null;
+  /** Status preventivo_inviato and no answer for this version yet. */
+  pending: boolean;
+  /** The answer to the current version (older answers are not shown). */
+  response: {
+    decision: QuoteResponse["decision"];
+    channel: QuoteResponse["channel"];
+    at: Date;
+    /** Name typed by the customer on the link. */
+    name: string | null;
+    ip: string | null;
+    /** Operator who recorded a phone / email / in-person answer. */
+    recordedBy: string | null;
+  } | null;
+};
 
 /**
  * Everything the job page renders, as plain data. The RD secret is reduced to `hasSecret`;
@@ -85,7 +111,17 @@ export function loadJobPage(db: Db, id: string, baseUrl: string) {
     .orderBy(asc(user.name))
     .all();
 
-  const events = db.select().from(statusEvent).where(eq(statusEvent.jobId, id)).orderBy(desc(statusEvent.at)).all();
+  const events = db
+    .select()
+    .from(statusEvent)
+    .where(eq(statusEvent.jobId, id))
+    .orderBy(desc(statusEvent.at), desc(sql`rowid`)) // rowid: insertion order for equal timestamps
+    .all();
+  const quoteVersionOf = new Map<string, number>();
+  events
+    .filter((e) => e.to === "preventivo_inviato")
+    .reverse()
+    .forEach((e, i) => quoteVersionOf.set(e.id, i + 1));
   const notes = db.select().from(note).where(eq(note.jobId, id)).orderBy(desc(note.createdAt)).all();
   const latestEventId = events[0]?.id;
   const timeline: TimelineItem[] = [
@@ -100,6 +136,7 @@ export function loadJobPage(db: Db, id: string, baseUrl: string) {
       emailStatus: e.emailStatus,
       whatsappClickedAt: e.whatsappClickedAt,
       ...(e.id === latestEventId && e.to === j.status ? { whatsappUrl: statusWhatsAppUrl(db, id, e.to, baseUrl) } : {}),
+      ...(quoteVersionOf.has(e.id) ? { quoteVersion: quoteVersionOf.get(e.id) } : {}),
     })),
   ].sort((a, b) => b.at.getTime() - a.at.getTime());
 
@@ -109,7 +146,30 @@ export function loadJobPage(db: Db, id: string, baseUrl: string) {
     Object.entries(settings.templates).map(([k, t]) => [k, t.emailEnabled]),
   ) as Record<Status, boolean>;
 
-  const { secretEnc, publicToken, signToken, ...safeJob } = j;
+  const answer = j.quoteResponse && j.quoteResponse.version === j.quoteVersion ? j.quoteResponse : null;
+  const quote: JobQuote | null =
+    j.quoteVersion > 0 && j.quoteAmountCents != null
+      ? {
+          amountCents: j.quoteAmountCents,
+          description: j.quoteDescription ?? "",
+          version: j.quoteVersion,
+          sentAt: j.quoteSentAt,
+          pending: j.status === "preventivo_inviato" && !answer,
+          response: answer
+            ? {
+                decision: answer.decision,
+                channel: answer.channel ?? "link",
+                at: new Date(answer.at),
+                name: answer.name ?? null,
+                ip: answer.ip ?? null,
+                recordedBy: answer.byUserId ? nameOf(answer.byUserId) : null,
+              }
+            : null,
+        }
+      : null;
+
+  const { secretEnc, publicToken, signToken, quoteResponse, ...safeJob } = j;
+  void quoteResponse; // exposed only through `quote`
   void publicToken;
   void signToken;
   return {
@@ -123,6 +183,7 @@ export function loadJobPage(db: Db, id: string, baseUrl: string) {
     photos,
     emailEnabled,
     staleDays: settings.staleDays,
+    quote,
   };
 }
 

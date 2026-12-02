@@ -7,6 +7,16 @@ export function formatDate(d: Date | string): string {
   return dateFmt.format(new Date(d));
 }
 
+/** HH:mm in Europe/Rome. */
+export function formatTime(d: Date | string): string {
+  return timeFmt.format(new Date(d));
+}
+
+/** "02/12/2026 alle 10:00" (Europe/Rome), for sentences. */
+export function formatWhen(d: Date | string): string {
+  return `${formatDate(d)} alle ${formatTime(d)}`;
+}
+
 /** dd/MM/yyyy HH:mm in Europe/Rome. */
 export function formatDateTime(d: Date | string): string {
   const x = new Date(d);

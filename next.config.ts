@@ -8,6 +8,18 @@ const nextConfig: NextConfig = {
     serverActions: { bodySizeLimit: "9mb" },
   },
   images: { unoptimized: true },
+  async headers() {
+    return [
+      {
+        // customer status page: the token in the URL must not leak via Referer, nor be indexed
+        source: "/s/:path*",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
+      },
+    ];
+  },
   turbopack: {
     rules: {
       "*.css": {

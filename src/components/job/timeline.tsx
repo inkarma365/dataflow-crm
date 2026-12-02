@@ -45,10 +45,18 @@ function StatusItem({ it }: { it: Extract<TimelineItem, { kind: "status" }> }) {
         <StatusDot status={it.to} className="size-2.5" />
       </span>
       <p className="text-sm">
-        {it.from ? (
+        {it.from && it.from === it.to && it.to === "preventivo_inviato" ? (
+          <>
+            <span className="font-medium">Preventivo aggiornato</span>
+            {it.quoteVersion && <span className="text-muted-foreground"> · versione {it.quoteVersion}</span>}
+          </>
+        ) : it.from ? (
           <>
             Stato: <span className="font-medium">{STATUS_LABELS[it.to]}</span>
             <span className="text-muted-foreground"> (da {STATUS_LABELS[it.from]})</span>
+            {it.quoteVersion && it.quoteVersion > 1 && (
+              <span className="text-muted-foreground"> · versione {it.quoteVersion}</span>
+            )}
           </>
         ) : (
           <>

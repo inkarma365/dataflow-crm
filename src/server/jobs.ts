@@ -151,7 +151,8 @@ function deviceLabels(types: string[], ws: Workspace): string {
   return [...new Set(types)].map((t) => cat.find((c) => c.key === t)?.label ?? t).join(", ");
 }
 
-function fireNotify(deps: Deps, payload: Parameters<Deps["notify"]>[0]) {
+/** Fire-and-forget `deps.notify` (never blocks or fails the caller); skipped when nobody is addressed. */
+export function fireNotify(deps: Deps, payload: Parameters<Deps["notify"]>[0]) {
   if (payload.userIds.length === 0) return;
   try {
     deps.notify(payload).catch((e) => console.error("[notify] failed", e));

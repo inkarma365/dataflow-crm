@@ -65,6 +65,7 @@ export function JobHeader({ data }: { data: JobPageData }) {
           emailEnabled={emailEnabled}
           customerEmail={customer.email}
           clearsSecret={job.hasSecret}
+          quote={data.quote}
         />
       </div>
     </section>
