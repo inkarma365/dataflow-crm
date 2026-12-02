@@ -160,7 +160,7 @@ test("rule NAS → operatore: preview, then a new NAS job is assigned to the ope
   await page.getByLabel("Descrizione del problema").fill("Volume non montato");
   await page.getByRole("button", { name: "Salva", exact: true }).click();
   await expect(page).toHaveURL(/\/pratiche\/[^/?]+$/, { timeout: 30_000 });
-  const assigned = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Assegnata a" }) });
+  const assigned = page.getByRole("list", { name: "Assegnatari" });
   await expect(assigned).toContainText("Operatore Test");
   await expect(assigned).not.toContainText("Admin Test");
 
