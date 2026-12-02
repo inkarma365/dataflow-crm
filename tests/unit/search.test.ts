@@ -75,7 +75,7 @@ describe("searchAll", () => {
 
   it("matches phones on digits only, whatever the separators and the +39 prefix", () => {
     const { db, mario, luisa } = setup();
-    const odd = createCustomer(db, { name: "Piero Strani", phone: "(0532) 12–34 56 int. 9" });
+    const odd = createCustomer(db, { name: "Piero Strani", phone: "(0532) 12\u201334\u00A056 int. 9" });
     const prefixed = createCustomer(db, { name: "Gino Prefisso", phone: "0039 351 222 3344" });
     const ids = (q: string) => searchAll(db, q).customers.map((x) => x.id).sort();
     expect(ids("+39 347 123")).toEqual([mario.id]);

@@ -1,11 +1,11 @@
 /** Unicode dashes that keyboards and copy-paste produce in place of "-". */
-const DASHES = /[‐‑‒–—―−﹘﹣]/g;
+const DASHES = /[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uFE58\uFE63]/g;
 /** Fullwidth ASCII block (U+FF01–U+FF5E), mapped back by a fixed offset. */
-const FULLWIDTH = /[！-～]/g;
+const FULLWIDTH = /[\uFF01-\uFF5E]/g;
 
 /**
  * NFC, fullwidth → ASCII, unicode dashes → "-", zero-width / format / control characters removed,
- * then trim, uppercase and strip all inner whitespace; dashes and dots are kept.
+ * then trim, uppercase (NFC again) and strip all inner whitespace; dashes and dots are kept.
  */
 export function normalizeSerial(raw: string): string {
   return raw
@@ -15,6 +15,7 @@ export function normalizeSerial(raw: string): string {
     .replace(/[\p{Cf}\p{Cc}]/gu, (c) => (/\s/.test(c) ? " " : ""))
     .trim()
     .toUpperCase()
+    .normalize("NFC") // upper-casing can decompose (U+0390 becomes U+0399 U+0308 U+0301): recompose, so it is idempotent
     .replace(/\s+/g, "");
 }
 

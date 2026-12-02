@@ -12,20 +12,28 @@ const KEY = Buffer.alloc(32, 7).toString("base64");
 describe("serial", () => {
   it("normalizes", () => expect(normalizeSerial("  wd-wx41 a123 ")).toBe("WD-WX41A123"));
   it.each([
-    ["zero-width space", "WD​WX41", "WDWX41"],
-    ["zero-width joiner / BOM / word joiner", "﻿WD‍WX⁠41", "WDWX41"],
-    ["bidi marks", "‎WD-WX41‏", "WD-WX41"],
-    ["hyphen U+2010", "WD‐WX41", "WD-WX41"],
-    ["non-breaking hyphen U+2011", "WD‑WX41", "WD-WX41"],
-    ["figure dash U+2012", "WD‒WX41", "WD-WX41"],
-    ["en dash", "WD–WX41", "WD-WX41"],
-    ["em dash", "WD—WX41", "WD-WX41"],
-    ["minus sign", "WD−WX41", "WD-WX41"],
-    ["fullwidth letters and digits", "ｗｄ－ＷＸ４１", "WD-WX41"],
-    ["ideographic and no-break spaces", "WD　WX 41", "WDWX41"],
-    ["NFD → NFC", "SéRIE1", "SÉRIE1"],
+    ["zero-width space", "WD\u200BWX41", "WDWX41"],
+    ["zero-width joiner / BOM / word joiner", "\uFEFFWD\u200DWX\u206041", "WDWX41"],
+    ["bidi marks", "\u200EWD-WX41\u200F", "WD-WX41"],
+    ["hyphen U+2010", "WD\u2010WX41", "WD-WX41"],
+    ["non-breaking hyphen U+2011", "WD\u2011WX41", "WD-WX41"],
+    ["figure dash U+2012", "WD\u2012WX41", "WD-WX41"],
+    ["en dash", "WD\u2013WX41", "WD-WX41"],
+    ["em dash", "WD\u2014WX41", "WD-WX41"],
+    ["minus sign", "WD\u2212WX41", "WD-WX41"],
+    ["fullwidth letters and digits", "\uFF57\uFF44\uFF0D\uFF37\uFF38\uFF14\uFF11", "WD-WX41"],
+    ["ideographic and no-break spaces", "WD\u3000WX\u00A041", "WDWX41"],
+    ["NFD to NFC", "Se\u0301RIE1", "S\u00C9RIE1"],
   ])("%s", (_label, raw, out) => expect(normalizeSerial(raw)).toBe(out));
-  it("fullwidth zeros still mean no serial", () => expect(isNoSerial(normalizeSerial("００００"))).toBe(true));
+  it("is idempotent, also when upper-casing leaves a decomposed sequence (ΐ)", () => {
+    for (const raw of ["\u0390-x", "\u03901", "wd\u2013\u0390", "\uFF57\uFF44\u200Bab"]) {
+      const once = normalizeSerial(raw);
+      expect(normalizeSerial(once)).toBe(once);
+      expect(once).toBe(once.normalize("NFC"));
+    }
+    expect(normalizeSerial("\u0390")).toBe("\u03AA\u0301");
+  });
+  it("fullwidth zeros still mean no serial", () => expect(isNoSerial(normalizeSerial("\uFF10\uFF10\uFF10\uFF10"))).toBe(true));
   it("detects no-serial", () => {
     expect(isNoSerial("0000")).toBe(true);
     expect(isNoSerial("000")).toBe(true);
@@ -94,6 +102,23 @@ describe("phone", () => {
     ["0532/123456 Int 3", "390532123456"],
     ["+39 02 1234567 ext. 204", "39021234567"],
     ["int. 12", null],
+    // fix round 1: a bare 39 followed by the landline's 0 is already prefixed, whatever the length
+    ["39 06 12345", "390612345"],
+    ["39 02 123456", "3902123456"], // first group exactly "39": a country code
+    ["39-02-123456", "3902123456"],
+    ["3902123456", "393902123456"], // 10 digits, no grouping: ambiguous, read as a 390 mobile
+    ["39 0532 12345678", "39053212345678"],
+    ["390612345", "390612345"],
+    // ...but a 10-digit 390… is a national mobile (390 is a mobile prefix): it gets 39
+    ["390 123 4567", "393901234567"],
+    ["391 234 5678", "393912345678"],
+    ["3912345678", "393912345678"],
+    // more extension spellings
+    ["0532 123456 x12", "390532123456"],
+    ["0532 123456x12", "390532123456"],
+    ["0532 123456 #12", "390532123456"],
+    ["0532 123456 ext 12", "390532123456"],
+    ["0532 123456 EXT. 12", "390532123456"],
   ])("%s", (raw, out) => expect(toWhatsAppNumber(raw)).toBe(out));
   it("buildWhatsAppUrl returns null for invalid input", () => {
     expect(buildWhatsAppUrl("12", "x")).toBeNull();

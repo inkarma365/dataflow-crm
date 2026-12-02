@@ -160,7 +160,7 @@ describe("misc helpers", () => {
   });
   it("intakeInput itself requires a serial on every device (\"0000\" = none)", () => {
     const base = draftToPayload(filled());
-    for (const serial of ["", "  ", "​"]) {
+    for (const serial of ["", "  ", "\u200B"]) {
       const r = intakeInput.safeParse({ ...base, devices: [{ type: "hdd", serial }] });
       expect(r.success).toBe(false);
       expect(fieldErrorsFromIssues(r.error!.issues)).toEqual({ "devices.0.serial": "Il seriale è obbligatorio" });
