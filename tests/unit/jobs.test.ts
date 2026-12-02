@@ -263,7 +263,7 @@ describe("createJob", () => {
     const r = createJob(db, intake(customer.id, { secret: "hunter2", priorityData: "foto" }), "u1", deps);
     expect(r.job.secretEnc).not.toBeNull();
     expect(r.job.secretEnc).not.toBe("hunter2");
-    expect(decryptSecret(r.job.secretEnc!, KEY)).toBe("hunter2");
+    expect(decryptSecret(r.job.secretEnc!, KEY, r.job.id)).toBe("hunter2"); // v2: bound to the job (AAD)
     const re = createJob(
       db,
       intake(customer.id, {

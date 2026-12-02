@@ -211,7 +211,7 @@ export function createJob(
         symptoms: input.symptoms,
         description: input.description,
         priorityData: rd ? (input.priorityData ?? null) : null,
-        secretEnc: rd && input.secret ? encryptSecret(input.secret, getSecretsKey()) : null,
+        secretEnc: rd && input.secret ? encryptSecret(input.secret, getSecretsKey(), id) : null,
         destinationMedia: rd ? (input.destinationMedia ?? null) : null,
         accessories: input.accessories ?? null,
         visualCondition: input.visualCondition ?? null,
@@ -314,7 +314,7 @@ export function updateJobDetails(
       if (p.priorityData !== undefined) set.priorityData = emptyToNull(p.priorityData);
       if (p.destinationMedia !== undefined) set.destinationMedia = emptyToNull(p.destinationMedia);
       if (p.secret !== undefined) {
-        set.secretEnc = p.secret ? encryptSecret(p.secret, getSecretsKey()) : null;
+        set.secretEnc = p.secret ? encryptSecret(p.secret, getSecretsKey(), id) : null;
       }
     }
     const row = tx.update(job).set(set).where(eq(job.id, id)).returning().get();
