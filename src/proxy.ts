@@ -1,4 +1,5 @@
 import { getSessionCookie } from "better-auth/cookies";
+import { clientIp, TRUSTED_IP_HEADER } from "@/lib/client-ip";
 import { isPublicPath, publicPostTooLarge } from "@/lib/public-paths";
 import { loginUrl, NEXT_PATH_HEADER } from "@/lib/safe-next";
 import { type NextRequest, NextResponse } from "next/server";
@@ -15,15 +16,26 @@ export function proxy(request: NextRequest) {
     return new NextResponse("Richiesta troppo grande", { status: 413 });
   }
   if (isPublicPath(pathname)) {
-    return NextResponse.next();
+    return forward(request);
   }
   // a QR label or a deep link while logged out comes back here after login
   if (!getSessionCookie(request)) {
     return NextResponse.redirect(new URL(loginUrl(pathname + search), request.url));
   }
   // lets requireUser() build the same `next` when the cookie exists but the session is gone
+  return forward(request, { [NEXT_PATH_HEADER]: pathname + search });
+}
+
+/**
+ * Passes the request on with TRUSTED_IP_HEADER set from `clientIp` (the one trusted source chosen by
+ * TRUSTED_PROXY_HOPS), or removed when unknown: a client cannot send its own value to Better Auth.
+ */
+function forward(request: NextRequest, extra: Record<string, string> = {}) {
   const headers = new Headers(request.headers);
-  headers.set(NEXT_PATH_HEADER, pathname + search);
+  const ip = clientIp(request.headers);
+  if (ip) headers.set(TRUSTED_IP_HEADER, ip);
+  else headers.delete(TRUSTED_IP_HEADER);
+  for (const [k, v] of Object.entries(extra)) headers.set(k, v);
   return NextResponse.next({ request: { headers } });
 }
 

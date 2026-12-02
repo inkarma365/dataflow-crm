@@ -64,6 +64,16 @@ describe("productionEnvErrors", () => {
     expect(productionEnvErrors({ ...good(), PUBLIC_BASE_URL: "http://127.0.0.1:3000" })).toEqual([]);
   });
 
+  it("BETTER_AUTH_URL must be https too (secure cookies), http only on localhost", () => {
+    expect(productionEnvErrors({ ...good(), BETTER_AUTH_URL: "http://crm.data-flow.pro" })[0]).toMatch(/BETTER_AUTH_URL.*https/);
+    expect(productionEnvErrors({ ...good(), BETTER_AUTH_URL: "http://localhost:3140" })).toEqual([]);
+  });
+
+  it("TRUSTED_PROXY_HOPS, when set, is a whole number from 0 to 10", () => {
+    for (const v of ["0", "1", "2", " 1 "]) expect(productionEnvErrors({ ...good(), TRUSTED_PROXY_HOPS: v }), v).toEqual([]);
+    for (const v of ["-1", "abc", "1.5", "11"]) expect(productionEnvErrors({ ...good(), TRUSTED_PROXY_HOPS: v })[0], v).toMatch(/TRUSTED_PROXY_HOPS/);
+  });
+
   it("DATA_DIR must exist, be a directory and be writable", () => {
     expect(productionEnvErrors({ ...good(), DATA_DIR: path.join(dir, "missing") })[0]).toMatch(/DATA_DIR.*non esiste/);
     const file = path.join(dir, "file.txt");

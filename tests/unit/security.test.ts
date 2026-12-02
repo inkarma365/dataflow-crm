@@ -7,7 +7,7 @@ import { job } from "@/db/schema";
 import { isWorkspace } from "@/domain/catalog";
 import { decryptSecret, encryptSecret } from "@/domain/crypto";
 import { createAuth } from "@/lib/auth-core";
-import { CLIENT_IP_HEADER, clientIp } from "@/lib/client-ip";
+import { clientIp, TRUSTED_IP_HEADER } from "@/lib/client-ip";
 import { PUBLIC_POST_MAX, publicPostTooLarge } from "@/lib/public-paths";
 import { config as proxyConfig, proxy } from "@/proxy";
 import { createCustomer } from "@/server/customers";
@@ -22,43 +22,65 @@ process.env.SECRETS_KEY = KEY;
 // I2: client IP
 // ---------------------------------------------------------------------------------------------
 
-describe("clientIp (trusts only what nginx adds)", () => {
+describe("clientIp (trusts only what our proxies set)", () => {
   const h = (o: Record<string, string>) => new Headers(o);
+  const spoofed = { "x-real-ip": "6.6.6.6", "x-forwarded-for": "6.6.6.6, 203.0.113.7, 10.0.0.5" };
 
-  it("prefers x-real-ip (nginx $remote_addr)", () => {
-    expect(clientIp(h({ "x-real-ip": "198.51.100.2", "x-forwarded-for": "6.6.6.6, 198.51.100.2" }))).toBe("198.51.100.2");
-    expect(clientIp(h({ "x-real-ip": " 198.51.100.2 " }))).toBe("198.51.100.2");
+  it("TRUSTED_PROXY_HOPS unset: x-real-ip only (nginx overwrites it); x-forwarded-for is never read", () => {
+    expect(clientIp(h({ "x-real-ip": "198.51.100.2", "x-forwarded-for": "6.6.6.6, 198.51.100.2" }), {})).toBe("198.51.100.2");
+    expect(clientIp(h({ "x-real-ip": " 198.51.100.2 " }), {})).toBe("198.51.100.2");
+    expect(clientIp(h({ "x-forwarded-for": "6.6.6.6, 203.0.113.7" }), {})).toBeNull();
+    expect(clientIp(h({ "x-real-ip": "198.51.100.2" }), { TRUSTED_PROXY_HOPS: "" })).toBe("198.51.100.2");
   });
 
-  it("ignores a spoofed leftmost x-forwarded-for entry: takes the hop nginx appended", () => {
-    // client sent "X-Forwarded-For: 6.6.6.6", nginx appended the real address
-    expect(clientIp(h({ "x-forwarded-for": "6.6.6.6, 203.0.113.7" }))).toBe("203.0.113.7");
-    expect(clientIp(h({ "x-forwarded-for": "1.1.1.1, 2.2.2.2, 6.6.6.6,203.0.113.7" }))).toBe("203.0.113.7");
-    expect(clientIp(h({ "x-forwarded-for": "203.0.113.7" }))).toBe("203.0.113.7");
-  });
-
-  it("TRUSTED_PROXY_HOPS counts the trusted proxies from the right", () => {
-    const xff = h({ "x-forwarded-for": "6.6.6.6, 203.0.113.7, 10.0.0.5" });
-    expect(clientIp(xff, { TRUSTED_PROXY_HOPS: "2" })).toBe("203.0.113.7");
-    expect(clientIp(xff, { TRUSTED_PROXY_HOPS: "1" })).toBe("10.0.0.5");
+  it("TRUSTED_PROXY_HOPS=N: the x-forwarded-for hop appended by the Nth proxy from the right; x-real-ip is ignored", () => {
+    expect(clientIp(h(spoofed), { TRUSTED_PROXY_HOPS: "1" })).toBe("10.0.0.5");
+    expect(clientIp(h(spoofed), { TRUSTED_PROXY_HOPS: "2" })).toBe("203.0.113.7");
+    expect(clientIp(h({ "x-forwarded-for": "1.1.1.1, 2.2.2.2, 6.6.6.6,203.0.113.7" }), { TRUSTED_PROXY_HOPS: "1" })).toBe("203.0.113.7");
+    // a client-sent X-Real-IP cannot win in this mode
+    expect(clientIp(h({ "x-real-ip": "6.6.6.6" }), { TRUSTED_PROXY_HOPS: "1" })).toBeNull();
     // shorter chain than the configured hops: nothing trustworthy
     expect(clientIp(h({ "x-forwarded-for": "203.0.113.7" }), { TRUSTED_PROXY_HOPS: "2" })).toBeNull();
-    // invalid values fall back to 1
-    for (const v of ["0", "-3", "abc", ""]) expect(clientIp(xff, { TRUSTED_PROXY_HOPS: v })).toBe("10.0.0.5");
+  });
+
+  it("TRUSTED_PROXY_HOPS=0 means no proxy: no header is trusted", () => {
+    expect(clientIp(h(spoofed), { TRUSTED_PROXY_HOPS: "0" })).toBeNull();
+  });
+
+  it("an invalid TRUSTED_PROXY_HOPS trusts nothing (and fails the production check)", () => {
+    for (const v of ["-3", "abc", "1.5", "1e2"]) expect(clientIp(h(spoofed), { TRUSTED_PROXY_HOPS: v }), v).toBeNull();
   });
 
   it("empty entries are dropped; nothing usable → null; long values truncated", () => {
-    expect(clientIp(h({ "x-forwarded-for": "6.6.6.6, 203.0.113.7, " }))).toBe("203.0.113.7");
-    expect(clientIp(h({ "x-forwarded-for": " , " }))).toBeNull();
-    expect(clientIp(h({ "x-real-ip": "  " }))).toBeNull();
-    expect(clientIp(h({}))).toBeNull();
-    expect(clientIp(h({ "x-real-ip": "a".repeat(200) }))!.length).toBe(64);
+    expect(clientIp(h({ "x-forwarded-for": "6.6.6.6, 203.0.113.7, " }), { TRUSTED_PROXY_HOPS: "1" })).toBe("203.0.113.7");
+    expect(clientIp(h({ "x-forwarded-for": " , " }), { TRUSTED_PROXY_HOPS: "1" })).toBeNull();
+    expect(clientIp(h({ "x-real-ip": "  " }), {})).toBeNull();
+    expect(clientIp(h({}), {})).toBeNull();
+    expect(clientIp(h({ "x-real-ip": "a".repeat(200) }), {})!.length).toBe(64);
   });
 
-  it("Better Auth reads the client IP from the same header", () => {
+  it("Better Auth reads the header the proxy computes with the same rule; a client-sent copy is dropped", () => {
     const auth = createAuth(createTestDb());
-    expect(CLIENT_IP_HEADER).toBe("x-real-ip");
-    expect(auth.options.advanced?.ipAddress?.ipAddressHeaders).toEqual([CLIENT_IP_HEADER]);
+    expect(auth.options.advanced?.ipAddress?.ipAddressHeaders).toEqual([TRUSTED_IP_HEADER]);
+    const forwarded = (res: Response) => ({
+      names: (res.headers.get("x-middleware-override-headers") ?? "").split(","),
+      ip: res.headers.get(`x-middleware-request-${TRUSTED_IP_HEADER}`),
+    });
+    const req = (headers: Record<string, string>) => new NextRequest("http://localhost/api/auth/sign-in/email", { method: "POST", headers });
+    const prev = process.env.TRUSTED_PROXY_HOPS;
+    try {
+      delete process.env.TRUSTED_PROXY_HOPS;
+      expect(forwarded(proxy(req({ "x-real-ip": "198.51.100.2", [TRUSTED_IP_HEADER]: "6.6.6.6" }))).ip).toBe("198.51.100.2");
+      process.env.TRUSTED_PROXY_HOPS = "1";
+      expect(forwarded(proxy(req({ "x-real-ip": "6.6.6.6", "x-forwarded-for": "6.6.6.6, 203.0.113.7" }))).ip).toBe("203.0.113.7");
+      process.env.TRUSTED_PROXY_HOPS = "0";
+      const none = forwarded(proxy(req({ "x-real-ip": "6.6.6.6", [TRUSTED_IP_HEADER]: "6.6.6.6" })));
+      expect(none.ip).toBeNull();
+      expect(none.names).not.toContain(TRUSTED_IP_HEADER);
+    } finally {
+      if (prev === undefined) delete process.env.TRUSTED_PROXY_HOPS;
+      else process.env.TRUSTED_PROXY_HOPS = prev;
+    }
   });
 });
 

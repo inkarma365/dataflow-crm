@@ -1,25 +1,32 @@
 /**
- * Header our nginx sets to the address it received the request from (`$remote_addr`), replacing
- * whatever the client sent. Better Auth reads the client IP from the same header (auth-core.ts).
+ * Internal header carrying the client IP computed by `clientIp` in the proxy (src/proxy.ts). The
+ * proxy always overwrites it (or removes it), so a client-sent copy never arrives. Better Auth reads
+ * the client IP from this header only (auth-core.ts): rate limiting and sessions follow the same rule.
  */
-export const CLIENT_IP_HEADER = "x-real-ip";
+export const TRUSTED_IP_HEADER = "x-dataflow-client-ip";
 
 /**
- * Client IP behind CloudPanel's nginx, as evidence for quote answers and link signatures (never
- * for authorisation). Only what our proxies add is trusted:
- * - `x-real-ip` when present;
- * - otherwise the `x-forwarded-for` entry at `length - TRUSTED_PROXY_HOPS` (default 1): the hop
- *   appended by the last trusted proxy. The leftmost entries are whatever the client sent.
- * Returns null when nothing trustworthy is available.
+ * Client IP, as evidence for quote answers and link signatures and as Better Auth's rate-limit key
+ * (never for authorisation). Exactly one source is trusted, chosen by `TRUSTED_PROXY_HOPS`:
+ * - unset (or empty): `X-Real-IP`, which our nginx sets to `$remote_addr`, overwriting any client
+ *   value (`proxy_set_header X-Real-IP $remote_addr;` is required). `X-Forwarded-For` is ignored.
+ * - `N` ≥ 1: the `X-Forwarded-For` entry appended by the Nth trusted proxy from the right (1 = nginx
+ *   only, 2 = a CDN in front of nginx). `X-Real-IP` is ignored: in this mode nobody overwrites it.
+ * - `0`: no proxy in front of the app. No header is trusted, the IP is unknown (null).
+ * - anything else: misconfigured, nothing is trusted (the production start-up check refuses it).
  */
 export function clientIp(
   h: { get(name: string): string | null },
   env: Record<string, string | undefined> = process.env,
 ): string | null {
-  const real = h.get(CLIENT_IP_HEADER)?.trim();
-  if (real) return real.slice(0, 64);
-  const parsed = Number.parseInt(env.TRUSTED_PROXY_HOPS ?? "", 10);
-  const hops = Number.isInteger(parsed) && parsed >= 1 ? parsed : 1;
+  const raw = env.TRUSTED_PROXY_HOPS?.trim();
+  if (!raw) {
+    const real = h.get("x-real-ip")?.trim();
+    return real ? real.slice(0, 64) : null;
+  }
+  if (!/^\d+$/.test(raw)) return null;
+  const hops = Number(raw);
+  if (hops === 0) return null;
   const chain = (h.get("x-forwarded-for") ?? "")
     .split(",")
     .map((s) => s.trim())

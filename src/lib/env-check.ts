@@ -48,8 +48,9 @@ function dataDirError(raw: string): string | null {
  * instrumentation.ts when NODE_ENV=production; dev and tests never call it.
  * - SECRETS_KEY: base64 of exactly 32 bytes (losing or changing it makes stored secrets unreadable);
  * - BETTER_AUTH_SECRET: at least 32 characters;
- * - BETTER_AUTH_URL: an http(s) URL;
+ * - BETTER_AUTH_URL: an https URL (secure session cookies; http only on localhost, for e2e);
  * - PUBLIC_BASE_URL: an https URL (http only on localhost, for the e2e production server);
+ * - TRUSTED_PROXY_HOPS: when set, a whole number from 0 to 10 (see src/lib/client-ip.ts);
  * - DATA_DIR: set, an existing writable directory (a typo must not start an empty database elsewhere).
  */
 export function productionEnvErrors(env: Env): string[] {
@@ -66,7 +67,18 @@ export function productionEnvErrors(env: Env): string[] {
 
   const authUrl = val("BETTER_AUTH_URL");
   if (!authUrl) errors.push("BETTER_AUTH_URL non impostato: indica l'indirizzo del CRM, ad esempio https://crm.data-flow.pro.");
-  else if (!parseUrl(authUrl)) errors.push(`BETTER_AUTH_URL non valido: «${authUrl}» non è un indirizzo http(s).`);
+  else {
+    const u = parseUrl(authUrl);
+    if (!u) errors.push(`BETTER_AUTH_URL non valido: «${authUrl}» non è un indirizzo http(s).`);
+    else if (u.protocol !== "https:" && !LOOPBACK.has(u.hostname)) {
+      errors.push(`BETTER_AUTH_URL non valido: «${authUrl}» deve essere un indirizzo https (cookie di sessione sicuri).`);
+    }
+  }
+
+  const hops = val("TRUSTED_PROXY_HOPS");
+  if (hops && !(/^\d+$/.test(hops) && Number(hops) <= 10)) {
+    errors.push(`TRUSTED_PROXY_HOPS non valido: «${hops}» deve essere un numero intero da 0 a 10 (oppure non impostato per usare X-Real-IP).`);
+  }
 
   const base = val("PUBLIC_BASE_URL");
   if (!base) errors.push("PUBLIC_BASE_URL non impostato: indica l'indirizzo pubblico https del CRM (link nelle email e QR).");
