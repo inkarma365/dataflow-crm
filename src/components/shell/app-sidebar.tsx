@@ -1,0 +1,120 @@
+"use client";
+
+import { ChevronsUpDown, Database } from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarRail,
+  SidebarSeparator,
+} from "@/components/ui/sidebar";
+import type { SessionUser } from "@/lib/session";
+import { MAIN_NAV, SECONDARY_NAV, WS_DOT, isActivePath, type NavItem } from "./nav-items";
+import { NewIntakeSidebarButton } from "./new-intake-button";
+import { ROLE_LABEL, UserAvatar, UserMenu } from "./user-menu";
+
+function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
+  const active = isActivePath(pathname, item.href);
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        asChild
+        isActive={active}
+        tooltip={item.label}
+        className="h-10 data-active:bg-sidebar-accent data-active:font-semibold"
+      >
+        <Link href={item.href} aria-current={active ? "page" : undefined}>
+          <item.icon className={active ? "text-brand" : undefined} />
+          <span>{item.label}</span>
+          {item.workspace && (
+            <span className={`ml-auto size-2 rounded-full ${WS_DOT[item.workspace]}`} aria-hidden />
+          )}
+        </Link>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+}
+
+/** Desktop sidebar (md and up), collapsible to icons. Hidden on mobile (see BottomNav). */
+export function AppSidebar({ user }: { user: SessionUser }) {
+  const pathname = usePathname();
+  const secondary = SECONDARY_NAV.filter((i) => !i.adminOnly || user.role === "admin");
+  return (
+    <Sidebar collapsible="icon">
+      <SidebarHeader>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild size="lg" tooltip="Dataflow">
+              <Link href="/">
+                <span className="flex aspect-square size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                  <Database className="size-4" />
+                </span>
+                <span className="text-base font-semibold tracking-tight">Dataflow</span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarHeader>
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <NewIntakeSidebarButton />
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+        <SidebarGroup>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {MAIN_NAV.map((item) => (
+                <NavLink key={item.href} item={item} pathname={pathname} />
+              ))}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+        <SidebarSeparator />
+        <SidebarGroup>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {secondary.map((item) => (
+                <NavLink key={item.href} item={item} pathname={pathname} />
+              ))}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <UserMenu
+              user={user}
+              side="right"
+              align="end"
+              trigger={
+                <SidebarMenuButton size="lg" aria-label="Menu utente">
+                  <UserAvatar name={user.name} className="size-8" />
+                  <span className="grid flex-1 text-left leading-tight">
+                    <span className="truncate text-sm font-medium">{user.name}</span>
+                    <span className="truncate text-xs text-muted-foreground">{ROLE_LABEL[user.role]}</span>
+                  </span>
+                  <ChevronsUpDown className="ml-auto size-4" />
+                </SidebarMenuButton>
+              }
+            />
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarFooter>
+      <SidebarRail />
+    </Sidebar>
+  );
+}

@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
-
-const ADMIN = { email: "admin@test.local", password: "Test-Password-1" };
+import { ADMIN, OPERATOR, login } from "./helpers";
 
 test("redirects to login", async ({ page }) => {
   await page.goto("/");
@@ -8,7 +7,7 @@ test("redirects to login", async ({ page }) => {
 });
 
 test("logs in", async ({ page }) => {
-  await page.goto("/login");
+  await page.goto("/login", { waitUntil: "networkidle" });
   await page.getByLabel("Email").fill(ADMIN.email);
   await page.getByLabel("Password").fill(ADMIN.password);
   await page.getByRole("button", { name: "Accedi" }).click();
@@ -17,7 +16,7 @@ test("logs in", async ({ page }) => {
 });
 
 test("wrong password shows error", async ({ page }) => {
-  await page.goto("/login");
+  await page.goto("/login", { waitUntil: "networkidle" });
   await page.getByLabel("Email").fill(ADMIN.email);
   await page.getByLabel("Password").fill("sbagliata-123");
   await page.getByRole("button", { name: "Accedi" }).click();
@@ -49,23 +48,15 @@ test("sign-up is disabled", async ({ request }) => {
   expect(login.ok()).toBe(false);
 });
 
-async function login(page: import("@playwright/test").Page, email: string) {
-  await page.goto("/login");
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill("Test-Password-1");
-  await page.getByRole("button", { name: "Accedi" }).click();
-  await expect(page.getByRole("heading", { name: "Oggi" })).toBeVisible();
-}
-
 test("operator is forbidden on admin page", async ({ page }) => {
-  await login(page, "operatore@test.local");
+  await login(page, OPERATOR);
   const res = await page.goto("/impostazioni");
   expect(res?.status()).toBe(403);
   await expect(page.getByText("Non hai i permessi")).toBeVisible();
 });
 
 test("admin sees admin page", async ({ page }) => {
-  await login(page, ADMIN.email);
+  await login(page, ADMIN);
   await page.goto("/impostazioni");
   await expect(page.getByRole("heading", { name: "Impostazioni" })).toBeVisible();
 });

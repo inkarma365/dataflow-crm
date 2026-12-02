@@ -1,0 +1,106 @@
+"use client";
+
+import { LogOut, Monitor, Moon, Sun } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useTheme } from "next-themes";
+import type { ReactNode } from "react";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { signOut } from "@/lib/auth-client";
+import type { SessionUser } from "@/lib/session";
+import { SECONDARY_NAV } from "./nav-items";
+
+export function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? "?") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+}
+
+export function UserAvatar({ name, className }: { name: string; className?: string }) {
+  return (
+    <Avatar className={className}>
+      <AvatarFallback className="bg-brand/15 text-xs font-semibold text-foreground">{initials(name)}</AvatarFallback>
+    </Avatar>
+  );
+}
+
+export const ROLE_LABEL: Record<SessionUser["role"], string> = { admin: "Amministratore", user: "Operatore" };
+
+/**
+ * User dropdown. `trigger` is the (asChild) element that opens it.
+ * With `withNav` the secondary destinations (Clienti, Impostazioni) are listed first (mobile).
+ */
+export function UserMenu({
+  user,
+  trigger,
+  withNav = false,
+  side = "bottom",
+  align = "end",
+}: {
+  user: SessionUser;
+  trigger: ReactNode;
+  withNav?: boolean;
+  side?: "top" | "right" | "bottom" | "left";
+  align?: "start" | "center" | "end";
+}) {
+  const router = useRouter();
+  const { theme = "system", setTheme } = useTheme();
+
+  async function onSignOut() {
+    await signOut();
+    router.replace("/login");
+    router.refresh();
+  }
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <DropdownMenuContent side={side} align={align} className="min-w-56">
+        <DropdownMenuLabel className="font-normal">
+          <div className="truncate text-sm font-medium text-foreground">{user.name}</div>
+          <div className="truncate text-xs text-muted-foreground">{ROLE_LABEL[user.role]}</div>
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {withNav && (
+          <>
+            {SECONDARY_NAV.filter((i) => !i.adminOnly || user.role === "admin").map((item) => (
+              <DropdownMenuItem key={item.href} asChild className="min-h-11">
+                <Link href={item.href}>
+                  <item.icon />
+                  {item.label}
+                </Link>
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Tema</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={theme} onValueChange={setTheme}>
+          <DropdownMenuRadioItem value="light" className="min-h-11 md:min-h-8">
+            <Sun /> Chiaro
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="dark" className="min-h-11 md:min-h-8">
+            <Moon /> Scuro
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="system" className="min-h-11 md:min-h-8">
+            <Monitor /> Sistema
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onSignOut} className="min-h-11 md:min-h-8">
+          <LogOut />
+          Esci
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

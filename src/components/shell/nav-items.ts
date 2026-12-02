@@ -1,0 +1,42 @@
+import {
+  CalendarDays,
+  HardDrive,
+  LayoutDashboard,
+  Settings,
+  Users,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
+import { WORKSPACES, type Workspace } from "@/domain/catalog";
+
+export type NavItem = {
+  href: string;
+  label: string;
+  /** Shorter label for the mobile bottom bar. */
+  shortLabel: string;
+  icon: LucideIcon;
+  /** Workspace accent, when the item belongs to one. */
+  workspace?: Workspace;
+  adminOnly?: boolean;
+};
+
+/** Main destinations: shown in the sidebar and in the mobile bottom bar. */
+export const MAIN_NAV: NavItem[] = [
+  { href: "/", label: "Oggi", shortLabel: "Oggi", icon: LayoutDashboard },
+  { href: "/w/rd", label: WORKSPACES.rd.label, shortLabel: "Recupero", icon: HardDrive, workspace: "rd" },
+  { href: "/w/re", label: WORKSPACES.re.label, shortLabel: "Riparazioni", icon: Wrench, workspace: "re" },
+  { href: "/calendario", label: "Calendario", shortLabel: "Calendario", icon: CalendarDays },
+];
+
+/** Secondary destinations: sidebar bottom group, mobile user menu. */
+export const SECONDARY_NAV: NavItem[] = [
+  { href: "/clienti", label: "Clienti", shortLabel: "Clienti", icon: Users },
+  { href: "/impostazioni", label: "Impostazioni", shortLabel: "Impostazioni", icon: Settings, adminOnly: true },
+];
+
+export function isActivePath(pathname: string, href: string): boolean {
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** Workspace dot color classes (static strings so Tailwind keeps them). */
+export const WS_DOT: Record<Workspace, string> = { rd: "bg-ws-rd", re: "bg-ws-re" };
