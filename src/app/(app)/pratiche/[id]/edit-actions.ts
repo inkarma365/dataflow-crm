@@ -5,15 +5,18 @@ import { getDb } from "@/db/client";
 import { requireUser } from "@/lib/session";
 import { getDeps } from "@/server/deps";
 import { userMessage } from "@/server/errors";
-import { addAssignee, editJob, removeAssignee, type JobEditPatch } from "@/server/job-edit";
+import { addAssignee, editJob, loadEditableJob, removeAssignee, type EditableJob, type JobEditPatch } from "@/server/job-edit";
+import { STALE_STATUS } from "@/server/status";
 
 /** Task 12b (I4): "Modifica pratica" and the "Assegnatari" card. Every action re-checks the session. */
 
 type Result = { ok: true } | { ok: false; error: string };
+/** On STALE_STATUS, `current` is the job as it is now: the dialog merges it with the user's edits. */
+export type EditJobResult = { ok: true } | { ok: false; error: string; current?: EditableJob };
 const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length < 100;
 
-/** `expectedUpdatedAt`: job.updatedAt (epoch ms) when the dialog opened; changed meanwhile → "ricarica". */
-export async function editJobAction(jobId: string, patch: JobEditPatch, expectedUpdatedAt: number): Promise<Result> {
+/** `expectedUpdatedAt`: job.updatedAt (epoch ms) the form is based on; changed meanwhile → stale + current data. */
+export async function editJobAction(jobId: string, patch: JobEditPatch, expectedUpdatedAt: number): Promise<EditJobResult> {
   const user = await requireUser();
   if (!isId(jobId) || typeof patch !== "object" || patch === null || !Number.isSafeInteger(expectedUpdatedAt)) {
     return { ok: false, error: "Richiesta non valida" };
@@ -21,7 +24,9 @@ export async function editJobAction(jobId: string, patch: JobEditPatch, expected
   try {
     editJob(getDb(), jobId, patch, { byUserId: user.id, expectedUpdatedAt }, getDeps());
   } catch (e) {
-    return { ok: false, error: userMessage(e, "editJob") };
+    const error = userMessage(e, "editJob");
+    if (error === STALE_STATUS) return { ok: false, error, current: loadEditableJob(getDb(), jobId) ?? undefined };
+    return { ok: false, error };
   }
   revalidatePath(`/pratiche/${jobId}`);
   return { ok: true };

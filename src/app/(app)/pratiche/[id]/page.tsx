@@ -19,7 +19,7 @@ import { INTAKE_MODE_OPTIONS } from "@/domain/intake";
 import { isTerminal } from "@/domain/status";
 import { requireUser } from "@/lib/session";
 import { getDeps } from "@/server/deps";
-import { assignableUsers, linkCandidates } from "@/server/job-edit";
+import { assignableUsers, linkCandidates, loadEditableJob } from "@/server/job-edit";
 import { loadJobPage, type JobPageData } from "@/server/job-page";
 
 export const metadata: Metadata = { title: "Pratica · Dataflow CRM" };
@@ -105,23 +105,10 @@ export default async function PraticaPage({
   const data = loadJobPage(getDb(), id, getDeps().baseUrl);
   if (!data) notFound();
   const { job } = data;
-  // Task 12b (I4): "Modifica pratica" and "Assegnatari"
+  // Task 12b (I4): "Modifica pratica" and "Assegnatari", read-only once the job is closed
   const db = getDb();
-  const editable = {
-    id: job.id,
-    workspace: job.workspace,
-    updatedAt: job.updatedAt.getTime(),
-    urgency: job.urgency,
-    symptoms: job.symptoms,
-    description: job.description,
-    accessories: job.accessories,
-    visualCondition: job.visualCondition,
-    intakeMode: job.intakeMode,
-    tracking: job.tracking,
-    priorityData: job.priorityData,
-    destinationMedia: job.destinationMedia,
-    linkedJobId: job.linkedJobId,
-  };
+  const closed = isTerminal(job.status);
+  const editable = closed ? null : loadEditableJob(db, job.id);
 
   return (
     <>
@@ -139,7 +126,7 @@ export default async function PraticaPage({
           </Section>
           <Section
             title="Problema"
-            action={<EditJobDialog job={editable} deviceType={data.devices[0]?.type ?? null} candidates={linkCandidates(db, job.id)} />}
+            action={editable && <EditJobDialog job={editable} deviceType={data.devices[0]?.type ?? null} candidates={linkCandidates(db, job.id)} />}
           >
             <ProblemCard data={data} />
           </Section>
@@ -167,7 +154,7 @@ export default async function PraticaPage({
 
         <aside className="min-w-0 space-y-4">
           <Section title="Assegnatari">
-            <AssigneesCard jobId={job.id} assignees={data.assignees} users={assignableUsers(db)} />
+            <AssigneesCard jobId={job.id} assignees={data.assignees} users={closed ? [] : assignableUsers(db)} closed={closed} />
           </Section>
 
           <Section title="Documenti">

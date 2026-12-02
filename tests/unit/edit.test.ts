@@ -6,7 +6,8 @@ import { assignmentRule, customer as customerTable, job, jobAssignee, note, user
 import { describeJobChanges } from "@/domain/job-changes";
 import { createCustomer, customerFormInput, updateCustomer } from "@/server/customers";
 import { UserError } from "@/server/errors";
-import { addAssignee, ASSIGNEE_LAST, editJob, linkCandidates, removeAssignee } from "@/server/job-edit";
+import { decryptSecret } from "@/domain/crypto";
+import { addAssignee, ASSIGNEE_LAST, editJob, JOB_CLOSED, linkCandidates, removeAssignee, SECRET_RD_ONLY } from "@/server/job-edit";
 import { createJob, intakeInput, LINK_INVALID } from "@/server/jobs";
 import { changeStatus, STALE_STATUS } from "@/server/status";
 
@@ -167,7 +168,7 @@ describe("editJob (I4)", () => {
     expect(notes(s)).toEqual([]);
   });
 
-  it("RD-only fields on RD; ignored on RE; the secret and the category are not editable here", () => {
+  it("RD-only fields on RD; ignored on RE; the category is not editable here", () => {
     const s = setup();
     editJob(s.db, s.job.id, { priorityData: "Foto 2024", destinationMedia: "HDD 2TB" }, { byUserId: "u1", expectedUpdatedAt: T0 }, at(T0 + 1).deps);
     expect(getJob(s)).toMatchObject({ priorityData: "Foto 2024", destinationMedia: "HDD 2TB" });
@@ -175,7 +176,7 @@ describe("editJob (I4)", () => {
     editJob(s.db, re.id, { priorityData: "x" }, { byUserId: "u1", expectedUpdatedAt: re.updatedAt.getTime() }, at(T0 + 2).deps);
     expect(s.db.select().from(job).where(eq(job.id, re.id)).get()!.priorityData).toBeNull();
     expect(() =>
-      editJob(s.db, s.job.id, { secret: "x" } as never, { byUserId: "u1", expectedUpdatedAt: getJob(s).updatedAt.getTime() }, at(T0 + 3).deps),
+      editJob(s.db, s.job.id, { category: "x" } as never, { byUserId: "u1", expectedUpdatedAt: getJob(s).updatedAt.getTime() }, at(T0 + 3).deps),
     ).toThrow();
   });
 
@@ -204,7 +205,7 @@ describe("assignees (I4)", () => {
     expect(addAssignee(s.db, s.job.id, "u2", "u1", deps)).toEqual({ added: true });
     expect(assignees(s)).toEqual(["u1", "u2"]);
     expect(notified).toEqual([
-      expect.objectContaining({ userIds: ["u2"], title: `Pratica assegnata · ${s.job.code}`, url: `/pratiche/${s.job.id}` }),
+      expect.objectContaining({ userIds: ["u2"], title: `Assegnata pratica ${s.job.code}`, body: "HDD · Mario Rossi", url: `/pratiche/${s.job.id}` }),
     ]);
     expect(notes(s)).toEqual(["Assegnata a Bruno"]);
     // already assigned: no-op, no notification
@@ -240,6 +241,78 @@ describe("assignees (I4)", () => {
     // not assigned: no-op
     removeAssignee(s.db, s.job.id, "u1", "u2");
     expect(assignees(s)).toEqual(["u2"]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 1
+// ---------------------------------------------------------------------------------------------
+
+const KEY = Buffer.alloc(32, 7).toString("base64");
+
+describe("RD password in Modifica pratica (fix I-1)", () => {
+  const upd = (s: S) => getJob(s).updatedAt.getTime();
+
+  it("replaces the secret: encrypted v2 bound to the job, note without the value", () => {
+    const s = setup();
+    editJob(s.db, s.job.id, { secret: "Chiave-BitLocker-123" }, { byUserId: "u1", expectedUpdatedAt: upd(s) }, at(T0 + 1).deps);
+    const enc = getJob(s).secretEnc!;
+    expect(enc.startsWith("v2")).toBe(true);
+    expect(decryptSecret(enc, KEY, s.job.id)).toBe("Chiave-BitLocker-123");
+    expect(notes(s)).toEqual(["Password del supporto aggiornata"]);
+    expect(notes(s).join(" ")).not.toContain("BitLocker");
+  });
+
+  it("removes the secret with null; removing nothing writes no note", () => {
+    const s = setup();
+    editJob(s.db, s.job.id, { secret: null }, { byUserId: "u1", expectedUpdatedAt: upd(s) }, at(T0 + 1).deps);
+    expect(notes(s)).toEqual([]);
+    editJob(s.db, s.job.id, { secret: "1234" }, { byUserId: "u1", expectedUpdatedAt: upd(s) }, at(T0 + 2).deps);
+    editJob(s.db, s.job.id, { secret: null, accessories: "Cavo" }, { byUserId: "u1", expectedUpdatedAt: upd(s) }, at(T0 + 3).deps);
+    expect(getJob(s).secretEnc).toBeNull();
+    expect(notes(s).at(-1)).toBe("Aggiornati: accessori\nPassword del supporto rimossa");
+  });
+
+  it("a blank password is refused (use null to remove); RE jobs have no password", () => {
+    const s = setup();
+    expect(() => editJob(s.db, s.job.id, { secret: "   " }, { byUserId: "u1", expectedUpdatedAt: upd(s) }, at(T0 + 1).deps)).toThrow();
+    const re = s.mk("re", "ED-RE-PW");
+    expect(() => editJob(s.db, re.id, { secret: "x" }, { byUserId: "u1", expectedUpdatedAt: re.updatedAt.getTime() }, at(T0 + 2).deps)).toThrow(SECRET_RD_ONLY);
+  });
+});
+
+describe("closed jobs cannot be edited or reassigned (fix M-6)", () => {
+  it("annullato / riconsegnato: editJob, addAssignee and removeAssignee are refused, nothing written or notified", async () => {
+    const s = setup();
+    const { deps, notified } = testDeps();
+    addAssignee(s.db, s.job.id, "u2", "u1", deps);
+    await changeStatus(s.db, { jobId: s.job.id, to: "annullato", byUserId: "u1", sendEmail: false }, deps);
+    notified.length = 0;
+    const before = notes(s).length;
+    const seen = getJob(s).updatedAt.getTime();
+    expect(() => editJob(s.db, s.job.id, { urgency: "emergenza" }, { byUserId: "u1", expectedUpdatedAt: seen }, deps)).toThrow(JOB_CLOSED);
+    // the secret erased at closure cannot be set again on the closed job
+    expect(() => editJob(s.db, s.job.id, { secret: "nuova" }, { byUserId: "u1", expectedUpdatedAt: seen }, deps)).toThrow(JOB_CLOSED);
+    expect(() => addAssignee(s.db, s.job.id, "u1", "u2", deps)).toThrow(JOB_CLOSED);
+    expect(() => removeAssignee(s.db, s.job.id, "u2", "u1")).toThrow(JOB_CLOSED);
+    expect(getJob(s)).toMatchObject({ urgency: "standard", secretEnc: null });
+    expect(assignees(s)).toEqual(["u1", "u2"]);
+    expect(notes(s)).toHaveLength(before);
+    expect(notified).toHaveLength(0);
+  });
+});
+
+describe("one notification wording for assignments (fix M-10)", () => {
+  it("rule-based (Modifica pratica) and manual assignment send the same title and body", () => {
+    const s = setup();
+    const rule = at(T0 + 1000);
+    editJob(s.db, s.job.id, { urgency: "emergenza" }, { byUserId: "u1", expectedUpdatedAt: T0 }, rule.deps);
+    const s2 = setup();
+    const manual = testDeps();
+    addAssignee(s2.db, s2.job.id, "u2", "u1", manual.deps);
+    const strip = (n: { title: string; body?: string }) => ({ title: n.title.replace(s.job.code, "CODE"), body: n.body });
+    expect(strip(manual.notified[0])).toEqual(strip(rule.notified[0]));
+    expect(manual.notified[0].title).toBe(`Assegnata pratica ${s2.job.code}`);
   });
 });
 

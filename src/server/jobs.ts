@@ -115,7 +115,7 @@ function loadRules(db: Db, workspace: Workspace): Rule[] {
     .all();
 }
 
-function jobDeviceTypes(db: Db, jobId: string): string[] {
+export function jobDeviceTypes(db: Db, jobId: string): string[] {
   return db
     .select({ type: device.type })
     .from(jobDevice)
@@ -149,6 +149,21 @@ export function recomputeAssignees(db: Db, jobId: string): string[] {
 function deviceLabels(types: string[], ws: Workspace): string {
   const cat = DEVICE_TYPES[ws];
   return [...new Set(types)].map((t) => cat.find((c) => c.key === t)?.label ?? t).join(", ");
+}
+
+/** The one notification for "you were assigned to a job", by the rules or by hand (Task 12b). */
+export function assignmentNotice(
+  j: { id: string; code: string; workspace: Workspace },
+  deviceTypes: string[],
+  customerName: string,
+  userIds: string[],
+): Parameters<Deps["notify"]>[0] {
+  return {
+    userIds,
+    title: `Assegnata pratica ${j.code}`,
+    body: `${deviceLabels(deviceTypes, j.workspace)} · ${customerName}`,
+    url: `/pratiche/${j.id}`,
+  };
 }
 
 /** Fire-and-forget `deps.notify` (never blocks or fails the caller); skipped when nobody is addressed. */
@@ -327,11 +342,6 @@ export function updateJobDetails(
     const cust = tx.select().from(customer).where(eq(customer.id, row.customerId)).get();
     return { row, added, types, customerName: cust?.name ?? "" };
   });
-  fireNotify(deps, {
-    userIds: out.added,
-    title: `Assegnata pratica ${out.row.code}`,
-    body: `${deviceLabels(out.types, out.row.workspace)} · ${out.customerName}`,
-    url: `/pratiche/${out.row.id}`,
-  });
+  fireNotify(deps, assignmentNotice(out.row, out.types, out.customerName, out.added));
   return { job: out.row, addedAssigneeIds: out.added };
 }

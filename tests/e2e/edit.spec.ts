@@ -50,7 +50,7 @@ test("Modifica cliente from the job header: new email, tax code, privacy consent
   await expect(page.getByText("Consenso non registrato")).toBeVisible();
 });
 
-test("Modifica pratica: urgency and description, noted in the timeline; a stale dialog is refused", async ({ page, browser }) => {
+test("Modifica pratica: urgency and description, noted in the timeline; a stale dialog merges and retries", async ({ page, browser }) => {
   test.slow();
   await login(page, ADMIN);
   const job = await createJobViaIntake(page);
@@ -78,7 +78,13 @@ test("Modifica pratica: urgency and description, noted in the timeline; a stale 
 
   await stale.getByLabel("Accessori").fill("Alimentatore");
   await stale.getByRole("button", { name: "Salva modifiche" }).click();
-  await expect(stale.getByRole("alert")).toContainText("La pratica è stata aggiornata da un altro utente: ricarica");
+  await expect(stale.getByRole("alert")).toContainText("La pratica è stata aggiornata da un altro utente");
+  // the second tab keeps its own edit (accessories) and takes the first tab's (urgency, description)
+  await stale.getByRole("button", { name: "Aggiorna e riprova" }).click();
+  await expect(stale).toBeHidden({ timeout: 20_000 });
+  await expect(header(other)).toContainText("Emergenza");
+  await expect(other.getByText("caduto dalla scrivania")).toBeVisible();
+  await expect(timeline(other).getByText("Aggiornati: accessori")).toBeVisible();
   await other.close();
 });
 
@@ -116,4 +122,48 @@ test("public POST cap: an oversized action POST to /firma/x.png gets 413 (no pro
     const r = await request.post(p, { data: big, headers: { "next-action": "0".repeat(42), "content-type": "text/plain" } });
     expect(r.status(), p).toBe(413);
   }
+});
+
+test("RD password: replaced write-only from Modifica pratica, then removed; never shown in the dialog", async ({ page }) => {
+  test.slow();
+  await login(page, ADMIN);
+  const job = await createJobViaIntake(page); // RD password "pin-4321"
+  await openJob(page, job);
+  await page.getByRole("button", { name: "Modifica pratica" }).click();
+  const dialog = page.getByRole("dialog", { name: "Modifica pratica" });
+  const field = dialog.getByLabel("Nuova password del supporto");
+  await expect(field).toHaveValue(""); // the stored value is never filled in
+  expect(await dialog.innerHTML()).not.toContain("pin-4321");
+  await field.fill("Chiave-Nuova-42");
+  await dialog.getByRole("button", { name: "Salva modifiche" }).click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(timeline(page).getByText("Password del supporto aggiornata")).toBeVisible();
+  await expect(timeline(page)).not.toContainText("Chiave-Nuova-42");
+
+  await page.getByRole("button", { name: "Mostra password" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Mostra" }).click();
+  await expect(page.getByTestId("secret-value")).toHaveText("Chiave-Nuova-42");
+
+  await page.getByRole("button", { name: "Modifica pratica" }).click();
+  await dialog.getByLabel("Rimuovi password").click();
+  await expect(dialog.getByLabel("Nuova password del supporto")).toBeDisabled();
+  await dialog.getByRole("button", { name: "Salva modifiche" }).click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(timeline(page).getByText("Password del supporto rimossa")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mostra password" })).toHaveCount(0);
+});
+
+test("closed job: no Modifica pratica, assignees read-only", async ({ page }) => {
+  test.slow();
+  await login(page, ADMIN);
+  const job = await createJobViaIntake(page);
+  await openJob(page, job);
+  await header(page).getByRole("button", { name: "Cambia stato" }).click();
+  await page.getByRole("menuitem", { name: "Annullato" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Conferma" }).click();
+  await expect(page.getByTestId("job-status")).toHaveText("Annullato");
+  await expect(page.getByRole("button", { name: "Modifica pratica" })).toHaveCount(0);
+  await expect(page.getByText("Pratica chiusa: gli assegnatari non si modificano.")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Assegnatari" }).getByRole("button")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^(Aggiungi|Tutti già assegnati)$/ })).toHaveCount(0);
 });
