@@ -23,9 +23,9 @@ export type RuleJob = {
 
 /**
  * Union of the userIds of enabled, matching rules (null field = any), restricted
- * to active users. No match (or only inactive users) → all active users.
+ * to active users. Empty when no rule matches (or only inactive users).
  */
-export function matchAssignees(rules: Rule[], job: RuleJob, activeUserIds: string[]): string[] {
+export function matchRuleAssignees(rules: Rule[], job: RuleJob, activeUserIds: string[]): string[] {
   const active = new Set(activeUserIds);
   const out = new Set<string>();
   for (const r of rules) {
@@ -35,5 +35,11 @@ export function matchAssignees(rules: Rule[], job: RuleJob, activeUserIds: strin
     if (r.urgency != null && r.urgency !== job.urgency) continue;
     for (const id of r.userIds) if (active.has(id)) out.add(id);
   }
-  return out.size > 0 ? [...out] : [...activeUserIds];
+  return [...out];
+}
+
+/** `matchRuleAssignees`, falling back to all active users when no rule matches (used at creation). */
+export function matchAssignees(rules: Rule[], job: RuleJob, activeUserIds: string[]): string[] {
+  const matched = matchRuleAssignees(rules, job, activeUserIds);
+  return matched.length > 0 ? matched : [...activeUserIds];
 }

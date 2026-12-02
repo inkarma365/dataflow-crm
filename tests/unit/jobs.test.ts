@@ -337,4 +337,72 @@ describe("updateJobDetails", () => {
     updateJobDetails(db, r.job.id, { description: "Nuova descrizione" }, "u1", deps);
     expect(notified).toHaveLength(0);
   });
+  it("no rule matches after an urgency/category change: current assignees kept, nobody added or notified", () => {
+    const { db, customer } = setup();
+    db.insert(assignmentRule)
+      .values({ id: "r1", workspace: "rd", urgency: "standard", userIds: ["u1"], position: 0, enabled: true })
+      .run();
+    const { deps, notified } = testDeps();
+    const r = createJob(db, intake(customer.id), "u1", deps);
+    expect(r.assigneeIds).toEqual(["u1"]);
+    notified.length = 0;
+    const out = updateJobDetails(db, r.job.id, { urgency: "emergenza", category: "Logico" }, "u1", deps);
+    expect(out.addedAssigneeIds).toEqual([]);
+    expect(notified).toHaveLength(0);
+    const ids = db.select().from(jobAssignee).where(eq(jobAssignee.jobId, r.job.id)).all().map((a) => a.userId);
+    expect(ids).toEqual(["u1"]);
+  });
+  it("the all-users fallback still applies at creation", () => {
+    const { db, customer } = setup();
+    db.insert(assignmentRule)
+      .values({ id: "r1", workspace: "rd", urgency: "emergenza", userIds: ["u1"], position: 0, enabled: true })
+      .run();
+    const { deps } = testDeps();
+    expect(createJob(db, intake(customer.id), "u1", deps).assigneeIds.sort()).toEqual(["u1", "u2"]);
+  });
+});
+
+describe("device positions", () => {
+  const positionsOf = (db: ReturnType<typeof setup>["db"], jobId: string) =>
+    db
+      .select({ position: jobDevice.position })
+      .from(jobDevice)
+      .where(eq(jobDevice.jobId, jobId))
+      .all()
+      .map((r) => r.position)
+      .sort();
+  it("mixed explicit and implicit positions never collide", () => {
+    const { db, customer } = setup();
+    const { deps } = testDeps();
+    const r = createJob(
+      db,
+      intake(customer.id, {
+        devices: [
+          { type: "hdd", serial: "P-A", position: 2 },
+          { type: "hdd", serial: "P-B" },
+          { type: "hdd", serial: "P-C" },
+        ],
+      }),
+      "u1",
+      deps,
+    );
+    expect(positionsOf(db, r.job.id)).toEqual([1, 2, 3]);
+  });
+  it("repeated explicit positions are renumbered after the first", () => {
+    const { db, customer } = setup();
+    const { deps } = testDeps();
+    const r = createJob(
+      db,
+      intake(customer.id, {
+        devices: [
+          { type: "hdd", serial: "Q-A", position: 1 },
+          { type: "hdd", serial: "Q-B", position: 1 },
+          { type: "hdd", serial: "Q-C", position: 4 },
+        ],
+      }),
+      "u1",
+      deps,
+    );
+    expect(positionsOf(db, r.job.id)).toEqual([1, 2, 4]);
+  });
 });
