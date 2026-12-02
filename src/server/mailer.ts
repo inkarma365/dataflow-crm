@@ -61,15 +61,25 @@ export type SmtpOptions = {
   timeouts?: Partial<SmtpTimeouts>;
 };
 
-export function smtpMailer(o: SmtpOptions): Mailer {
-  const transporter = nodemailer.createTransport({
+/**
+ * nodemailer transport options: implicit TLS on 465; on any other port (587) STARTTLS is required,
+ * so a stripped or missing STARTTLS fails the send instead of authenticating and sending in clear.
+ */
+export function smtpTransportOptions(o: SmtpOptions) {
+  const implicitTls = o.port === 465;
+  return {
     host: o.host,
     port: o.port,
-    secure: o.port === 465,
+    secure: implicitTls,
+    requireTLS: !implicitTls,
     auth: o.user ? { user: o.user, pass: o.pass ?? "" } : undefined,
     ...SMTP_TIMEOUTS,
     ...o.timeouts,
-  });
+  };
+}
+
+export function smtpMailer(o: SmtpOptions): Mailer {
+  const transporter = nodemailer.createTransport(smtpTransportOptions(o));
   return {
     async send(msg) {
       await transporter.sendMail({
