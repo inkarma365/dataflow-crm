@@ -1,0 +1,107 @@
+import { z } from "zod";
+import { desc, eq, or, sql } from "drizzle-orm";
+import type { Db } from "@/db/client";
+import { customer } from "@/db/schema";
+
+export type Customer = typeof customer.$inferSelect;
+
+const opt = z
+  .string()
+  .trim()
+  .optional()
+  .transform((v) => (v ? v : undefined));
+
+export const customerInput = z
+  .object({
+    kind: z.enum(["privato", "azienda"]).default("privato"),
+    name: z.string().trim().min(1, "Il nome è obbligatorio"),
+    companyName: opt,
+    taxCode: opt,
+    phone: opt,
+    email: z
+      .union([z.literal(""), z.string().trim().email("Email non valida")])
+      .optional()
+      .transform((v) => (v ? v : undefined)),
+    address: opt,
+    notes: opt,
+    privacyAccepted: z.boolean().optional(),
+  })
+  .refine((v) => !!v.phone || !!v.email, {
+    message: "Inserisci almeno telefono o email",
+    path: ["phone"],
+  });
+export type CustomerInput = z.input<typeof customerInput>;
+export type ParsedCustomerInput = z.output<typeof customerInput>;
+
+function toRow(i: ParsedCustomerInput) {
+  return {
+    kind: i.kind,
+    name: i.name,
+    companyName: i.companyName ?? null,
+    taxCode: i.taxCode ?? null,
+    phone: i.phone ?? null,
+    email: i.email ?? null,
+    address: i.address ?? null,
+    notes: i.notes ?? null,
+  };
+}
+
+export function createCustomer(db: Db, input: CustomerInput, now: Date = new Date()): Customer {
+  const i = customerInput.parse(input);
+  return db
+    .insert(customer)
+    .values({
+      id: crypto.randomUUID(),
+      ...toRow(i),
+      privacyAcceptedAt: i.privacyAccepted ? now : null,
+      createdAt: now,
+    })
+    .returning()
+    .get();
+}
+
+export function updateCustomer(db: Db, id: string, input: CustomerInput, now: Date = new Date()): Customer {
+  const i = customerInput.parse(input);
+  const prev = db.select().from(customer).where(eq(customer.id, id)).get();
+  if (!prev) throw new Error("Cliente non trovato");
+  const row = db
+    .update(customer)
+    .set({
+      ...toRow(i),
+      privacyAcceptedAt: i.privacyAccepted === undefined ? prev.privacyAcceptedAt : i.privacyAccepted ? (prev.privacyAcceptedAt ?? now) : null,
+    })
+    .where(eq(customer.id, id))
+    .returning()
+    .get();
+  if (!row) throw new Error("Cliente non trovato");
+  return row;
+}
+
+const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/** Search by name, company name, email and phone digits. */
+export function findCustomers(db: Db, q: string, limit = 10): Customer[] {
+  const term = q.trim();
+  if (!term) return [];
+  const pat = `%${escapeLike(term)}%`;
+  const conds = [
+    sql`${customer.name} like ${pat} escape '\\'`,
+    sql`${customer.companyName} like ${pat} escape '\\'`,
+    sql`${customer.email} like ${pat} escape '\\'`,
+  ];
+  const digits = term.replace(/\D/g, "");
+  if (digits.length >= 3) {
+    const stripped = [" ", "+", "-", "/", ".", "(", ")"].reduce(
+      (acc, ch) => sql`replace(${acc}, ${ch}, '')`,
+      sql`${customer.phone}`,
+    );
+    conds.push(sql`${stripped} like ${`%${digits}%`}`);
+  }
+  return db
+    .select()
+    .from(customer)
+    .where(or(...conds))
+    .orderBy(desc(customer.createdAt), customer.name)
+    .limit(limit)
+    .all();
+}
