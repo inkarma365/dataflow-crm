@@ -57,7 +57,7 @@ export function toCustomerOption(c: Customer): CustomerOption {
 
 /**
  * Submit idempotency without a schema change: the jobs created for recent client intakeIds
- * (per user), kept in memory for ~10 minutes, least recently used dropped first.
+ * (per user), kept in memory for ~10 minutes; past 500 entries the oldest are dropped.
  * A save whose response got lost is retried with the same intakeId (it lives in the draft) and
  * gets the job already created back, never a second one.
  * Assumes the single-process deploy (pm2, one instance): with several processes, or across a
