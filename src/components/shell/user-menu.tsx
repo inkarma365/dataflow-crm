@@ -17,8 +17,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { signOut } from "@/lib/auth-client";
-import type { SessionUser } from "@/lib/session";
-import { SECONDARY_NAV } from "./nav-items";
+import { SECONDARY_NAV, type ShellUser } from "./nav-items";
 
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -33,7 +32,7 @@ export function UserAvatar({ name, className }: { name: string; className?: stri
   );
 }
 
-export const ROLE_LABEL: Record<SessionUser["role"], string> = { admin: "Amministratore", user: "Operatore" };
+export const ROLE_LABEL: Record<ShellUser["role"], string> = { admin: "Amministratore", user: "Operatore" };
 
 /**
  * User dropdown. `trigger` is the (asChild) element that opens it.
@@ -46,7 +45,7 @@ export function UserMenu({
   side = "bottom",
   align = "end",
 }: {
-  user: SessionUser;
+  user: ShellUser;
   trigger: ReactNode;
   withNav?: boolean;
   side?: "top" | "right" | "bottom" | "left";

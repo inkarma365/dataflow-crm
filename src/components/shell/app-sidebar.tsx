@@ -16,8 +16,7 @@ import {
   SidebarRail,
   SidebarSeparator,
 } from "@/components/ui/sidebar";
-import type { SessionUser } from "@/lib/session";
-import { MAIN_NAV, SECONDARY_NAV, WS_DOT, isActivePath, type NavItem } from "./nav-items";
+import { MAIN_NAV, SECONDARY_NAV, WS_DOT, isActivePath, type NavItem, type ShellUser } from "./nav-items";
 import { NewIntakeSidebarButton } from "./new-intake-button";
 import { ROLE_LABEL, UserAvatar, UserMenu } from "./user-menu";
 
@@ -44,7 +43,7 @@ function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
 }
 
 /** Desktop sidebar (md and up), collapsible to icons. Hidden on mobile (see BottomNav). */
-export function AppSidebar({ user }: { user: SessionUser }) {
+export function AppSidebar({ user }: { user: ShellUser }) {
   const pathname = usePathname();
   const secondary = SECONDARY_NAV.filter((i) => !i.adminOnly || user.role === "admin");
   return (

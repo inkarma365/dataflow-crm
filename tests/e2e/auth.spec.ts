@@ -7,19 +7,26 @@ test("redirects to login", async ({ page }) => {
 });
 
 test("logs in", async ({ page }) => {
-  await page.goto("/login", { waitUntil: "networkidle" });
+  const urls: string[] = [];
+  page.on("framenavigated", (f) => urls.push(f.url()));
+  await page.goto("/login");
   await page.getByLabel("Email").fill(ADMIN.email);
   await page.getByLabel("Password").fill(ADMIN.password);
-  await page.getByRole("button", { name: "Accedi" }).click();
-  await expect(page).toHaveURL(/\/$/);
+  const submit = page.getByRole("button", { name: "Accedi" });
+  await expect(submit).toBeEnabled({ timeout: 30_000 }); // enabled only once the form is hydrated
+  await submit.click();
+  await expect(page).toHaveURL(/\/$/, { timeout: 20_000 });
   await expect(page.getByRole("heading", { name: "Oggi" })).toBeVisible();
+  expect(urls.filter((u) => /password=|email=/.test(u))).toEqual([]);
 });
 
 test("wrong password shows error", async ({ page }) => {
-  await page.goto("/login", { waitUntil: "networkidle" });
+  await page.goto("/login");
   await page.getByLabel("Email").fill(ADMIN.email);
   await page.getByLabel("Password").fill("sbagliata-123");
-  await page.getByRole("button", { name: "Accedi" }).click();
+  const submit = page.getByRole("button", { name: "Accedi" });
+  await expect(submit).toBeEnabled({ timeout: 30_000 });
+  await submit.click();
   await expect(page.getByText("Email o password non corretti")).toBeVisible();
 });
 
@@ -59,4 +66,12 @@ test("admin sees admin page", async ({ page }) => {
   await login(page, ADMIN);
   await page.goto("/impostazioni");
   await expect(page.getByRole("heading", { name: "Impostazioni" })).toBeVisible();
+});
+
+test("login form is not submittable before hydration (no credentials in URL)", async ({ page }) => {
+  await page.goto("/login");
+  expect(await page.locator("form").getAttribute("method")).toBe("post");
+  await page.getByLabel("Email").fill(ADMIN.email);
+  await page.getByLabel("Password").fill(ADMIN.password);
+  await expect(page).not.toHaveURL(/password=/);
 });

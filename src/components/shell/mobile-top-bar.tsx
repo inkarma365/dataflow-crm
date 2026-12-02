@@ -2,11 +2,11 @@
 
 import { Database } from "lucide-react";
 import Link from "next/link";
-import type { SessionUser } from "@/lib/session";
+import type { ShellUser } from "./nav-items";
 import { UserAvatar, UserMenu } from "./user-menu";
 
 /** Compact mobile top bar: app name and user menu (Clienti, Impostazioni, tema, Esci). */
-export function MobileTopBar({ user }: { user: SessionUser }) {
+export function MobileTopBar({ user }: { user: ShellUser }) {
   return (
     <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b bg-background/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
       <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">

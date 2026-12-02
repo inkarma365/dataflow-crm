@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -19,6 +19,12 @@ export default function LoginPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  // Submittable only once hydrated: a native pre-hydration submit would leak the password in the URL.
+  const ready = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -45,7 +51,7 @@ export default function LoginPage() {
   return (
     <main className="flex min-h-svh items-center justify-center p-4">
       <Card className="w-full max-w-sm">
-        <form onSubmit={onSubmit} className="flex flex-col gap-6">
+        <form method="post" onSubmit={onSubmit} className="flex flex-col gap-6">
           <CardHeader>
             <CardTitle className="text-xl">Dataflow CRM</CardTitle>
             <CardDescription>Accedi per continuare</CardDescription>
@@ -80,7 +86,7 @@ export default function LoginPage() {
             )}
           </CardContent>
           <CardFooter>
-            <Button type="submit" className="h-11 w-full" disabled={pending}>
+            <Button type="submit" className="h-11 w-full" disabled={pending || !ready}>
               Accedi
             </Button>
           </CardFooter>

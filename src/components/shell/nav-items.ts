@@ -40,3 +40,6 @@ export function isActivePath(pathname: string, href: string): boolean {
 
 /** Workspace dot color classes (static strings so Tailwind keeps them). */
 export const WS_DOT: Record<Workspace, string> = { rd: "bg-ws-rd", re: "bg-ws-re" };
+
+/** The only user data client shell components receive (keeps id/email out of the RSC payload). */
+export type ShellUser = { name: string; role: "admin" | "user" };

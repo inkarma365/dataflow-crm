@@ -8,6 +8,7 @@ export default defineConfig({
   testDir: "tests/e2e",
   globalSetup: "./tests/e2e/global-setup.ts",
   workers: 1,
+  timeout: 60_000, // WebKit emulation on slow machines can take >10s to hydrate
   use: { baseURL },
   projects: [
     { name: "mobile", use: { ...devices["iPhone 13"] } },

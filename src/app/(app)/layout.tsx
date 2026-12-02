@@ -8,13 +8,14 @@ import { requireUser } from "@/lib/session";
 
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   const user = await requireUser();
+  const shellUser = { name: user.name, role: user.role };
   const defaultOpen = (await cookies()).get("sidebar_state")?.value !== "false";
   return (
     <TooltipProvider>
       <SidebarProvider defaultOpen={defaultOpen}>
-        <AppSidebar user={user} />
+        <AppSidebar user={shellUser} />
         <SidebarInset>
-          <MobileTopBar user={user} />
+          <MobileTopBar user={shellUser} />
           <div className="hidden h-12 items-center px-4 md:flex">
             <SidebarTrigger className="-ml-1" />
           </div>
