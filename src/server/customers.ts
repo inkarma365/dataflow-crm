@@ -2,6 +2,7 @@ import { z } from "@/lib/zod-it";
 import { count, desc, eq, inArray, max, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer, job } from "@/db/schema";
+import { nationalDigits, phoneDigits } from "@/domain/phone";
 
 export type Customer = typeof customer.$inferSelect;
 
@@ -83,6 +84,28 @@ export function updateCustomer(db: Db, id: string, input: CustomerInput, now: Da
 
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
+/**
+ * Ids of the customers whose phone contains the digits of `q`. Both sides are compared on digits
+ * only (any separator, unicode dash or extension text ignored), with and without the Italian
+ * prefix, so "+39 347 123" finds "347 123 4567" and "4567" finds "+39 347 123 4567".
+ * Matching runs in JS because SQLite has no regex replace; the customer list is small.
+ */
+export function customerIdsByPhone(db: Db, q: string): string[] {
+  const all = phoneDigits(q);
+  const national = nationalDigits(q);
+  if (!all) return [];
+  return db
+    .select({ id: customer.id, phone: customer.phone })
+    .from(customer)
+    .where(sql`${customer.phone} is not null`)
+    .all()
+    .filter(
+      ({ phone }) =>
+        phoneDigits(phone!).includes(all) || (national.length > 0 && nationalDigits(phone!).includes(national)),
+    )
+    .map((r) => r.id);
+}
+
 /** Search by name, company name, email and phone digits. */
 export function findCustomers(db: Db, q: string, limit = 10): Customer[] {
   const term = q.trim();
@@ -93,13 +116,9 @@ export function findCustomers(db: Db, q: string, limit = 10): Customer[] {
     sql`${customer.companyName} like ${pat} escape '\\'`,
     sql`${customer.email} like ${pat} escape '\\'`,
   ];
-  const digits = term.replace(/\D/g, "");
-  if (digits.length >= 3) {
-    const stripped = [" ", "+", "-", "/", ".", "(", ")"].reduce(
-      (acc, ch) => sql`replace(${acc}, ${ch}, '')`,
-      sql`${customer.phone}`,
-    );
-    conds.push(sql`${stripped} like ${`%${digits}%`}`);
+  if (phoneDigits(term).length >= 3) {
+    const ids = customerIdsByPhone(db, term);
+    if (ids.length) conds.push(inArray(customer.id, ids));
   }
   return db
     .select()
