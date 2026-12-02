@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "@playwright/test";
-import { ADMIN, login } from "./helpers";
+import { ADMIN, createJobViaIntake, login } from "./helpers";
 
 const uid = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`.toUpperCase();
 
@@ -26,12 +26,13 @@ async function pickCustomer(page: Page, name: string) {
   await expect(page.getByTestId("selected-customer")).toContainText(name);
 }
 
-/** The rd draft of the logged-in user (key `intake-draft-rd:<userId>`), or "". */
-const rdDraft = (page: Page) =>
-  page.evaluate(() => {
-    const k = Object.keys(localStorage).find((x) => x.startsWith("intake-draft-rd:"));
+/** The draft of the logged-in user (key `intake-draft-<ws>:<userId>`), or "". */
+const wsDraft = (page: Page, ws: "rd" | "re") =>
+  page.evaluate((prefix) => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith(prefix));
     return k ? (localStorage.getItem(k) ?? "") : "";
-  });
+  }, `intake-draft-${ws}:`);
+const rdDraft = (page: Page) => wsDraft(page, "rd");
 
 async function save(page: Page) {
   await page.getByRole("button", { name: "Salva", exact: true }).click();
@@ -161,4 +162,118 @@ test("unconfirmed new customer is flagged; Enter on Annulla does not create it",
   await page.keyboard.press("Enter");
   await expect(page.getByRole("group", { name: "Nuovo cliente" })).toHaveCount(0);
   await expect(page.getByTestId("selected-customer")).toHaveCount(0);
+});
+
+test("È un altro dispositivo: DF code assigned, printed serial kept (M7)", async ({ page }) => {
+  test.slow(); // two full intakes
+  const name = `Altro Disp ${uid()}`;
+  const serial = `AD-${uid()}`;
+  await openForm(page);
+  await createCustomer(page, name);
+  await page.getByRole("radio", { name: "HDD" }).click();
+  await page.getByLabel("Seriale").fill(serial);
+  await page.getByLabel("Descrizione del problema").fill("Primo disco con questo seriale");
+  await save(page);
+  const firstCode = (await page.getByRole("heading", { name: /^RD-/ }).textContent())!;
+
+  await openForm(page);
+  await pickCustomer(page, name);
+  await page.getByRole("radio", { name: "HDD" }).click();
+  await page.getByLabel("Seriale").fill(serial);
+  const alert = page.getByRole("alert").filter({ hasText: "Seriale già registrato" });
+  await alert.getByRole("button", { name: "È un altro dispositivo" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Altro dispositivo" })).toBeVisible();
+  await page.getByLabel("Descrizione del problema").fill("Stesso seriale stampato, disco diverso");
+  await save(page);
+  await expect(page.getByRole("heading", { name: /^RD-/ })).not.toHaveText(firstCode);
+  await expect(page.getByText(/^DF-\d{6}$/)).toBeVisible();
+  await expect(page.getByText("codice Dataflow")).toBeVisible();
+  await expect(page.getByText("Seriale letto sul dispositivo")).toContainText(serial);
+});
+
+test("errors are announced: aria-describedby on customer and description, focusable form alert (M4)", async ({ page }) => {
+  await openForm(page);
+  await page.getByRole("button", { name: "Salva", exact: true }).click();
+  const search = page.getByLabel("Cerca cliente");
+  const customerErr = await search.getAttribute("aria-describedby");
+  expect(customerErr).toBeTruthy();
+  await expect(page.locator(`[id="${customerErr}"]`)).toHaveText("Seleziona o crea un cliente");
+  const description = page.getByLabel("Descrizione del problema");
+  await expect(description).toHaveAttribute("aria-describedby", "description-error");
+  await expect(page.locator("#description-error")).toContainText("Descrivi il problema");
+  await description.fill("Testo valido");
+  await expect(description).not.toHaveAttribute("aria-describedby", /.+/);
+
+  // network failure: the form-level alert takes the focus
+  await createCustomer(page, `Rete Giù ${uid()}`);
+  await page.getByRole("radio", { name: "SSD" }).click();
+  await page.getByLabel("Seriale").fill(`NET-${uid()}`);
+  await page.route("**/w/rd/nuova", (r) => (r.request().method() === "POST" ? r.abort() : r.continue()));
+  await page.getByRole("button", { name: "Salva", exact: true }).click();
+  const formAlert = page.getByRole("alert").filter({ hasText: "Pratica non salvata" });
+  await expect(formAlert).toBeFocused();
+  await expect(formAlert).toHaveAttribute("tabindex", "-1");
+});
+
+test("a save whose response is lost is retried without a second job (M3)", async ({ page }) => {
+  const serial = `IDEM-${uid()}`;
+  await openForm(page);
+  await createCustomer(page, `Idempotenza ${uid()}`);
+  await page.getByRole("radio", { name: "HDD" }).click();
+  await page.getByLabel("Seriale").fill(serial);
+  await page.getByLabel("Descrizione del problema").fill("Risposta persa al primo salvataggio");
+  // the server creates the job, the browser never sees the answer
+  let dropped = false;
+  await page.route("**/w/rd/nuova", async (r) => {
+    if (r.request().method() !== "POST" || dropped) return r.continue();
+    dropped = true;
+    await r.fetch();
+    await r.abort();
+  });
+  await page.getByRole("button", { name: "Salva", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Pratica non salvata" })).toBeVisible();
+  expect(dropped).toBe(true);
+  // the retry gets the same job back, not "Seriale già registrato"
+  await save(page);
+  await expect(page.getByText(serial)).toBeVisible();
+  await expect(page.getByText("Altre pratiche con questo dispositivo")).toHaveCount(0);
+});
+
+test("the offered draft is not overwritten by a first edit before the user chooses (M2)", async ({ page }) => {
+  await openForm(page);
+  await page.getByLabel("Descrizione del problema").fill("Bozza originale da tenere");
+  await expect.poll(() => rdDraft(page)).toContain("Bozza originale da tenere");
+
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Riprendi bozza" })).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel("Descrizione del problema").fill("Testo nuovo");
+  await page.waitForTimeout(800); // autosave would have run by now
+  expect(await rdDraft(page)).toContain("Bozza originale da tenere");
+  await page.getByRole("button", { name: "Riprendi bozza" }).click();
+  await expect(page.getByLabel("Descrizione del problema")).toHaveValue("Bozza originale da tenere");
+
+  // choosing "Scarta" keeps what was typed meanwhile, and only then saves it
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Scarta" })).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel("Descrizione del problema").fill("Ricomincio da capo");
+  await page.getByRole("button", { name: "Scarta" }).click();
+  await expect.poll(() => rdDraft(page)).toContain("Ricomincio da capo");
+});
+
+test("a ?da= prefill does not silently replace an existing repair draft (M2)", async ({ page }) => {
+  test.slow(); // one full intake plus two form loads
+  await openForm(page, "re");
+  await page.getByLabel("Descrizione del problema").fill("Bozza riparazione in corso");
+  await expect.poll(() => wsDraft(page, "re")).toContain("Bozza riparazione in corso");
+
+  const rd = await createJobViaIntake(page);
+  await page.goto(`/w/re/nuova?da=${rd.url.split("/").pop()}`);
+  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled({ timeout: 30_000 });
+  await expect(page.getByTestId("selected-customer")).toContainText(rd.name);
+  await expect(page.getByRole("button", { name: "Riprendi bozza" })).toBeVisible();
+  await page.getByLabel("Descrizione del problema").fill("Riparazione PCB collegata");
+  await page.waitForTimeout(800);
+  expect(await wsDraft(page, "re")).toContain("Bozza riparazione in corso");
+  await page.getByRole("button", { name: "Scarta" }).click();
+  await expect.poll(() => wsDraft(page, "re")).toContain("Riparazione PCB collegata");
 });
