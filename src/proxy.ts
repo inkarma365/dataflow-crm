@@ -1,5 +1,5 @@
 import { getSessionCookie } from "better-auth/cookies";
-import { isPublicPath, publicPostTooLarge } from "@/lib/public-paths";
+import { answersUnauthorizedJson, isPublicPath, publicPostTooLarge } from "@/lib/public-paths";
 import { loginUrl, NEXT_PATH_HEADER } from "@/lib/safe-next";
 import { type NextRequest, NextResponse } from "next/server";
 
@@ -15,6 +15,9 @@ export function proxy(request: NextRequest) {
   }
   // a QR label or a deep link while logged out comes back here after login
   if (!getSessionCookie(request)) {
+    if (answersUnauthorizedJson(request.method, pathname)) {
+      return NextResponse.json({ error: "Non autenticato" }, { status: 401 });
+    }
     return NextResponse.redirect(new URL(loginUrl(pathname + search), request.url));
   }
   // lets requireUser() build the same `next` when the cookie exists but the session is gone

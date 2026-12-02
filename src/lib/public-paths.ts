@@ -24,6 +24,15 @@ export function isPublicPath(pathname: string): boolean {
 }
 
 /**
+ * True for API mutations (fetch POST/PUT/PATCH/DELETE under /api/) without a session cookie: the
+ * proxy answers 401 JSON, since a redirect to the login page means nothing to a fetch call.
+ * GETs (file links, PDFs opened in a tab) keep the redirect to /login.
+ */
+export function answersUnauthorizedJson(method: string, pathname: string): boolean {
+  return pathname.startsWith("/api/") && method !== "GET" && method !== "HEAD";
+}
+
+/**
  * Largest POST accepted on the public signature page. The only POST there is the sign action: a
  * PNG data URL of at most ~410 KB plus token and name. Next has no per-action body limit (the
  * global serverActions.bodySizeLimit is 9 MB for scan uploads), so the proxy refuses bigger or

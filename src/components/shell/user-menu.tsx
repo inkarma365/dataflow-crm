@@ -1,6 +1,6 @@
 "use client";
 
-import { LogOut, Monitor, Moon, Sun } from "lucide-react";
+import { LogOut, Monitor, Moon, Sun, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
@@ -19,6 +19,7 @@ import {
 import { clearIntakeDrafts } from "@/domain/intake";
 import { signOut } from "@/lib/auth-client";
 import { initials } from "@/lib/format";
+import { cleanupDeviceOnSignOut } from "@/lib/pwa";
 import { SECONDARY_NAV, type ShellUser } from "./nav-items";
 
 export function UserAvatar({ name, className }: { name: string; className?: string }) {
@@ -32,7 +33,7 @@ export function UserAvatar({ name, className }: { name: string; className?: stri
 export const ROLE_LABEL: Record<ShellUser["role"], string> = { admin: "Amministratore", user: "Operatore" };
 
 /**
- * User dropdown. `trigger` is the (asChild) element that opens it.
+ * User dropdown (Profilo, tema, Esci). `trigger` is the (asChild) element that opens it.
  * With `withNav` the secondary destinations (Clienti, Impostazioni) are listed first (mobile).
  */
 export function UserMenu({
@@ -55,6 +56,9 @@ export function UserMenu({
     try {
       clearIntakeDrafts(localStorage); // drafts hold customer data: never leave them to the next user
     } catch {}
+    // shared device: this browser's push subscription and runtime caches go too (before the
+    // session ends, so the server row can still be deleted); bounded, never blocks "Esci"
+    await cleanupDeviceOnSignOut().catch(() => {});
     await signOut();
     router.replace("/login");
     router.refresh();
@@ -82,6 +86,13 @@ export function UserMenu({
             <DropdownMenuSeparator />
           </>
         )}
+        <DropdownMenuItem asChild className="min-h-11 md:min-h-8">
+          <Link href="/profilo">
+            <UserRound />
+            Profilo
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuLabel className="text-xs text-muted-foreground">Tema</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={theme} onValueChange={setTheme}>
           <DropdownMenuRadioItem value="light" className="min-h-11 md:min-h-8">

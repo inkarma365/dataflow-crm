@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { InstallPrompt } from "@/components/pwa/install-prompt";
 import { AppSidebar } from "@/components/shell/app-sidebar";
 import { BottomNav } from "@/components/shell/bottom-nav";
 import { MobileTopBar } from "@/components/shell/mobile-top-bar";
@@ -26,6 +27,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
               {children}
             </main>
             <BottomNav />
+            <InstallPrompt />
           </SidebarInset>
         </SidebarProvider>
       </SearchProvider>

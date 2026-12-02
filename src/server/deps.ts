@@ -1,5 +1,8 @@
+import { getDb } from "@/db/client";
 import { UserError } from "./errors";
 import { getMailer } from "./mailer";
+import { notify } from "./notify";
+import { sendPush } from "./push";
 
 export type Mailer = {
   send(msg: {
@@ -15,7 +18,10 @@ export type NotifyPayload = {
   userIds: string[];
   title: string;
   body: string;
+  /** App path ("/pratiche/<id>"): push click target and, absolute, the email link. */
   url: string;
+  /** Optional app icon badge count for the push (0 clears it). Computed by the caller. */
+  badge?: number;
 };
 
 export type Deps = {
@@ -47,14 +53,14 @@ export function requirePublicBaseUrl(env: Record<string, string | undefined> = p
   return DEV_BASE_URL;
 }
 
-/** Real dependencies. `notify` is a logging stub until Task 13. */
+/** Real dependencies. `notify` sends web-push + email to the team (never throws, see notify.ts). */
 export function getDeps(): Deps {
+  const mailer = getMailer();
+  const baseUrl = publicBaseUrl();
   return {
     now: () => new Date(),
-    mailer: getMailer(),
-    notify: async (p) => {
-      console.log(`[notify:stub] ${p.userIds.join(",")} ${p.title}`);
-    },
-    baseUrl: publicBaseUrl(),
+    mailer,
+    notify: (p) => notify(getDb(), p, { sendPush, mailer, baseUrl }),
+    baseUrl,
   };
 }

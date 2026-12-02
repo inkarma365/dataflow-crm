@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPublicPath, PUBLIC_SIGN_POST_MAX, publicPostTooLarge } from "@/lib/public-paths";
+import { answersUnauthorizedJson, isPublicPath, PUBLIC_SIGN_POST_MAX, publicPostTooLarge } from "@/lib/public-paths";
 
 describe("isPublicPath", () => {
   it.each([
@@ -34,5 +34,18 @@ describe("publicPostTooLarge (proxy guard for the public sign action)", () => {
     expect(publicPostTooLarge("GET", "/firma/abc", null)).toBe(false);
     expect(publicPostTooLarge("POST", "/pratiche/1", String(8 * 1024 * 1024))).toBe(false);
     expect(publicPostTooLarge("POST", "/s/abc", null)).toBe(false);
+  });
+});
+
+describe("answersUnauthorizedJson (API calls without a session cookie)", () => {
+  it("API mutations get 401 JSON instead of a login redirect", () => {
+    expect(answersUnauthorizedJson("POST", "/api/push/subscribe")).toBe(true);
+    expect(answersUnauthorizedJson("DELETE", "/api/push/subscribe")).toBe(true);
+  });
+  it("GETs and pages keep the redirect to /login", () => {
+    expect(answersUnauthorizedJson("GET", "/api/files/abc")).toBe(false);
+    expect(answersUnauthorizedJson("HEAD", "/api/files/abc")).toBe(false);
+    expect(answersUnauthorizedJson("POST", "/pratiche/1")).toBe(false);
+    expect(answersUnauthorizedJson("POST", "/apix")).toBe(false);
   });
 });
