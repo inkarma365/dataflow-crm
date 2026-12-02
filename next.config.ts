@@ -16,6 +16,7 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/api/jobs/**": ["./assets/fonts/**/*"],
     "/pratiche/**": ["./assets/fonts/**/*"],
+    "/impostazioni/**": ["./assets/fonts/**/*"], // conditions PDF preview
   },
   async headers() {
     return [

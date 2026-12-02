@@ -41,7 +41,9 @@ export default function LoginPage() {
       setError(
         error.status === 429
           ? "Troppi tentativi, riprova tra poco"
-          : "Email o password non corretti",
+          : error.code === "BANNED_USER"
+            ? "Account disattivato: chiedi a un amministratore di riattivarlo"
+            : "Email o password non corretti",
       );
       return;
     }

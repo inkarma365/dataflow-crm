@@ -43,3 +43,14 @@ describe("matchAssignees", () => {
     expect(matchAssignees(rules, job, ["a", "b"])).toEqual(["a", "b"]);
   });
 });
+
+describe("ruleMatches", () => {
+  it("is the per-rule test used by matchAssignees", async () => {
+    const { ruleMatches } = await import("@/domain/rules");
+    expect(ruleMatches(rule({ deviceType: "nas" }), job)).toBe(true);
+    expect(ruleMatches(rule({ deviceType: "hdd" }), job)).toBe(false);
+    expect(ruleMatches(rule({ enabled: false }), job)).toBe(false);
+    expect(ruleMatches(rule({ workspace: "re" }), job)).toBe(false);
+    expect(ruleMatches(rule({ urgency: "standard" }), job)).toBe(true);
+  });
+});

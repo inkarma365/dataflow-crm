@@ -2,42 +2,41 @@ import { z } from "zod";
 import type { Db } from "@/db/client";
 import { setting } from "@/db/schema";
 import { DEFAULT_SETTINGS, type DeepPartial, type Settings } from "@/domain/defaults";
+import {
+  BODY_MAX,
+  companyFields,
+  CONDITION_KEYS,
+  CONDITIONS_MAX,
+  daysField,
+  MESSAGE_KEYS,
+  SUBJECT_MAX,
+  templateText,
+  WHATSAPP_MAX,
+} from "@/domain/settings-validation";
 import { STATUSES } from "@/domain/status";
 
 export type { Settings, DeepPartial };
 
-const str = z.string();
-const days = z.number().int().positive();
+const subject = templateText(MESSAGE_KEYS, SUBJECT_MAX);
+const body = templateText(MESSAGE_KEYS, BODY_MAX);
+const conditionsText = templateText(CONDITION_KEYS, CONDITIONS_MAX);
 
 const templateSchema = z
-  .object({ emailEnabled: z.boolean(), subject: str, body: str, whatsapp: str })
+  .object({ emailEnabled: z.boolean(), subject, body, whatsapp: templateText(MESSAGE_KEYS, WHATSAPP_MAX) })
   .partial()
   .strict();
 
 const patchSchema = z
   .object({
-    company: z
-      .object({
-        name: str,
-        legalName: str,
-        vat: str,
-        rea: str,
-        address: str,
-        phone: str,
-        email: str,
-        pec: str,
-        website: str,
-      })
-      .partial()
-      .strict(),
-    conditions: z.object({ rd: str, re: str }).partial().strict(),
+    company: z.object(companyFields).partial().strict(),
+    conditions: z.object({ rd: conditionsText, re: conditionsText }).partial().strict(),
     templates: z
       .object(Object.fromEntries(STATUSES.map((s) => [s.key, templateSchema.optional()])))
       .strict(),
-    quoteTemplate: z.object({ subject: str, body: str }).partial().strict(),
-    staleDays: days,
-    custodyDays: days,
-    workCopyDays: days,
+    quoteTemplate: z.object({ subject, body }).partial().strict(),
+    staleDays: daysField("staleDays"),
+    custodyDays: daysField("custodyDays"),
+    workCopyDays: daysField("workCopyDays"),
   })
   .partial()
   .strict();
@@ -66,17 +65,23 @@ export function getSettings(db: Db): Settings {
   return deepMerge(DEFAULT_SETTINGS, readStored(db)) as Settings;
 }
 
-/** Validates the patch, merges it into the stored values and returns the full settings. */
+/**
+ * Validates the patch (Italian messages: company fields, known placeholders only, day bounds),
+ * merges it into the stored values in one transaction and returns the full settings.
+ */
 export function updateSettings(db: Db, patch: DeepPartial<Settings>): Settings {
   const parsed = patchSchema.parse(patch) as Json;
-  const stored = readStored(db);
-  for (const [key, value] of Object.entries(parsed)) {
-    if (value === undefined) continue;
-    const next = deepMerge(stored[key], value);
-    db.insert(setting)
-      .values({ key, value: next })
-      .onConflictDoUpdate({ target: setting.key, set: { value: next } })
-      .run();
-  }
+  db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    const stored = readStored(t);
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value === undefined) continue;
+      const next = deepMerge(stored[key], value);
+      t.insert(setting)
+        .values({ key, value: next })
+        .onConflictDoUpdate({ target: setting.key, set: { value: next } })
+        .run();
+    }
+  });
   return getSettings(db);
 }
