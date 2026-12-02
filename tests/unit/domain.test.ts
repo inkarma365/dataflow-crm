@@ -58,7 +58,34 @@ describe("phone", () => {
     ["12", null],
     [null, null],
     ["abc", null],
+    // already carrying 39 without "+": 39 + 9/10-digit national number (11-12 digits in all)
+    ["39 347 123 4567", "393471234567"],
+    ["393471234567", "393471234567"],
+    ["39 347 123456", "39347123456"],
+    ["39 0532 123456", "390532123456"],
+    // 10-digit mobiles that merely start with 393 are national numbers, not prefixed
+    ["3931234567", "393931234567"],
+    ["393 123 4567", "393931234567"],
+    // international forms, landline keeps its leading 0
+    ["0039 0532 123456", "390532123456"],
+    ["0039-347-123-4567", "393471234567"],
+    ["+39 0532 123456", "390532123456"],
+    ["+390532123456", "390532123456"],
+    ["02 1234 5678", "390212345678"],
+    ["06 123456", "3906123456"],
+    // extension text is dropped, not appended
+    ["0532 123456 int. 12", "390532123456"],
+    ["0532 123456 interno 12", "390532123456"],
+    ["0532/123456 Int 3", "390532123456"],
+    ["+39 02 1234567 ext. 204", "39021234567"],
+    ["int. 12", null],
   ])("%s", (raw, out) => expect(toWhatsAppNumber(raw)).toBe(out));
+  it("buildWhatsAppUrl returns null for invalid input", () => {
+    expect(buildWhatsAppUrl("12", "x")).toBeNull();
+    expect(buildWhatsAppUrl(null, "x")).toBeNull();
+    expect(buildWhatsAppUrl("interno 12", "x")).toBeNull();
+    expect(buildWhatsAppUrl("39 347 123 4567", "x")).toBe("https://wa.me/393471234567?text=x");
+  });
   it("builds url", () =>
     expect(buildWhatsAppUrl("3471234567", "Ciao è pronto")).toBe(
       "https://wa.me/393471234567?text=Ciao%20%C3%A8%20pronto",
