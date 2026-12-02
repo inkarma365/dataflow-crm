@@ -4,7 +4,7 @@ import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
 import { assignmentRule, customer as customerTable, job, jobAssignee, note, user } from "@/db/schema";
 import { describeJobChanges } from "@/domain/job-changes";
-import { createCustomer, updateCustomer } from "@/server/customers";
+import { createCustomer, customerFormInput, updateCustomer } from "@/server/customers";
 import { UserError } from "@/server/errors";
 import { addAssignee, ASSIGNEE_LAST, editJob, linkCandidates, removeAssignee } from "@/server/job-edit";
 import { createJob, intakeInput, LINK_INVALID } from "@/server/jobs";
@@ -240,5 +240,27 @@ describe("assignees (I4)", () => {
     // not assigned: no-op
     removeAssignee(s.db, s.job.id, "u1", "u2");
     expect(assignees(s)).toEqual(["u2"]);
+  });
+});
+
+describe("customer form: privacy sent only when changed (fix M-4)", () => {
+  it("customerFormInput keeps only known fields; privacyAccepted only as a real boolean", () => {
+    const raw = { kind: "azienda", name: " ACME ", phone: "333 1234567", extra: "x", privacyAccepted: "true" };
+    const i = customerFormInput(raw);
+    expect(i).toMatchObject({ kind: "azienda", name: " ACME ", phone: "333 1234567" });
+    expect("extra" in i).toBe(false);
+    expect(i.privacyAccepted).toBeUndefined();
+    expect(customerFormInput({ name: "A", privacyAccepted: false }).privacyAccepted).toBe(false);
+    expect(customerFormInput({ name: "A", privacyAccepted: true }).privacyAccepted).toBe(true);
+    expect(customerFormInput(null)).toEqual({ kind: "privato", name: "" });
+  });
+
+  it("a form opened before the customer signed does not revoke the consent recorded meanwhile", () => {
+    const s = setup();
+    const stale = { name: "Mario Rossi", phone: "333 1234567", email: "nuova@example.com" }; // checkbox untouched
+    updateCustomer(s.db, s.customer.id, { name: "Mario Rossi", phone: "333 1234567", privacyAccepted: true }, new Date(T0)); // the signature
+    const c = updateCustomer(s.db, s.customer.id, customerFormInput(stale));
+    expect(c.email).toBe("nuova@example.com");
+    expect(c.privacyAcceptedAt?.getTime()).toBe(T0);
   });
 });

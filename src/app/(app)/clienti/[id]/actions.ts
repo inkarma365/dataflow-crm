@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { ZodError } from "zod";
 import { getDb } from "@/db/client";
 import { requireUser } from "@/lib/session";
-import { updateCustomer, type CustomerInput } from "@/server/customers";
+import { customerFormInput, updateCustomer, type CustomerInput } from "@/server/customers";
 import { userMessage } from "@/server/errors";
 
 export type CustomerFormField =
@@ -21,12 +21,11 @@ export type CustomerFormField =
 export type UpdateCustomerResult = { ok: true } | { ok: false; error: string; field: CustomerFormField | null };
 
 const FIELDS = new Set<string>(["kind", "name", "companyName", "taxCode", "phone", "email", "address", "notes", "privacyAccepted"]);
-const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 /**
  * "Modifica cliente" (customer page and job header). Every field of the customer, Italian
- * validation from customerInput; the privacy checkbox sets the consent date (kept if already
- * set) or revokes it. Messages already sent are not touched: a new email or phone is used from
+ * validation from customerInput; the privacy checkbox, when changed, sets the consent date (kept
+ * if already set) or revokes it. Messages already sent are not touched: a new email or phone is used from
  * the next message on.
  */
 export async function updateCustomerAction(customerId: string, raw: CustomerInput): Promise<UpdateCustomerResult> {
@@ -34,18 +33,9 @@ export async function updateCustomerAction(customerId: string, raw: CustomerInpu
   if (typeof customerId !== "string" || !customerId || customerId.length > 100 || typeof raw !== "object" || raw === null) {
     return { ok: false, error: "Richiesta non valida", field: null };
   }
-  // only known fields, only strings / boolean: the client object is untrusted
-  const input: CustomerInput = {
-    kind: raw.kind === "azienda" ? "azienda" : "privato",
-    name: str(raw.name) ?? "",
-    companyName: str(raw.companyName),
-    taxCode: str(raw.taxCode),
-    phone: str(raw.phone),
-    email: str(raw.email),
-    address: str(raw.address),
-    notes: str(raw.notes),
-    privacyAccepted: raw.privacyAccepted === true,
-  };
+  // only known fields, only strings / boolean: the client object is untrusted; privacyAccepted
+  // absent (checkbox untouched) keeps whatever consent is recorded now
+  const input = customerFormInput(raw);
   try {
     updateCustomer(getDb(), customerId, input);
   } catch (e) {

@@ -108,8 +108,15 @@ function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone
     e.preventDefault();
     setError(null);
     start(async () => {
-      // a private customer has no company name (the field is hidden, its value must not linger)
-      const r = await updateCustomerAction(customer.id, { ...f, companyName: azienda ? f.companyName : "" });
+      // a private customer has no company name (the field is hidden, its value must not linger);
+      // the consent only when the operator changed the checkbox: an untouched (possibly stale) box
+      // never revokes a consent recorded meanwhile, e.g. by the customer signing the receipt
+      const { privacyAccepted, ...fields } = f;
+      const r = await updateCustomerAction(customer.id, {
+        ...fields,
+        companyName: azienda ? f.companyName : "",
+        ...(privacyAccepted !== !!customer.privacyAcceptedAt ? { privacyAccepted } : {}),
+      });
       if (!r.ok) {
         setError({ field: r.field, message: r.error });
         if (r.field) document.getElementById(id(r.field))?.focus();
