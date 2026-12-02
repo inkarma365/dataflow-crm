@@ -128,6 +128,7 @@ function IntakeFormInner({
   const [formError, setFormError] = useState<string | null>(null);
   const [pending, setPending] = useState<IntakeAfter | null>(null);
   const [showSecret, setShowSecret] = useState(false);
+  const alertRef = useRef<HTMLDivElement>(null);
   const dirty = useRef(false);
   const saved = useRef(false);
 
@@ -180,13 +181,14 @@ function IntakeFormInner({
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "center" });
     const inputs = [...el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")];
-    const target = inputs.find((i) => !i.value) ?? inputs[0] ?? el.querySelector<HTMLElement>("button");
+    const target =
+      inputs.find((i) => !i.value) ?? inputs[0] ?? el.querySelector<HTMLElement>("button") ?? (el === alertRef.current ? el : null);
     target?.focus({ preventScroll: true });
   }
 
-  function showErrors(e: FieldErrors) {
+  function showErrors(e: FieldErrors, formLevel?: string) {
     const shown: FieldErrors = {};
-    const other: string[] = [];
+    const other: string[] = formLevel ? [formLevel] : [];
     for (const [k, msg] of Object.entries(e)) {
       if (SHOWN.test(k)) shown[k] = msg;
       else if (/^devices\.\d+\.type$/.test(k)) shown.deviceType = msg;
@@ -234,11 +236,11 @@ function IntakeFormInner({
           fieldErrors[`devices.${deviceIndex}.serial`] = MSG.duplicateChoice;
         }
       }
-      showErrors(fieldErrors);
-      if (r.formError) setFormError(r.formError);
+      showErrors(fieldErrors, r.formError);
       toast.error(r.duplicate ? "Seriale già registrato: indica se è lo stesso dispositivo" : r.formError ?? "Controlla i campi evidenziati");
     } catch {
-      setFormError("Connessione non riuscita. Controlla la rete e riprova.");
+      flushSync(() => setFormError("Connessione non riuscita. Controlla la rete e riprova."));
+      alertRef.current?.focus();
       toast.error("Connessione non riuscita");
     } finally {
       if (!saved.current) setPending(null);
@@ -351,11 +353,12 @@ function IntakeFormInner({
             value={draft.description}
             onChange={(e) => set("description", e.target.value, ["description"])}
             aria-invalid={!!errors.description || undefined}
+            aria-describedby={errors.description ? "description-error" : undefined}
             placeholder="Cosa è successo e cosa chiede il cliente"
             rows={3}
             className="min-h-24 text-base md:text-sm"
           />
-          <FieldError>{errors.description}</FieldError>
+          <FieldError id="description-error">{errors.description}</FieldError>
         </Field>
 
         {rd && (
@@ -464,7 +467,7 @@ function IntakeFormInner({
       </Section>
 
       {formError && (
-        <Alert variant="destructive">
+        <Alert ref={alertRef} variant="destructive" tabIndex={-1} className="outline-none focus-visible:ring-[3px] focus-visible:ring-destructive/30">
           <AlertTitle>Pratica non salvata</AlertTitle>
           <AlertDescription>{formError}</AlertDescription>
         </Alert>
