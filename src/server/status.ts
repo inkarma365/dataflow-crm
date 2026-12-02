@@ -169,7 +169,8 @@ export async function changeStatus(db: Db, rawInput: ChangeStatusInput, deps: De
         status: input.to,
         statusChangedAt: now,
         updatedAt: now,
-        ...(isTerminal(input.to) ? { secretEnc: null } : {}),
+        // terminal: the RD secret is erased and an open sign link is closed for good (reopening must not revive it)
+        ...(isTerminal(input.to) ? { secretEnc: null, signToken: null, signTokenExpiresAt: null } : {}),
       })
       .where(eq(job.id, input.jobId))
       .run();

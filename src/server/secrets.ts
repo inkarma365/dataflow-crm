@@ -22,7 +22,7 @@ export function revealSecret(db: Db, jobId: string, userId: string, now: Date = 
   const row = db.select({ secretEnc: job.secretEnc }).from(job).where(eq(job.id, jobId)).get();
   if (!row) throw new UserError("Pratica non trovata");
   if (!row.secretEnc) return null;
-  const value = decryptSecret(row.secretEnc, getSecretsKey());
+  const value = decryptSecret(row.secretEnc, getSecretsKey(), jobId); // v2: bound to this job (AAD)
   db.insert(secretReveal).values({ jobId, userId, at: now }).run();
   return value;
 }

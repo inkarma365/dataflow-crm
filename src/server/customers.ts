@@ -3,6 +3,7 @@ import { count, desc, eq, inArray, max, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer, job } from "@/db/schema";
 import { nationalDigits, phoneDigits } from "@/domain/phone";
+import { UserError } from "@/server/errors";
 
 export type Customer = typeof customer.$inferSelect;
 
@@ -38,6 +39,25 @@ export const customerInput = z
 export type CustomerInput = z.input<typeof customerInput>;
 export type ParsedCustomerInput = z.output<typeof customerInput>;
 
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+
+/**
+ * The "Modifica cliente" payload from the browser (untrusted): only known fields, only strings, and
+ * `privacyAccepted` only when it is a real boolean. The dialog sends it only when the operator
+ * changed the checkbox, so a form opened before the customer signed never revokes the consent
+ * recorded meanwhile (absent = keep, see updateCustomer).
+ */
+export function customerFormInput(raw: unknown): CustomerInput {
+  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const input: CustomerInput = { kind: r.kind === "azienda" ? "azienda" : "privato", name: str(r.name) ?? "" };
+  for (const k of ["companyName", "taxCode", "phone", "email", "address", "notes"] as const) {
+    const v = str(r[k]);
+    if (v !== undefined) input[k] = v;
+  }
+  if (typeof r.privacyAccepted === "boolean") input.privacyAccepted = r.privacyAccepted;
+  return input;
+}
+
 function toRow(i: ParsedCustomerInput) {
   return {
     kind: i.kind,
@@ -68,7 +88,7 @@ export function createCustomer(db: Db, input: CustomerInput, now: Date = new Dat
 export function updateCustomer(db: Db, id: string, input: CustomerInput, now: Date = new Date()): Customer {
   const i = customerInput.parse(input);
   const prev = db.select().from(customer).where(eq(customer.id, id)).get();
-  if (!prev) throw new Error("Cliente non trovato");
+  if (!prev) throw new UserError("Cliente non trovato");
   const row = db
     .update(customer)
     .set({
@@ -78,7 +98,7 @@ export function updateCustomer(db: Db, id: string, input: CustomerInput, now: Da
     .where(eq(customer.id, id))
     .returning()
     .get();
-  if (!row) throw new Error("Cliente non trovato");
+  if (!row) throw new UserError("Cliente non trovato");
   return row;
 }
 

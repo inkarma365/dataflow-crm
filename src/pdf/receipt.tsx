@@ -502,12 +502,14 @@ export function ReceiptDocument({
 export async function renderReceipt(
   db: Db,
   jobId: string,
-  /** `unsigned`: blank signature lines even when the job is signed (the remote sign link email). */
+  /**
+   * `unsigned`: blank signature lines and the current conditions even when the job is signed (the
+   * remote sign link email). Otherwise a signed receipt prints the conditions that were signed.
+   */
   opts: { copies: ReceiptCopies; baseUrl?: string; now?: Date; unsigned?: boolean },
 ): Promise<Buffer> {
-  const data = loadDocumentData(db, jobId, opts.baseUrl ?? requirePublicBaseUrl());
+  const data = loadDocumentData(db, jobId, opts.baseUrl ?? requirePublicBaseUrl(), { unsigned: opts.unsigned });
   if (!data) throw new UserError("Pratica non trovata");
-  if (opts.unsigned) data.job.signature = null;
   registerFonts();
   return renderToBuffer(<ReceiptDocument data={data} copies={opts.copies} printedAt={opts.now ?? new Date()} />);
 }

@@ -4,7 +4,7 @@ import { getDb } from "@/db/client";
 import { customer, job } from "@/db/schema";
 import { IntakeForm, type IntakePrefill } from "@/components/intake/intake-form";
 import { WS_DOT } from "@/components/shell/nav-items";
-import { WORKSPACES, type Workspace } from "@/domain/catalog";
+import { isWorkspace, WORKSPACES, type Workspace } from "@/domain/catalog";
 import { requireUser } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { toCustomerOption } from "@/server/intake";
@@ -31,7 +31,7 @@ export default async function NuovaPage({
 }) {
   const user = await requireUser();
   const { ws } = await params;
-  if (!(ws in WORKSPACES)) notFound();
+  if (!isWorkspace(ws)) notFound();
   const workspace = ws as Workspace;
   const { da } = await searchParams;
   const prefill = workspace === "re" && typeof da === "string" ? loadPrefill(da) : undefined;

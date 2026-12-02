@@ -126,7 +126,7 @@ function loadRules(db: Db, workspace: Workspace): Rule[] {
     .all();
 }
 
-function jobDeviceTypes(db: Db, jobId: string): string[] {
+export function jobDeviceTypes(db: Db, jobId: string): string[] {
   return db
     .select({ type: device.type })
     .from(jobDevice)
@@ -163,6 +163,21 @@ export function recomputeAssignees(db: Db, jobId: string, { fallbackToAll = true
 function deviceLabels(types: string[], ws: Workspace): string {
   const cat = DEVICE_TYPES[ws];
   return [...new Set(types)].map((t) => cat.find((c) => c.key === t)?.label ?? t).join(", ");
+}
+
+/** The one notification for "you were assigned to a job", by the rules or by hand (Task 12b). */
+export function assignmentNotice(
+  j: { id: string; code: string; workspace: Workspace },
+  deviceTypes: string[],
+  customerName: string,
+  userIds: string[],
+): Parameters<Deps["notify"]>[0] {
+  return {
+    userIds,
+    title: `Assegnata pratica ${j.code}`,
+    body: `${deviceLabels(deviceTypes, j.workspace)} · ${customerName}`,
+    url: `/pratiche/${j.id}`,
+  };
 }
 
 /** Fire-and-forget `deps.notify` (never blocks or fails the caller); skipped when nobody is addressed. */
@@ -245,7 +260,7 @@ export function createJob(
         symptoms: input.symptoms,
         description: input.description,
         priorityData: rd ? (input.priorityData ?? null) : null,
-        secretEnc: rd && input.secret ? encryptSecret(input.secret, getSecretsKey()) : null,
+        secretEnc: rd && input.secret ? encryptSecret(input.secret, getSecretsKey(), id) : null,
         destinationMedia: rd ? (input.destinationMedia ?? null) : null,
         accessories: input.accessories ?? null,
         visualCondition: input.visualCondition ?? null,
@@ -350,7 +365,7 @@ export function updateJobDetails(
       if (p.priorityData !== undefined) set.priorityData = emptyToNull(p.priorityData);
       if (p.destinationMedia !== undefined) set.destinationMedia = emptyToNull(p.destinationMedia);
       if (p.secret !== undefined) {
-        set.secretEnc = p.secret ? encryptSecret(p.secret, getSecretsKey()) : null;
+        set.secretEnc = p.secret ? encryptSecret(p.secret, getSecretsKey(), id) : null;
       }
     }
     const row = tx.update(job).set(set).where(eq(job.id, id)).returning().get();
@@ -363,11 +378,6 @@ export function updateJobDetails(
     const cust = tx.select().from(customer).where(eq(customer.id, row.customerId)).get();
     return { row, added, types, customerName: cust?.name ?? "" };
   });
-  fireNotify(deps, {
-    userIds: out.added,
-    title: `Assegnata pratica ${out.row.code}`,
-    body: `${deviceLabels(out.types, out.row.workspace)} · ${out.customerName}`,
-    url: `/pratiche/${out.row.id}`,
-  });
+  fireNotify(deps, assignmentNotice(out.row, out.types, out.customerName, out.added));
   return { job: out.row, addedAssigneeIds: out.added };
 }

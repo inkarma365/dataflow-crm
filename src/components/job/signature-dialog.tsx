@@ -1,6 +1,7 @@
 "use client";
 
 import { CircleCheck, Copy, FileUp, Loader2, Mail, MessageCircle, PenLine, Printer, Send, Trash2, TriangleAlert } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useId, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import {
@@ -283,27 +284,25 @@ export function SignLinkShare({ url, whatsappUrl }: { url: string; whatsappUrl: 
   );
 }
 
-export function SignLinkDialog({
-  customerEmail,
-  activeLink,
-  ...p
-}: DialogProps & { customerEmail: string | null; activeLink: { expiresAt: Date; expired: boolean } | null }) {
+type SignLinkProps = DialogProps & {
+  customerEmail: string | null;
+  activeLink: { expiresAt: Date; expired: boolean } | null;
+  updatedAt?: number;
+};
+
+export function SignLinkDialog({ customerEmail, activeLink, updatedAt, ...p }: SignLinkProps) {
   const gen = useOpenGeneration(p.open);
   return (
     <Dialog open={p.open} onOpenChange={p.onOpenChange}>
       <DialogContent className="sm:max-w-lg">
-        <SignLinkForm key={gen} {...p} customerEmail={customerEmail} activeLink={activeLink} />
+        <SignLinkForm key={gen} {...p} customerEmail={customerEmail} activeLink={activeLink} updatedAt={updatedAt} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function SignLinkForm({
-  jobId,
-  replace,
-  customerEmail,
-  activeLink,
-}: DialogProps & { customerEmail: string | null; activeLink: { expiresAt: Date; expired: boolean } | null }) {
+function SignLinkForm({ jobId, replace, customerEmail, activeLink, updatedAt }: SignLinkProps) {
+  const router = useRouter();
   const [result, setResult] = useState<SignLinkOk | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -311,8 +310,11 @@ function SignLinkForm({
   function create() {
     setError(null);
     start(async () => {
-      const r = await createSignLinkAction(jobId, replace);
-      if (!r.ok) return setError(r.error);
+      const r = await createSignLinkAction(jobId, replace, updatedAt);
+      if (!r.ok) {
+        setError(r.error);
+        return router.refresh(); // e.g. another operator just created a link: show it
+      }
       setResult(r);
       if (r.emailError) toast.error(r.emailError);
     });

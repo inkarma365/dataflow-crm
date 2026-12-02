@@ -1,19 +1,19 @@
 import { createHash, randomBytes } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import path from "node:path";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { attachment, device, job, jobAssignee, jobDevice, note, user, type JobSignature, type SignatureMode } from "@/db/schema";
+import { attachment, customer, device, job, jobAssignee, jobDevice, note, user, type JobSignature, type SignatureMode } from "@/db/schema";
 import { WORKSPACES, type Workspace } from "@/domain/catalog";
 import { receiptFilename, SIGN_LINK_CLOSED } from "@/domain/documents";
 import { deviceTypeLabel } from "@/domain/intake";
 import { cleanPersonName, NAME_ERROR, personNameError } from "@/domain/person-name";
 import { buildWhatsAppUrl } from "@/domain/phone";
 import { isTerminal } from "@/domain/status";
-import { renderTemplate } from "@/domain/templates";
 import { formatDate, formatWhen } from "@/lib/format";
 import { renderReceipt } from "@/pdf/receipt";
 import { saveAttachment, uploadsDir, type Attachment } from "@/server/attachments";
+import { CONDITIONS_CHANGED, currentConditions, snapshotConditions } from "@/server/conditions";
 import { requirePublicBaseUrl, type Deps } from "@/server/deps";
 import { UserError } from "@/server/errors";
 import { fireNotify, type Job } from "@/server/jobs";
@@ -22,7 +22,7 @@ import { addNote } from "@/server/notes";
 import { inspectPng, pngDimensions } from "@/server/png";
 import { isPublicToken } from "@/server/public-job";
 import { getSettings, type Settings } from "@/server/settings";
-import { jobMessageContext } from "@/server/status";
+import { jobMessageContext, STALE_STATUS } from "@/server/status";
 
 /** Largest accepted signature image, decoded. */
 export const SIGNATURE_MAX_BYTES = 300 * 1024;
@@ -126,6 +126,10 @@ type Tx = Db;
  * the previous one as a note (same transaction), closes any open sign link (its hash is kept on
  * the new signature so the link answers "already signed"), writes `job.signature` and records the
  * timeline note "Ricevuta firmata …".
+ * Task 12b: the signature also stores `conditionsSnapshot`, the conditions text current at
+ * signing time (the receipt prints it from then on), and the customer's privacy consent is
+ * recorded (`privacyAcceptedAt`, only when still empty): the signed declaration includes the
+ * privacy notice (DECLARATION).
  */
 function writeSignature(tx: Tx, current: Job, sig: JobSignature, o: { replace: boolean; actorId: string; now: Date }) {
   const previous = current.signature;
@@ -145,6 +149,11 @@ function writeSignature(tx: Tx, current: Job, sig: JobSignature, o: { replace: b
       .run();
   }
   if (current.signToken) sig.linkHash = signLinkHash(current.signToken);
+  sig.conditionsSnapshot = snapshotConditions(getSettings(tx), current.workspace, o.now);
+  tx.update(customer)
+    .set({ privacyAcceptedAt: new Date(sig.signedAt) })
+    .where(and(eq(customer.id, current.customerId), isNull(customer.privacyAcceptedAt)))
+    .run();
   tx.insert(note)
     .values({ id: crypto.randomUUID(), jobId: current.id, authorId: o.actorId, body: signedNoteText(sig), createdAt: o.now })
     .run();
@@ -295,7 +304,16 @@ export async function createSignLink(
   db: Db,
   jobId: string,
   deps: Deps,
-  opts: { byUserId: string; replace?: boolean },
+  opts: {
+    byUserId: string;
+    replace?: boolean;
+    /**
+     * `job.updatedAt` (epoch ms) the operator's page showed. Checked and written in one synchronous
+     * transaction: when another operator created a link (or changed the job) meanwhile, STALE_STATUS
+     * and nothing is written, instead of silently replacing the link already emailed.
+     */
+    expectedUpdatedAt?: number;
+  },
 ): Promise<SignLinkResult> {
   const ctx = jobMessageContext(db, jobId, deps.baseUrl);
   if (!ctx) throw new UserError("Pratica non trovata");
@@ -306,7 +324,17 @@ export async function createSignLink(
   const now = deps.now();
   const token = randomBytes(SIGN_TOKEN_BYTES).toString("base64url");
   const expiresAt = new Date(now.getTime() + SIGN_LINK_DAYS * DAY_MS);
-  db.update(job).set({ signToken: token, signTokenExpiresAt: expiresAt, updatedAt: now }).where(eq(job.id, jobId)).run();
+  const writtenAt = db.transaction((tx) => {
+    const cur = tx.select({ status: job.status, signature: job.signature, updatedAt: job.updatedAt }).from(job).where(eq(job.id, jobId)).get();
+    if (!cur) throw new UserError("Pratica non trovata");
+    if (opts.expectedUpdatedAt !== undefined && cur.updatedAt.getTime() !== opts.expectedUpdatedAt) throw new UserError(STALE_STATUS);
+    if (isTerminal(cur.status)) throw new UserError(SIGN_LINK_CLOSED);
+    if (cur.signature && !opts.replace) throw new UserError(ALREADY_SIGNED);
+    // strictly increasing, so a second page holding the old value is always stale
+    const updatedAt = new Date(Math.max(now.getTime(), cur.updatedAt.getTime() + 1));
+    tx.update(job).set({ signToken: token, signTokenExpiresAt: expiresAt, updatedAt }).where(eq(job.id, jobId)).run();
+    return updatedAt;
+  });
 
   const { vars } = ctx;
   const url = `${deps.baseUrl.replace(/\/+$/, "")}/firma/${token}`;
@@ -348,7 +376,8 @@ export async function createSignLink(
         ? `Link per la firma inviato a ${emailedTo} (valido fino al ${until})`
         : `Link per la firma creato (valido fino al ${until}): ${email ? "invio dell'email non riuscito" : "il cliente non ha un'email"}`,
     },
-    now,
+    // addNote also sets job.updatedAt: never earlier than the value just written
+    new Date(Math.max(deps.now().getTime(), writtenAt.getTime())),
   );
   return { token, url, expiresAt, emailedTo, emailError, whatsappUrl };
 }
@@ -359,6 +388,12 @@ export type SignByTokenInput = {
   signerName: string;
   ip: string | null;
   userAgent?: string | null;
+  /**
+   * sha256 of the conditions the page showed (SignPage.conditionsHash, a hidden field of the form).
+   * When given, it must match the current conditions, or CONDITIONS_CHANGED is thrown and nothing
+   * is written. The sign action always passes it ("" when missing).
+   */
+  conditionsHash?: string;
 };
 export type SignByTokenResult = "ok" | "expired" | "used" | "not_found";
 
@@ -422,6 +457,10 @@ export function signByToken(db: Db, input: SignByTokenInput, deps: Deps): SignBy
     const state = resolveToken(tx, input.token, now);
     if (state.kind !== "active") return { kind: state.kind };
     const current = state.job;
+    // the customer signs exactly the text the page showed (snapshotted by writeSignature)
+    if (input.conditionsHash !== undefined && input.conditionsHash !== currentConditions(getSettings(tx), current.workspace).hash) {
+      throw new UserError(CONDITIONS_CHANGED);
+    }
     const a = track(
       saveAttachment(tx, { jobId: current.id, kind: "firma", file: { buffer: png, mime: "image/png" } }, CUSTOMER_ACTOR, now),
     );
@@ -482,6 +521,8 @@ export type SignPage =
       devices: SignPageDevice[];
       /** Workspace conditions with {{custodyDays}} / {{workCopyDays}} filled in. */
       conditions: string;
+      /** sha256 of `conditions`: sent back by the form, so the customer signs exactly this text. */
+      conditionsHash: string;
     });
 
 export function loadSignPage(db: Db, token: string, now: Date = new Date()): SignPage {
@@ -512,16 +553,15 @@ export function loadSignPage(db: Db, token: string, now: Date = new Date()): Sig
     .orderBy(asc(jobDevice.position))
     .all()
     .map((d) => ({ type: deviceTypeLabel(d.type), brand: d.brand, model: d.model }));
+  const cond = currentConditions(settings, j.workspace);
   return {
     ...base(j),
     state: "active",
     createdAt: j.createdAt,
     expiresAt: j.signTokenExpiresAt!,
     devices,
-    conditions: renderTemplate(settings.conditions[j.workspace], {
-      custodyDays: String(settings.custodyDays),
-      workCopyDays: String(settings.workCopyDays),
-    }),
+    conditions: cond.text,
+    conditionsHash: cond.hash,
   };
 }
 

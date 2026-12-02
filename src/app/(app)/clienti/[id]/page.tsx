@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import { CustomerEditDialog } from "@/components/customer/customer-edit-dialog";
 import { JobsTable } from "@/components/job/jobs-table";
 import { Card, CardContent } from "@/components/ui/card";
 import { getDb } from "@/db/client";
@@ -46,10 +47,15 @@ export default async function ClientePage({ params }: { params: Promise<{ id: st
         Clienti
       </Link>
       <div className="mb-6">
-        <h1 className="text-2xl font-semibold tracking-tight break-words">{company ? c.companyName : c.name}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {company ? `Azienda · referente ${c.name}` : "Privato"} · cliente dal {formatDate(c.createdAt)}
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold tracking-tight break-words">{company ? c.companyName : c.name}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {company ? `Azienda · referente ${c.name}` : "Privato"} · cliente dal {formatDate(c.createdAt)}
+            </p>
+          </div>
+          <CustomerEditDialog customer={c} />
+        </div>
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm">
           {c.phone && (
             <a href={`tel:${c.phone.replace(/[^\d+]/g, "")}`} className="inline-flex min-h-11 items-center gap-1.5 underline-offset-4 hover:underline md:min-h-0">
@@ -72,17 +78,21 @@ export default async function ClientePage({ params }: { params: Promise<{ id: st
         </div>
       </div>
 
-      {(c.taxCode || c.notes || c.privacyAcceptedAt) && (
-        <Card className="mb-6">
-          <CardContent>
-            <dl className="space-y-2 text-sm">
-              {c.taxCode && <Row label={company ? "P. IVA / CF" : "Codice fiscale"}>{c.taxCode}</Row>}
-              {c.privacyAcceptedAt && <Row label="Privacy">Consenso del {formatDate(c.privacyAcceptedAt)}</Row>}
-              {c.notes && <Row label="Note">{c.notes}</Row>}
-            </dl>
-          </CardContent>
-        </Card>
-      )}
+      <Card className="mb-6">
+        <CardContent>
+          <dl className="space-y-2 text-sm">
+            {c.taxCode && <Row label={company ? "P. IVA / CF" : "Codice fiscale"}>{c.taxCode}</Row>}
+            <Row label="Privacy">
+              {c.privacyAcceptedAt ? (
+                `Consenso del ${formatDate(c.privacyAcceptedAt)}`
+              ) : (
+                <span className="text-muted-foreground">Consenso non registrato</span>
+              )}
+            </Row>
+            {c.notes && <Row label="Note">{c.notes}</Row>}
+          </dl>
+        </CardContent>
+      </Card>
 
       <h2 className="mb-3 font-semibold">
         Pratiche <span className="font-normal text-muted-foreground">· {jobs.length}{open > 0 && ` (${open} ${open === 1 ? "aperta" : "aperte"})`}</span>

@@ -137,7 +137,7 @@ export default async function SignPageRoute({ params }: Props) {
         </div>
       </div>
 
-      <SignPanel token={token} code={page.code} declaration={DECLARATION} />
+      <SignPanel token={token} code={page.code} declaration={DECLARATION} conditionsHash={page.conditionsHash} />
     </Frame>
   );
 }
