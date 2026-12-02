@@ -49,8 +49,43 @@ Notifiche a team + cliente · WhatsApp al cliente con un clic (`wa.me`) · team 
 - **Pagina pubblica** `/s/[token]`: stato, codice, tipo dispositivo, date; nessun dato sensibile. QR sulla ricevuta.
 - **Firma**: su schermo (signature_pad) al banco; per corriere link `/firma/[token]` via email; su carta → spunta "firmato su carta" + foto scansione.
 
+## Lista Da fare (aggiunta del 2026-12-02)
+Scelte dell'utente:
+- l'ordine è automatico, ma ogni operatore può **fissare in cima** le voci che vuole;
+- oltre alle pratiche ci sono le **attività**: legate a una pratica ("ordinare testina", "richiamare cliente") o **libere** (promemoria personali);
+- la lista **è la Home**.
+
+**Attività** (`task`):
+- titolo, pratica opzionale, assegnatario (di default chi la crea), scadenza opzionale (giorno);
+- si completano e si riaprono;
+- assegnarla a un altro utente gli invia una notifica;
+- se è legata a una pratica, il completamento compare nella timeline della pratica.
+
+**Fissate** (`todo_pin`, per utente):
+- sono riordinabili con su/giù;
+- una pratica fissata sparisce da sola quando diventa terminale o non è più assegnata all'utente.
+
+**Priorità** *(mia scelta)*:
+- punteggio:
+  - urgenza: emergenza +100, priorità +50;
+  - scadenza: scaduta +80, oggi +60, domani +30;
+  - +2 per ogni giorno dall'ultimo cambio di stato, fino a un massimo di +30;
+- la scadenza di una pratica è il suo prossimo evento collegato; quella di un'attività è la sua data;
+- l'attività legata a una pratica ne eredita l'urgenza;
+- a parità vince la voce ferma da più tempo;
+- giorni e scadenze si contano per giorni di calendario Europe/Rome;
+- le pratiche in "preventivo inviato" e "pronto" vanno in "In attesa del cliente", ordinate per giorni di attesa.
+
+**Ogni riga di pratica** mostra:
+- codice (colore del workspace), urgenza, dispositivo in breve e cliente abbreviato;
+- stato → prossimo passo;
+- il **perché** è in alto ("scade oggi", "emergenza", "ferma da N gg");
+- quante attività sono aperte.
+
+**Badge sull'icona della PWA** (Badging API): conta le voci scadute, di oggi e di emergenza.
+
 ## Schermate (shadcn, mobile-first, sidebar su desktop / bottom bar su PWA mobile)
-- **Oggi** (home): le mie pratiche, appuntamenti di oggi, pratiche ferme da >N giorni, "Nuova presa in carico" sempre in vista.
+- **Oggi** (home) = **lista "Da fare" personale** di chi è loggato (aggiunta del 2026-12-02, richiesta dell'utente). In alto ci sono gli appuntamenti di oggi. Poi vengono le voci **fissate in cima** dall'operatore, nell'ordine che sceglie lui. Poi "Da fare", in **ordine automatico di priorità**: pratiche non terminali assegnate a me più le mie **attività** aperte. Infine "In attesa del cliente" (preventivo inviato, pronto), chiusa di default, con sollecito WhatsApp. "Nuova presa in carico" resta sempre in vista. Vedi la sezione "Lista Da fare".
 - **Workspace** `/w/rd`, `/w/re`: tabella con filtri per stato/assegnatario/urgenza, contatori per stato.
 - **Nuova presa in carico**: Cliente (cerca/crea inline) → Dispositivo/i (seriale con verifica live) → Problema (chip di sintomi per tipo) → Salva / Salva e stampa / Salva e firma. Campi e sintomi dipendono dal workspace e dal tipo (RD: HDD, SSD, NAS, RAID, USB/SD, Smartphone, Server, Altro; RE: PCB HDD/SSD, Scheda PC/notebook, Console, Smartphone/tablet, Elettronica varia).
 - **Pratica**: intestazione con stato e azioni, dispositivi, problema, preventivo, timeline (note + cambi stato), foto (fotocamera da PWA), documenti (ricevuta, etichetta), pratiche collegate.

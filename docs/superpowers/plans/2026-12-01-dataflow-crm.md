@@ -51,7 +51,7 @@ src/
   server/                          servizi (db, input, deps) → risultato
     sequences.ts customers.ts devices.ts jobs.ts notes.ts attachments.ts
     status.ts quote.ts signature.ts notify.ts push.ts mailer.ts
-    events.ts settings.ts search.ts dashboard.ts users.ts
+    events.ts settings.ts search.ts tasks.ts todo.ts users.ts
   lib/auth.ts auth-client.ts session.ts utils.ts
   pdf/fonts.ts receipt.tsx labels.tsx
   app/
@@ -493,37 +493,102 @@ Il layout è una pagina unica divisa in tre sezioni (Cliente · Dispositivi · P
 - [ ] **Step 3:** Test e2e: crea un evento dal calendario, lo vede nella vista Agenda; crea "Ritiro" dalla pratica e lo vede nel calendario con il link alla pratica.
 - [ ] **Step 4:** I test devono FALLIRE. Implementa. I test devono passare (PASS). Commit `feat(calendar): unified calendar, job events, ICS feed`.
 
-### Task 15: Impostazioni (admin), profilo e home "Oggi"
+### Task 15: Impostazioni (admin) e profilo
 
 **Files:**
-- Create: `src/app/(app)/impostazioni/layout.tsx` (`requireAdmin`), `page.tsx` (azienda), `utenti/page.tsx`, `regole/page.tsx`, `condizioni/page.tsx`, `messaggi/page.tsx`, `actions.ts`, `src/server/users.ts`, `src/server/dashboard.ts`, `src/app/(app)/profilo/page.tsx`, `tests/unit/dashboard.test.ts`, `tests/e2e/settings.spec.ts`
-- Modify: `src/app/(app)/page.tsx`
+- Create: `src/app/(app)/impostazioni/layout.tsx` (`requireAdmin`), `page.tsx` (azienda), `utenti/page.tsx`, `regole/page.tsx`, `condizioni/page.tsx`, `messaggi/page.tsx`, `actions.ts`, `src/server/users.ts`, `src/app/(app)/profilo/page.tsx`, `tests/e2e/settings.spec.ts`
 
 **Interfaces:**
 - Consumes: `getSettings` / `updateSettings`, l'API admin di Better Auth (`createUser`, `setRole`, `banUser` / `unbanUser`, `setUserPassword`; verifica i nomi con ctx7).
 - Produces:
-  - `getToday(db, userId, now): { myJobs, todayEvents, staleJobs, counts: Record<Workspace, Record<Status, number>> }`:
-    - `myJobs`: pratiche non terminali assegnate all'utente, prima per urgenza decrescente poi per `statusChangedAt` crescente;
-    - `staleJobs`: pratiche non terminali con `statusChangedAt` più vecchio di `staleDays` giorni.
+  - La Home "Oggi" non è più qui: passa al Task 15b (lista Da fare).
   - **Impostazioni** (tutte in Card con un solo "Salva" per pagina):
     - azienda: form dei campi `company`;
     - utenti: elenco, "Aggiungi" (nome, email, password temporanea, ruolo), disattiva/riattiva, reimposta password;
-    - regole: elenco ordinabile per workspace; ogni regola ha select facoltativi (tipo, categoria, urgenza), selezione multipla degli utenti e uno switch; un'anteprima "Una pratica NAS urgente andrebbe a: …" usa `matchAssignees`;
+    - regole: elenco ordinabile per workspace; ogni regola ha select facoltativi (tipo, urgenza; niente categoria, vedi ruling T8), selezione multipla degli utenti e uno switch; un'anteprima "Una pratica NAS urgente andrebbe a: …" usa `matchAssignees`;
     - condizioni: textarea per RD e RE con anteprima PDF;
     - messaggi: per ogni stato lo switch email, l'oggetto, il corpo e il testo WhatsApp, con l'elenco delle variabili disponibili.
   - **Profilo:** nome, password, switch "Notifiche push" / "Notifiche email", `<PushToggle/>`, URL del calendario ICS con "Copia" e "Rigenera".
-  - **Home "Oggi":** saluto, contatori per workspace (chip che portano alla lista filtrata), "Le mie pratiche", "Appuntamenti di oggi", "Ferme da più di N giorni"; per ogni sezione vuota uno stato vuoto curato.
-- [ ] **Step 1:** Test in `dashboard.test.ts`:
-  - Le pratiche terminali sono escluse.
-  - Le stale sono incluse solo oltre `staleDays`.
-  - L'ordinamento mette prima le emergenze.
-  - I conteggi per stato sono corretti.
-- [ ] **Step 2:** Test e2e:
+- [ ] **Step 1:** Test e2e:
   - L'operatore su `/impostazioni` riceve 403 ("Non hai i permessi").
   - L'admin crea un operatore; l'operatore fa login.
   - L'admin aggiunge la regola "NAS → operatore"; una nuova pratica NAS mostra l'operatore tra gli assegnatari.
   - La modifica del template "pronto" si ritrova nell'email in outbox.
-- [ ] **Step 3:** I test devono FALLIRE. Implementa. I test devono passare (PASS). Commit `feat(settings): admin settings, users, rules, templates, profile, today dashboard`.
+- [ ] **Step 2:** I test devono FALLIRE. Implementa. I test devono passare (PASS). Commit `feat(settings): admin settings, users, rules, templates, profile`.
+
+### Task 15b: Home "Da fare": attività, priorità, fissate
+
+Aggiunta del 2026-12-02 (richiesta dell'utente): vedi la sezione "Lista Da fare" della spec.
+
+**Files:**
+- Create: `src/domain/priority.ts`, `src/server/tasks.ts`, `src/server/todo.ts`, `src/app/(app)/actions-todo.ts` (oppure `src/app/(app)/todo/actions.ts`), `src/components/today/todo-list.tsx`, `todo-row-job.tsx`, `todo-row-task.tsx`, `quick-add-task.tsx`, `src/components/job/tasks-card.tsx`, `src/lib/app-badge.ts`, `tests/unit/priority.test.ts`, `tests/unit/tasks.test.ts`, `tests/unit/todo.test.ts`, `tests/e2e/today.spec.ts`
+- Modify: `src/db/schema.ts` più una nuova migrazione (`task`, `todo_pin`), `src/app/(app)/page.tsx` (Home = lista Da fare), `src/server/job-page.ts` (`tasks`), pagina pratica (card "Attività"), handler `push` del service worker (aggiorna il badge)
+
+**Interfaces:**
+- Consumes:
+  - `listJobs` (`src/server/job-list.ts`, `assigneeId`);
+  - `describeDevices` e `statusWhatsAppUrl` (`src/server/status.ts`);
+  - `suggestedNext` e `isTerminal`;
+  - `listEvents` (Task 14);
+  - `fireNotify` (`src/server/jobs.ts`);
+  - `formatDate` e `daysSince` (`src/lib/format.ts`; per i giorni di calendario in Europe/Rome servono un helper nuovo, `romeDay(date): "YYYY-MM-DD"`, e `calendarDaysBetween`).
+- Produces:
+  - Schema:
+    - `task`: id, title (1–200), jobId? (FK job, on delete cascade), assigneeId, createdById, dueDate? (`YYYY-MM-DD`), doneAt?, doneById?, createdAt. Indici su (assigneeId, doneAt) e su (jobId).
+    - `todo_pin`: id, userId, kind (`job` | `task`), refId, position, con unique(userId, kind, refId).
+  - `rankTodo(items: TodoItem[], pins: Pin[], now: Date): { pinned: TodoItem[]; todo: TodoItem[]; waiting: TodoItem[] }`:
+    - punteggio: urgenza emergenza +100, priorità +50; scadenza scaduta +80, oggi +60, domani +30; +2 per ogni giorno di calendario dall'ultimo cambio di stato (attività: dalla creazione), fino a +30;
+    - le attività legate a una pratica ne ereditano l'urgenza;
+    - a parità vince il `statusChangedAt` (o `createdAt`) più vecchio;
+    - le pratiche in `preventivo_inviato` o `pronto` vanno in `waiting`, ordinate per giorni di attesa decrescenti;
+    - le voci fissate vanno in `pinned` nell'ordine di `position`;
+    - ogni voce ha `reasons: string[]`, per esempio "Emergenza", "Scade oggi", "Scaduta da 2 gg", "Ferma da 5 gg".
+  - Attività (servizi in `src/server/tasks.ts`):
+    - `addTask(db, {title, jobId?, assigneeId?, dueDate?}, byUserId, deps)`: notifica l'assegnatario solo se è diverso da chi la crea, con titolo "Nuova attività · <codice pratica | Promemoria>" e url della pratica o `/`.
+    - `completeTask(db, id, byUserId, now)`: se l'attività è legata a una pratica, aggiunge alla timeline la nota "Attività completata: <titolo> (<nome>)".
+    - `reopenTask`, `updateTask`.
+    - `deleteTask`: solo l'autore, l'assegnatario o un admin.
+    - Errori `UserError` in italiano.
+  - Fissate:
+    - `pinItem(db, userId, kind, refId)`: la nuova voce va in fondo alle fissate;
+    - `unpinItem`;
+    - `movePin(db, userId, pinId, "up"|"down")`.
+  - `getTodo(db, userId, now): { todayEvents, pinned, todo, waiting, counts: Record<Workspace, number>, badgeCount }`:
+    - ignora le fissate orfane (pratica terminale o non più assegnata, attività completata o cancellata);
+    - `badgeCount` = numero di voci in pinned + todo che sono scadute, in scadenza oggi o di emergenza.
+  - Server action: ognuna chiama `requireUser()`. Con un'attività si può agire solo se si è autore o assegnatario, o se si è admin.
+  - UI Home (mobile-first, 375 e 1440, chiaro e scuro):
+    - saluto e chip con i contatori per workspace;
+    - "Oggi" (eventi), "In cima", "Da fare" e "In attesa del cliente (N)", quest'ultima chiusa di default;
+    - riga pratica: codice con il colore del workspace, badge di urgenza, `describeDevices` e cliente abbreviato ("Mario R."), "Stato → prossimo: <suggestedNext>", i `reasons`, il numero di attività aperte. Un tocco apre la pratica; il menu "⋯" offre Fissa/Togli e Su/Giù (target da 44px);
+    - riga attività: checkbox con etichetta accessibile, titolo, codice pratica, scadenza. Completandola compare un toast con "Annulla";
+    - "+ Attività": titolo, chip Oggi/Domani/data, pratica opzionale (ricerca su `/api/search`), assegnatario (default: io);
+    - stati vuoti curati, "Nuova presa in carico" sempre in vista.
+  - Card "Attività" nella pagina pratica: checklist, aggiunta rapida con assegnatario e scadenza, attività completate in fondo.
+  - Badge dell'app: `setAppBadge(badgeCount)` lato client al caricamento della Home, `clearAppBadge` se il conteggio è 0. Il service worker lo aggiorna alla `push` se il payload contiene `badge`. Se l'API non c'è, non si fa nulla.
+- [ ] **Step 1:** Test in `priority.test.ts`:
+  - un'emergenza viene prima di una standard;
+  - una scaduta viene prima di una che scade oggi;
+  - le fissate stanno in cima nell'ordine di `position`;
+  - `preventivo_inviato` e `pronto` finiscono in waiting;
+  - confine di mezzanotte: 2026-12-02T23:30Z equivale al 3 dicembre a Roma, quindi un'attività con dueDate 2026-12-03 risulta "Scade oggi";
+  - un'attività legata a una pratica di emergenza eredita +100;
+  - i `reasons` sono attesi in italiano.
+- [ ] **Step 2:** Test in `tasks.test.ts` e `todo.test.ts`:
+  - addTask notifica solo se l'assegnatario è un altro utente;
+  - completeTask aggiunge la nota in timeline;
+  - reopenTask funziona;
+  - un utente non autorizzato non può cancellare;
+  - getTodo mostra solo le pratiche assegnate a me ed esclude le terminali;
+  - le fissate orfane vengono ignorate;
+  - `badgeCount` è corretto.
+- [ ] **Step 3:** Test e2e in `today.spec.ts`, su mobile e desktop:
+  - l'operatore crea "Ordinare testina" per oggi e la trova in "Da fare";
+  - la spunta la completa e la nota compare nella timeline della pratica;
+  - "Fissa in cima" sposta la pratica in "In cima" e la posizione resta dopo il reload;
+  - una pratica in "Preventivo inviato" compare in "In attesa del cliente";
+  - l'admin assegna un'attività all'operatore, che la vede nella sua Home.
+- [ ] **Step 4:** I test devono FALLIRE. Implementa. I test devono passare (PASS). Commit `feat(today): personal to-do home with priorities, tasks and pins`.
 
 ### Task 16: Rifinitura UX e accessibilità
 
