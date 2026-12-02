@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,7 +8,7 @@ import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
 import { readPdf } from "../helpers/pdf-text";
 import { device, job, note, user, type JobSignature } from "@/db/schema";
-import { labelCustomerName, parseCopies } from "@/domain/documents";
+import { cleanText, labelCustomerName, parseCopies } from "@/domain/documents";
 import { labelGrid } from "@/domain/label-grid";
 import { LONG_WORD, splitLongWord } from "@/pdf/fonts";
 import { qrModules } from "@/pdf/qr";
@@ -17,6 +17,7 @@ import { renderReceipt } from "@/pdf/receipt";
 import { createCustomer, type CustomerInput } from "@/server/customers";
 import { loadDocumentData } from "@/server/documents";
 import { UserError } from "@/server/errors";
+import { requirePublicBaseUrl } from "@/server/deps";
 import { createJob, intakeInput } from "@/server/jobs";
 import { NO_EMAIL, sendReceiptEmail } from "@/server/receipt-email";
 import { updateSettings } from "@/server/settings";
@@ -34,7 +35,15 @@ afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
 
 type Dev = { serial: string; brand?: string; model?: string; capacity?: string };
 
-function setup(opts: { customer?: Partial<CustomerInput>; workspace?: "rd" | "re"; type?: string; devices?: Dev[] } = {}) {
+function setup(
+  opts: {
+    customer?: Partial<CustomerInput>;
+    workspace?: "rd" | "re";
+    type?: string;
+    devices?: Dev[];
+    job?: Record<string, unknown>;
+  } = {},
+) {
   const db = createTestDb();
   db.insert(user).values({ id: "u1", name: "Anna Operatrice", email: "anna@x.it", role: "user" }).run();
   const customer = createCustomer(db, {
@@ -63,6 +72,7 @@ function setup(opts: { customer?: Partial<CustomerInput>; workspace?: "rd" | "re
       intakeMode: "banco",
       urgency: "priorita",
       ...((opts.workspace ?? "rd") === "rd" ? { secret: SECRET, destinationMedia: "Disco esterno del cliente" } : {}),
+      ...opts.job,
     }),
     "u1",
     deps,
@@ -233,9 +243,12 @@ describe("renderReceipt", () => {
     s.db.update(device).set({ printedSerial: "SEAGATE-DUP" }).where(eq(device.serial, gen.serial)).run();
     s.db.update(device).set({ printedSerial: "NAS-D1" }).where(eq(device.serial, "NAS-D1")).run(); // same → hidden
     const pdf = readPdf(await renderReceipt(s.db, s.job.id, { copies: "laboratorio", baseUrl: BASE }));
-    expect(pdf.flat).toContain("Disco 1 di 3");
-    expect(pdf.flat).toContain("Disco 3 di 3");
-    expect(pdf.flat).toMatch(/DF-\d{6}/);
+    // identical disks: one descriptive line, then a compact grid "Disco N: <identificativo>"
+    expect(pdf.flat).toContain("NAS · Seagate IronWolf · 4 TB · 3 dischi");
+    expect(pdf.flat.split("Seagate IronWolf").length - 1).toBe(1);
+    expect(pdf.flat).toContain("Disco 1: NAS-D1");
+    expect(pdf.flat).toContain("Disco 3: NAS-D3");
+    expect(pdf.flat).toMatch(/Disco 2: DF-\d{6}/);
     expect(pdf.flat).toContain("Codice assegnato da Dataflow");
     expect(pdf.flat).toContain("Seriale letto: SEAGATE-DUP");
     expect(pdf.flat).not.toContain("Seriale letto: NAS-D1");
@@ -275,6 +288,154 @@ describe("renderReceipt", () => {
   });
 });
 
+const RAID8: Dev[] = Array.from({ length: 8 }, (_, i) => ({
+  serial: `ZL${i}ABCD`,
+  brand: "Seagate",
+  model: "IronWolf ST4000VN008",
+  capacity: "4 TB",
+}));
+
+describe("receipt fits on one A4 per copy for multi-disk jobs", () => {
+  it("8-disk RAID: exactly one page per copy", async () => {
+    const s = setup({
+      type: "raid",
+      devices: RAID8,
+      job: { description: "RAID 5 degradato, due dischi in errore dopo un blackout.", accessories: "Controller", visualCondition: "Buone" },
+    });
+    const cliente = readPdf(await renderReceipt(s.db, s.job.id, { copies: "cliente", baseUrl: BASE }));
+    const lab = readPdf(await renderReceipt(s.db, s.job.id, { copies: "laboratorio", baseUrl: BASE }));
+    expect(cliente.pages).toBe(1);
+    expect(lab.pages).toBe(1);
+    expect(cliente.flat).toContain("8 dischi");
+    for (let n = 1; n <= 8; n++) expect(cliente.flat).toContain(`Disco ${n}: ZL${n - 1}ABCD`);
+    expect(cliente.flat).toContain("Segui lo stato della tua pratica");
+  });
+
+  it("4-disk NAS with every field filled and an on-screen signature: one page", async () => {
+    const s = setup({
+      type: "nas",
+      customer: {
+        kind: "azienda",
+        name: "Luca Bianchi",
+        companyName: "Studio Tecnico Bianchi & Associati S.r.l.",
+        taxCode: "01234567890",
+        address: "Via Bologna 120, 44122 Ferrara (FE)",
+        email: "amministrazione@studiobianchi.it",
+      },
+      devices: [1, 2, 3, 4].map((i) => ({ serial: i === 3 ? "0000" : `ZA1${i}B7QK`, brand: "Seagate", model: "IronWolf ST4000VN008", capacity: "4 TB" })),
+      job: {
+        symptoms: ["Volume degradato", "Ricostruzione fallita"],
+        description:
+          "NAS Synology DS918+ in RAID 5: dopo la sostituzione di un disco la ricostruzione si è interrotta e il volume risulta non accessibile. Il cliente ha già provato a riavviare due volte.",
+        priorityData: "Cartella condivisa Contabilità 2020-2026 e archivio PEC",
+        destinationMedia: "Disco esterno USB da 8 TB fornito dal cliente",
+        accessories: "Solo i quattro dischi, numerati a pennarello",
+        visualCondition: "Etichette integre, nessun segno di urti",
+        intakeMode: "corriere",
+        tracking: "BRT 0123456789",
+        urgency: "emergenza",
+      },
+    });
+    const gen = loadDocumentData(s.db, s.job.id, BASE)!.devices.find((d) => d.serialGenerated)!;
+    s.db.update(device).set({ printedSerial: "ZA12B7QK" }).where(eq(device.serial, gen.serial)).run();
+    const png =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    s.db.update(job).set({ signature: { name: "Luca Bianchi", dataUrl: png, signedAt: Date.parse("2026-12-02T09:20:00Z") } }).where(eq(job.id, s.job.id)).run();
+    for (const copies of ["cliente", "laboratorio"] as const) {
+      expect(readPdf(await renderReceipt(s.db, s.job.id, { copies, baseUrl: BASE })).pages).toBe(1);
+    }
+  });
+
+  it("when a copy must overflow, declaration, signatures and stub stay together on the last page", async () => {
+    const s = setup({
+      type: "raid",
+      devices: Array.from({ length: 12 }, (_, i) => ({ serial: `ZL2${i}ABCDEFGHIJKL${i}`, brand: "Seagate", model: `Exos X18 variante ${i}`, capacity: "18 TB" })),
+      job: { description: "Lorem ipsum dolor sit amet ".repeat(120) },
+    });
+    const pdf = readPdf(await renderReceipt(s.db, s.job.id, { copies: "cliente", baseUrl: BASE }));
+    expect(pdf.pages).toBeGreaterThan(1);
+    const last = pdf.pageTexts[pdf.pages - 1].replace(/\s+/g, " ");
+    expect(last).toContain(DECLARATION_START);
+    expect(last).toContain("Firma del cliente");
+    expect(last).toContain("Firma per Dataflow");
+    expect(last).toContain("Segui lo stato della tua pratica");
+    for (const earlier of pdf.pageTexts.slice(0, -1)) {
+      expect(earlier).not.toContain("Segui lo stato della tua pratica");
+      expect(earlier).not.toContain("Firma per Dataflow");
+    }
+  });
+});
+
+const DECLARATION_START = "Dichiaro di aver letto e accettato";
+
+describe("text normalization and unsupported characters", () => {
+  it("cleanText: NFC, tabs, controls, bidi and zero-width characters, whitespace", () => {
+    expect(cleanText("Cafe\u0301\tok")).toBe("Café ok");
+    expect(cleanText("a\u0000b\u0007c\u202Ed\u2066e\u200Bf\uFEFFg")).toBe("abcdefg");
+    expect(cleanText("  uno   due \n tre  ")).toBe("uno due tre");
+    expect(cleanText("riga 1  \r\n\n\n\nriga\t2", true)).toBe("riga 1\n\nriga 2");
+    expect(cleanText("   ")).toBeNull();
+    expect(cleanText(null)).toBeNull();
+  });
+
+  it("emoji, CJK, Arabic, tabs, RTL override and controls print as visible text, in order, same page count", async () => {
+    const plain = setup();
+    const baseline = readPdf(await renderReceipt(plain.db, plain.job.id, { copies: "cliente", baseUrl: BASE })).pages;
+    const s = setup({
+      customer: { name: "王小明 Ωmega Łódź" },
+      devices: [{ serial: "ABC123", brand: "WD 😀", model: "Blue\u200B\u0007\u202Etxet", capacity: "1 TB" }],
+      job: { description: "Prima\tparte 😀 漢字 مر \u202Etxet\u0007\u0000 fine <b>x</b>" },
+    });
+    const d = loadDocumentData(s.db, s.job.id, BASE)!;
+    expect(d.customer.name).toBe("??? Ωmega Łódź");
+    expect(d.job.description).toBe("Prima parte ? ?? ?? txet fine <b>x</b>");
+    expect(d.devices[0].model).toBe("Bluetxet");
+    expect(d.devices[0].brand).toBe("WD ?");
+    const pdf = readPdf(await renderReceipt(s.db, s.job.id, { copies: "cliente", baseUrl: BASE }));
+    expect(pdf.pages).toBe(baseline);
+    const desc = pdf.flat.indexOf("Prima parte ? ?? ?? txet fine <b>x</b>");
+    const acc = pdf.flat.indexOf("Alimentatore e cavo USB");
+    const cond = pdf.flat.indexOf("Condizioni di servizio".toUpperCase());
+    expect(desc).toBeGreaterThan(-1);
+    expect(acc).toBeGreaterThan(desc);
+    expect(cond).toBeGreaterThan(acc);
+    // the Greek letter is laid out as its own script run (separate text object): compare without spaces
+    expect(pdf.flat.replace(/\s/g, "")).toContain("???ΩmegaŁódź");
+    expect(pdf.flat).toContain("WD ? Bluetxet");
+    expect(pdf.text).not.toContain("\uFFFD"); // every glyph maps back to a character
+  });
+});
+
+describe("declaration date", () => {
+  it("is the signature date when signed, otherwise the print date (Europe/Rome)", async () => {
+    const s = setup();
+    const unsigned = readPdf(await renderReceipt(s.db, s.job.id, { copies: "laboratorio", baseUrl: BASE, now: new Date("2026-12-05T23:30:00Z") }));
+    expect(unsigned.flat).toContain("Data: 06/12/2026");
+    s.db.update(job).set({ signature: { name: "Mario Rossi", signedAt: Date.parse("2026-12-03T10:00:00Z") } }).where(eq(job.id, s.job.id)).run();
+    const signed = readPdf(await renderReceipt(s.db, s.job.id, { copies: "laboratorio", baseUrl: BASE, now: new Date("2026-12-05T10:00:00Z") }));
+    expect(signed.flat).toContain("Data: 03/12/2026");
+  });
+});
+
+describe("public base URL for printed QR codes", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("production without PUBLIC_BASE_URL fails loudly; dev falls back to localhost", () => {
+    expect(() => requirePublicBaseUrl({ NODE_ENV: "production" })).toThrow(/PUBLIC_BASE_URL/);
+    expect(requirePublicBaseUrl({ NODE_ENV: "production", PUBLIC_BASE_URL: "https://crm.example.it/" })).toBe("https://crm.example.it");
+    expect(requirePublicBaseUrl({ NODE_ENV: "development" })).toBe("http://localhost:3000");
+    expect(requirePublicBaseUrl({})).toBe("http://localhost:3000");
+  });
+
+  it("renderReceipt / renderLabels refuse to print a QR without it in production", async () => {
+    const s = setup();
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("PUBLIC_BASE_URL", "");
+    await expect(renderReceipt(s.db, s.job.id, { copies: "cliente" })).rejects.toThrow(/PUBLIC_BASE_URL/);
+    await expect(renderLabels(s.db, s.job.id)).rejects.toThrow(/PUBLIC_BASE_URL/);
+  });
+});
+
 describe("renderLabels", () => {
   it("one cut-out label per device (3 disks) on one A4 page", async () => {
     const s = setup({
@@ -296,6 +457,22 @@ describe("renderLabels", () => {
     expect(pdf.flat).not.toContain("347");
     expect(pdf.flat).not.toContain("mario@example.com");
     expect(pdf.everything).not.toContain(SECRET);
+  });
+
+  it("extreme text is cut with an ellipsis instead of overflowing the card", async () => {
+    const s = setup({
+      customer: { kind: "azienda", companyName: "Studio Associato Commercialisti e Revisori Contabili Ferraresi Uniti S.r.l." },
+      devices: [{ serial: "LONG-1", brand: "Seagate", model: "Exos X18 Enterprise Helium Hard Drive ".repeat(8) }],
+    });
+    updateSettings(s.db, { company: { name: "Dataflow Laboratorio Recupero Dati e Riparazioni Elettroniche di Ferrara" } });
+    const pdf = readPdf(await renderLabels(s.db, s.job.id, { baseUrl: BASE }));
+    expect(pdf.pages).toBe(1);
+    // the model (8 × "…Helium…") is capped at 2 lines and the header at 1, each ending in "…"
+    expect(pdf.flat.split("Helium").length - 1).toBeLessThanOrEqual(3);
+    expect(pdf.flat).not.toContain("DI FERRARA"); // header is uppercase
+    expect(pdf.flat.split("…").length - 1).toBeGreaterThanOrEqual(3);
+    expect(pdf.flat).toContain(s.job.code);
+    expect(pdf.flat).toContain("02/12/2026");
   });
 
   it("11 devices spill onto a second page", async () => {

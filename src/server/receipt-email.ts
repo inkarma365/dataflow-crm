@@ -1,7 +1,7 @@
 import type { Db } from "@/db/client";
 import { NO_EMAIL, receiptFilename } from "@/domain/documents";
 import { renderReceipt } from "@/pdf/receipt";
-import type { Deps } from "@/server/deps";
+import { requirePublicBaseUrl, type Deps } from "@/server/deps";
 import { UserError } from "@/server/errors";
 import { SMTP_MISSING } from "@/server/mailer";
 import { addNote } from "@/server/notes";
@@ -24,6 +24,7 @@ export async function sendReceiptEmail(
   const email = ctx.customer.email?.trim();
   if (!email) throw new UserError(NO_EMAIL);
   const { vars } = ctx;
+  requirePublicBaseUrl(); // production without PUBLIC_BASE_URL: refuse to send a QR to localhost
 
   const pdf = await renderReceipt(db, input.jobId, { copies: "cliente", baseUrl: deps.baseUrl });
   try {

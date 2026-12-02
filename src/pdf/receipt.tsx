@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { Db } from "@/db/client";
 import type { ReceiptCopies } from "@/domain/documents";
 import { formatDate, formatWhen } from "@/lib/format";
-import { publicBaseUrl } from "@/server/deps";
+import { requirePublicBaseUrl } from "@/server/deps";
 import { loadDocumentData, type DocDevice, type DocumentData } from "@/server/documents";
 import { UserError } from "@/server/errors";
 import { registerFonts } from "./fonts";
@@ -129,13 +129,13 @@ function CustomerAndJob({ data }: { data: DocumentData }) {
 
 const COLS = { pos: mm(21), device: 0, capacity: mm(20), id: mm(62) };
 
-function DeviceRow({ d, index, last }: { d: DocDevice; index: number; last: boolean }) {
+function DeviceRow({ d, index, last, compact }: { d: DocDevice; index: number; last: boolean; compact: boolean }) {
   const name = [d.brand, d.model].filter(Boolean).join(" ");
 
   return (
     <View
       wrap={false}
-      style={{ flexDirection: "row", paddingVertical: 2.2, borderBottomWidth: last ? 0 : 0.5, borderBottomColor: RULE }}
+      style={{ flexDirection: "row", paddingVertical: compact ? 1.2 : 2.2, borderBottomWidth: last ? 0 : 0.5, borderBottomColor: RULE }}
     >
       <Text style={{ width: COLS.pos, color: MUTED }}>{d.disk ? `Disco ${d.disk.n} di ${d.disk.of}` : String(index + 1)}</Text>
       <Text style={{ flex: 1, paddingRight: 4 }}>
@@ -154,19 +154,80 @@ function DeviceRow({ d, index, last }: { d: DocDevice; index: number; last: bool
   );
 }
 
+const sameKind = (a: DocDevice, b: DocDevice) =>
+  a.typeLabel === b.typeLabel && a.brand === b.brand && a.model === b.model && a.capacity === b.capacity;
+
+const GRID_COLUMNS = 4;
+const CONTENT_W = 210 - 2 * MARGIN_X;
+
+/**
+ * Several identical devices (the usual NAS/RAID job): one descriptive line, then a compact grid
+ * "Disco N: <identificativo>" — about a third of the height of one row per disk, so an 8-disk
+ * RAID still fits on one A4 with conditions, signatures and stub.
+ */
+function DeviceGrid({ devices }: { devices: DocDevice[] }) {
+  const d0 = devices[0];
+  const name = [d0.brand, d0.model].filter(Boolean).join(" ");
+  const disks = devices.every((d) => d.disk);
+  const rows: DocDevice[][] = [];
+  for (let i = 0; i < devices.length; i += GRID_COLUMNS) rows.push(devices.slice(i, i + GRID_COLUMNS));
+  const cellW = mm(CONTENT_W / GRID_COLUMNS) - 6;
+  return (
+    <View>
+      <Text style={{ backgroundColor: SHADE, paddingVertical: 2.5, paddingHorizontal: 3 }}>
+        <Text style={semibold}>{d0.typeLabel}</Text>
+        {[name, d0.capacity, `${devices.length} ${disks ? "dischi" : "dispositivi"}`]
+          .filter(Boolean)
+          .map((x) => ` · ${x}`)
+          .join("")}
+      </Text>
+      <View style={{ paddingHorizontal: 3, paddingTop: 1 }}>
+        {rows.map((row, r) => (
+          <View key={r} wrap={false} style={{ flexDirection: "row", paddingVertical: 1.6 }}>
+            {row.map((d, c) => {
+              const i = r * GRID_COLUMNS + c;
+              const label = `${disks ? "Disco" : "N."} ${d.disk?.n ?? i + 1}: `;
+              const note = [d.serialGenerated ? "Codice assegnato da Dataflow" : null, d.printedSerial ? `Seriale letto: ${d.printedSerial}` : null]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <View key={c} style={{ width: mm(CONTENT_W / GRID_COLUMNS) - 2, paddingRight: 4 }}>
+                  <Text style={{ fontSize: fitFontSize(label + d.serial, cellW, 8.5, 6.5) }}>
+                    <Text style={{ color: MUTED }}>{label}</Text>
+                    <Text style={semibold}>{d.serial}</Text>
+                  </Text>
+                  {note ? <Text style={{ fontSize: 6.8, color: MUTED }}>{note}</Text> : null}
+                </View>
+              );
+            })}
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 function Devices({ data }: { data: DocumentData }) {
   const head = { ...semibold, fontSize: 7, color: MUTED };
+  const devs = data.devices;
+  if (devs.length > 1 && devs.every((d) => sameKind(d, devs[0]))) {
+    return (
+      <Section title={`Dispositivi (${devs.length})`}>
+        <DeviceGrid devices={devs} />
+      </Section>
+    );
+  }
   return (
-    <Section title={data.devices.length > 1 ? `Dispositivi (${data.devices.length})` : "Dispositivo"}>
+    <Section title={devs.length > 1 ? `Dispositivi (${devs.length})` : "Dispositivo"}>
       <View style={{ flexDirection: "row", backgroundColor: SHADE, paddingVertical: 2.5, paddingHorizontal: 3 }}>
-        <Text style={{ ...head, width: COLS.pos }}>{data.devices.some((d) => d.disk) ? "Posizione" : "N."}</Text>
+        <Text style={{ ...head, width: COLS.pos }}>{devs.some((d) => d.disk) ? "Posizione" : "N."}</Text>
         <Text style={{ ...head, flex: 1 }}>Tipo, marca e modello</Text>
         <Text style={{ ...head, width: COLS.capacity }}>Capacità</Text>
         <Text style={{ ...head, width: COLS.id }}>Identificativo</Text>
       </View>
       <View style={{ paddingHorizontal: 3 }}>
-        {data.devices.map((d, i) => (
-          <DeviceRow key={`${d.serial}-${i}`} d={d} index={i} last={i === data.devices.length - 1} />
+        {devs.map((d, i) => (
+          <DeviceRow key={`${d.serial}-${i}`} d={d} index={i} last={i === devs.length - 1} compact={devs.length > 3} />
         ))}
       </View>
     </Section>
@@ -268,14 +329,16 @@ function SignatureBox({ label, children }: { label: string; children?: ReactNode
  * Declaration + signatures, never split across pages. Signed on screen (`signature.dataUrl`): the
  * image with name and time; otherwise (not signed yet, or signed on paper with a scan) blank lines.
  */
-function Signatures({ data }: { data: DocumentData }) {
+function Signatures({ data, printedAt }: { data: DocumentData; printedAt: Date }) {
   const sig = data.job.signature;
   const onScreen = sig?.dataUrl && SIGNATURE_IMAGE.test(sig.dataUrl) ? sig : null;
+  // the date the declaration was signed; not signed yet → the day this sheet is printed
+  const signedOn = sig ? new Date(sig.signedAt) : printedAt;
   return (
     <View wrap={false} style={{ marginTop: mm(2.2) }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-end" }}>
         <Text style={{ ...semibold, fontSize: 8.5, flex: 1 }}>{DECLARATION}.</Text>
-        <Text style={{ fontSize: 8, color: MUTED }}>Data: {formatDate(data.job.createdAt)}</Text>
+        <Text style={{ fontSize: 8, color: MUTED }}>Data: {formatDate(signedOn)}</Text>
       </View>
       <View style={{ flexDirection: "row", gap: mm(14) }}>
         <SignatureBox label={onScreen ? `Firma del cliente — firmato sullo schermo` : "Firma del cliente"}>
@@ -362,7 +425,7 @@ function Footer({ copy, code }: { copy: Copy; code: string }) {
   );
 }
 
-function ReceiptCopy({ data, copy }: { data: DocumentData; copy: Copy }) {
+function ReceiptCopy({ data, copy, printedAt }: { data: DocumentData; copy: Copy; printedAt: Date }) {
   return (
     <Page size="A4" style={S.page}>
       <Header data={data} />
@@ -373,21 +436,32 @@ function ReceiptCopy({ data, copy }: { data: DocumentData; copy: Copy }) {
       <Devices data={data} />
       <Problem data={data} />
       <Conditions text={data.conditions} />
-      <Signatures data={data} />
       {copy === "cliente" ? (
-        <>
-          {/* one unbreakable block that grows to the page end: the stub always sits at the bottom */}
-          <View wrap={false} style={{ flexGrow: 1, justifyContent: "flex-end", paddingTop: mm(STUB_GAP) }}>
+        // Signatures + stub: one unbreakable block that grows to the page end, so the stub sits at the
+        // bottom and, if the copy must overflow, signatures and stub move to the last page together.
+        <View wrap={false} style={{ flexGrow: 1, justifyContent: "space-between" }}>
+          <Signatures data={data} printedAt={printedAt} />
+          <View style={{ paddingTop: mm(STUB_GAP) }}>
             <Stub data={data} />
           </View>
-        </>
-      ) : null}
+        </View>
+      ) : (
+        <Signatures data={data} printedAt={printedAt} />
+      )}
       <Footer copy={copy} code={data.job.code} />
     </Page>
   );
 }
 
-export function ReceiptDocument({ data, copies }: { data: DocumentData; copies: ReceiptCopies }) {
+export function ReceiptDocument({
+  data,
+  copies,
+  printedAt = new Date(),
+}: {
+  data: DocumentData;
+  copies: ReceiptCopies;
+  printedAt?: Date;
+}) {
   const list: Copy[] = copies === "entrambe" ? ["cliente", "laboratorio"] : [copies];
   return (
     <Document
@@ -398,7 +472,7 @@ export function ReceiptDocument({ data, copies }: { data: DocumentData; copies: 
       language="it-IT"
     >
       {list.map((copy) => (
-        <ReceiptCopy key={copy} data={data} copy={copy} />
+        <ReceiptCopy key={copy} data={data} copy={copy} printedAt={printedAt} />
       ))}
     </Document>
   );
@@ -412,10 +486,10 @@ export function ReceiptDocument({ data, copies }: { data: DocumentData; copies: 
 export async function renderReceipt(
   db: Db,
   jobId: string,
-  opts: { copies: ReceiptCopies; baseUrl?: string },
+  opts: { copies: ReceiptCopies; baseUrl?: string; now?: Date },
 ): Promise<Buffer> {
-  const data = loadDocumentData(db, jobId, opts.baseUrl ?? publicBaseUrl());
+  const data = loadDocumentData(db, jobId, opts.baseUrl ?? requirePublicBaseUrl());
   if (!data) throw new UserError("Pratica non trovata");
   registerFonts();
-  return renderToBuffer(<ReceiptDocument data={data} copies={opts.copies} />);
+  return renderToBuffer(<ReceiptDocument data={data} copies={opts.copies} printedAt={opts.now ?? new Date()} />);
 }

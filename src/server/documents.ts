@@ -2,8 +2,10 @@ import { asc, eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer, device, job, jobDevice, user, type JobSignature } from "@/db/schema";
 import { WORKSPACES, type Workspace } from "@/domain/catalog";
+import { cleanText } from "@/domain/documents";
 import { deviceTypeLabel, INTAKE_MODE_OPTIONS, isMultiDisk, URGENCY_OPTIONS } from "@/domain/intake";
 import { renderTemplate } from "@/domain/templates";
+import { printable } from "@/pdf/glyphs";
 import { getSettings, type Settings } from "@/server/settings";
 
 export type DocDevice = {
@@ -62,6 +64,14 @@ export type DocumentData = {
   jobUrl: string;
 };
 
+/**
+ * Every printed string goes through here: `cleanText` (NFC, tabs, controls, bidi/zero-width
+ * characters, whitespace) then `printable` (graphemes the embedded font lacks → "?").
+ */
+function txt(s: string | null | undefined, multiline = false): string | null {
+  return printable(cleanText(s, multiline));
+}
+
 export function loadDocumentData(db: Db, jobId: string, baseUrl: string): DocumentData | null {
   const row = db
     .select({
@@ -119,8 +129,27 @@ export function loadDocumentData(db: Db, jobId: string, baseUrl: string): Docume
   const ws = row.workspace;
   const label = (opts: { key: string; label: string }[], k: string) => opts.find((o) => o.key === k)?.label ?? k;
 
+  const company = Object.fromEntries(
+    Object.entries(settings.company).map(([k, v]) => [k, typeof v === "string" ? (txt(v) ?? "") : v]),
+  ) as Settings["company"];
+  const devices = devs.map((d, i) => {
+    const serial = txt(d.serial) ?? "";
+    const printedSerial = txt(d.printedSerial);
+    return {
+      typeLabel: deviceTypeLabel(d.type),
+      brand: txt(d.brand),
+      model: txt(d.model),
+      capacity: txt(d.capacity),
+      serial,
+      serialGenerated: d.serialGenerated,
+      printedSerial: printedSerial && printedSerial !== serial ? printedSerial : null,
+      disk: isMultiDisk(ws, d.type) ? { n: d.position ?? i + 1, of: devs.length } : null,
+    };
+  });
+  const signature = row.signature ? { ...row.signature, name: txt(row.signature.name) ?? "" } : null;
+
   return {
-    company: settings.company,
+    company,
     job: {
       id: row.id,
       code: row.code,
@@ -129,31 +158,34 @@ export function loadDocumentData(db: Db, jobId: string, baseUrl: string): Docume
       createdAt: row.createdAt,
       urgency: label(URGENCY_OPTIONS, row.urgency),
       intakeMode: label(INTAKE_MODE_OPTIONS, row.intakeMode),
-      tracking: row.tracking,
-      symptoms: row.symptoms,
-      description: row.description,
-      accessories: row.accessories,
-      visualCondition: row.visualCondition,
-      priorityData: row.priorityData,
-      destinationMedia: row.destinationMedia,
-      signature: row.signature,
-      createdBy,
+      tracking: txt(row.tracking),
+      symptoms: row.symptoms.map((x) => txt(x)).filter((x): x is string => !!x),
+      description: txt(row.description, true) ?? "",
+      accessories: txt(row.accessories, true),
+      visualCondition: txt(row.visualCondition, true),
+      priorityData: txt(row.priorityData, true),
+      destinationMedia: txt(row.destinationMedia, true),
+      signature,
+      createdBy: txt(createdBy),
     },
-    customer: row.customer,
-    devices: devs.map((d, i) => ({
-      typeLabel: deviceTypeLabel(d.type),
-      brand: d.brand,
-      model: d.model,
-      capacity: d.capacity,
-      serial: d.serial,
-      serialGenerated: d.serialGenerated,
-      printedSerial: d.printedSerial && d.printedSerial !== d.serial ? d.printedSerial : null,
-      disk: isMultiDisk(ws, d.type) ? { n: d.position ?? i + 1, of: devs.length } : null,
-    })),
-    conditions: renderTemplate(settings.conditions[ws], {
-      custodyDays: String(settings.custodyDays),
-      workCopyDays: String(settings.workCopyDays),
-    }),
+    customer: {
+      kind: row.customer.kind,
+      name: txt(row.customer.name) ?? "",
+      companyName: txt(row.customer.companyName),
+      taxCode: txt(row.customer.taxCode),
+      phone: txt(row.customer.phone),
+      email: txt(row.customer.email),
+      address: txt(row.customer.address),
+    },
+    devices,
+    conditions:
+      txt(
+        renderTemplate(settings.conditions[ws], {
+          custodyDays: String(settings.custodyDays),
+          workCopyDays: String(settings.workCopyDays),
+        }),
+        true,
+      ) ?? "",
     publicUrl: `${baseUrl}/s/${row.publicToken}`,
     jobUrl: `${baseUrl}/pratiche/${row.id}`,
   };

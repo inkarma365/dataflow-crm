@@ -3,7 +3,7 @@ import type { Db } from "@/db/client";
 import { labelCustomerName } from "@/domain/documents";
 import { LABEL_GRID, LABELS_PER_PAGE, labelGrid, type LabelSlot } from "@/domain/label-grid";
 import { formatDate } from "@/lib/format";
-import { publicBaseUrl } from "@/server/deps";
+import { requirePublicBaseUrl } from "@/server/deps";
 import { loadDocumentData, type DocDevice, type DocumentData } from "@/server/documents";
 import { UserError } from "@/server/errors";
 import { registerFonts } from "./fonts";
@@ -46,6 +46,13 @@ function CutLines({ slots }: { slots: LabelSlot[] }) {
   );
 }
 
+/**
+ * Line caps so extreme text never runs past the 55 mm card: react-pdf cuts at `maxLines` and ends
+ * with "…". Pre-clipping by characters keeps its appended ellipsis from overhanging the column.
+ */
+const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
+const capped = (lines: number) => ({ maxLines: lines, textOverflow: "ellipsis" as const });
+
 function Label({ data, d, slot }: { data: DocumentData; d: DocDevice; slot: LabelSlot }) {
   const model = [d.typeLabel, [d.brand, d.model].filter(Boolean).join(" "), d.capacity].filter(Boolean).join(" · ");
   // explicit text column width (card minus padding, QR box and gap): a flex column would widen
@@ -66,16 +73,16 @@ function Label({ data, d, slot }: { data: DocumentData; d: DocDevice; slot: Labe
       }}
     >
       <View style={{ width: mm(textMm), height: "100%", marginRight: mm(GAP) }}>
-        <Text style={{ ...semibold, fontSize: 6.8, letterSpacing: 0.7, color: MUTED, textTransform: "uppercase" }}>
-          {data.company.name} · {data.job.workspaceLabel}
+        <Text style={{ ...semibold, fontSize: 6.8, letterSpacing: 0.7, color: MUTED, textTransform: "uppercase", ...capped(1) }}>
+          {clip(`${data.company.name} · ${data.job.workspaceLabel}`, 60)}
         </Text>
         <Text style={{ ...semibold, fontSize: 19, letterSpacing: 0.3, lineHeight: 1.15, marginTop: 1 }}>{data.job.code}</Text>
-        <Text style={{ ...semibold, fontSize: idSize, marginTop: mm(1.8) }}>{d.serial}</Text>
+        <Text style={{ ...semibold, fontSize: idSize, marginTop: mm(1.8), ...capped(2) }}>{clip(d.serial, 64)}</Text>
         {d.serialGenerated ? <Text style={{ fontSize: 6.8, color: MUTED }}>Codice assegnato da Dataflow</Text> : null}
-        <Text style={{ fontSize: 7.8, marginTop: mm(1) }}>{model}</Text>
+        <Text style={{ fontSize: 7.8, marginTop: mm(1), ...capped(2) }}>{clip(model, 110)}</Text>
         {d.disk ? <Text style={{ ...semibold, fontSize: 7.8 }}>{`Disco ${d.disk.n} di ${d.disk.of}`}</Text> : null}
         <View style={{ flexGrow: 1 }} />
-        <Text style={{ fontSize: 8.5 }}>
+        <Text style={{ fontSize: 8.5, ...capped(2) }}>
           {labelCustomerName(data.customer)} · {formatDate(data.job.createdAt)}
         </Text>
       </View>
@@ -108,7 +115,7 @@ export function LabelsDocument({ data }: { data: DocumentData }) {
  * "Disco N di M", short customer name (no phone/email), intake date and a QR to `/pratiche/<id>`.
  */
 export async function renderLabels(db: Db, jobId: string, opts: { baseUrl?: string } = {}): Promise<Buffer> {
-  const data = loadDocumentData(db, jobId, opts.baseUrl ?? publicBaseUrl());
+  const data = loadDocumentData(db, jobId, opts.baseUrl ?? requirePublicBaseUrl());
   if (!data) throw new UserError("Pratica non trovata");
   if (!data.devices.length) throw new UserError("La pratica non ha dispositivi");
   registerFonts();

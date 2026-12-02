@@ -1,5 +1,7 @@
-import path from "node:path";
 import { Font } from "@react-pdf/renderer";
+import { FONT_FILES, fontPath } from "./font-files";
+
+export { fontDir } from "./font-files";
 
 /**
  * Inter (SIL OFL 1.1, rsms/inter v4.1 static TTFs; license in assets/fonts/OFL.txt), embedded in
@@ -11,9 +13,6 @@ import { Font } from "@react-pdf/renderer";
  */
 export const FONT_FAMILY = "Inter";
 
-export function fontDir(): string {
-  return path.join(/*turbopackIgnore: true*/ process.cwd(), "assets", "fonts");
-}
 
 export const LONG_WORD = 22;
 
@@ -31,12 +30,11 @@ export function splitLongWord(word: string): (string | { string: string; hyphen:
 /** Idempotent: checks react-pdf's own font store (one per loaded copy of the library). */
 export function registerFonts(): void {
   if (Font.getRegisteredFontFamilies().includes(FONT_FAMILY)) return;
-  const dir = fontDir();
   Font.register({
     family: FONT_FAMILY,
     fonts: [
-      { src: path.join(/*turbopackIgnore: true*/ dir, "Inter-Regular.ttf"), fontWeight: 400 },
-      { src: path.join(/*turbopackIgnore: true*/ dir, "Inter-SemiBold.ttf"), fontWeight: 600 },
+      { src: fontPath(FONT_FILES.regular), fontWeight: 400 },
+      { src: fontPath(FONT_FILES.semibold), fontWeight: 600 },
     ],
   });
   Font.registerHyphenationCallback(splitLongWord);

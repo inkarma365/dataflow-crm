@@ -43,3 +43,33 @@ export function labelCustomerName(c: { kind: string; name: string; companyName: 
   while (s - 1 > 0 && PARTICLES.has(parts[s - 1].toLowerCase())) s--;
   return truncate(`${parts[0]} ${parts[s][0].toUpperCase()}.`, LABEL_NAME_MAX);
 }
+
+/**
+ * Characters that must never reach a printed document: C0/C1 controls (except newline), soft hyphen,
+ * zero-width and directional marks (U+200B–200F), bidi embeddings/overrides/isolates
+ * (U+202A–202E, U+2066–2069), invisible operators, variation selectors and BOM.
+ */
+const INVISIBLE = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFE00-\uFE0F\uFEFF]/gu;
+
+/**
+ * Normalizes text typed or pasted by staff (WhatsApp, email…) before printing: NFC, tabs → spaces,
+ * invisible/control/bidi characters removed, whitespace collapsed. `multiline` keeps deliberate
+ * line breaks (at most one blank line); otherwise everything is one line. Empty → null.
+ */
+export function cleanText(s: string | null | undefined, multiline = false): string | null {
+  if (s == null) return null;
+  const t = s
+    .normalize("NFC")
+    .replace(/\r\n?|[\u2028\u2029\u0085]/gu, "\n")
+    .replace(/\t/gu, " ")
+    .replace(INVISIBLE, "");
+  const out = multiline
+    ? t
+        .split("\n")
+        .map((l) => l.replace(/\s+/gu, " ").trim())
+        .join("\n")
+        .replace(/\n{3,}/gu, "\n\n")
+        .trim()
+    : t.replace(/\s+/gu, " ").trim();
+  return out || null;
+}

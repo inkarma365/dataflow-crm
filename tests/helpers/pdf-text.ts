@@ -90,6 +90,8 @@ export type PdfInfo = {
   /** Text with all whitespace runs collapsed to one space (for phrase search across lines). */
   flat: string;
   pages: number;
+  /** Decoded text of each page, in page order. */
+  pageTexts: string[];
   /** Every stream inflated + the raw file, as latin1 (for "never anywhere in the file" checks). */
   everything: string;
 };
@@ -110,14 +112,16 @@ export function readPdf(pdf: Buffer): PdfInfo {
     }
   }
 
-  const lines: string[] = [];
-  const contentRefs = new Set<number>();
+  // pages in file order (pdfkit writes them in document order)
+  const contentRefs: number[] = [];
   for (const { dict } of objs.values()) {
     if (!/\/Type \/Page\b(?!s)/.test(dict)) continue;
     const c = /\/Contents (\d+) 0 R/.exec(dict)?.[1];
-    if (c) contentRefs.add(Number(c));
+    if (c) contentRefs.push(Number(c));
   }
+  const pageTexts: string[] = [];
   for (const ref of contentRefs) {
+    const lines: string[] = [];
     const content = objs.get(ref)?.stream?.toString("latin1") ?? "";
     let font: Map<number, string> | undefined;
     for (const block of content.match(/BT[\s\S]*?ET/g) ?? []) {
@@ -134,9 +138,10 @@ export function readPdf(pdf: Buffer): PdfInfo {
       }
       lines.push(line);
     }
+    pageTexts.push(lines.join("\n"));
   }
-  const text = lines.join("\n");
+  const text = pageTexts.join("\n");
   const pages = [...objs.values()].filter((o) => /\/Type \/Page\b(?!s)/.test(o.dict)).length;
   const everything = [pdf.toString("latin1"), ...[...objs.values()].map((o) => o.stream?.toString("latin1") ?? "")].join("\n");
-  return { text, flat: text.replace(/\s+/g, " "), pages, everything };
+  return { text, flat: text.replace(/\s+/g, " "), pages, pageTexts, everything };
 }

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { readPdf } from "../helpers/pdf-text";
 import { E2E_DATA_DIR } from "./global-setup";
 import { ADMIN, createJobViaIntake, login, type Created } from "./helpers";
 
@@ -35,7 +36,11 @@ test("receipt and labels routes return inline PDFs", async ({ page }) => {
   expect(receipt.headers()["cache-control"]).toContain("no-store");
   const body = await receipt.body();
   expect(body.subarray(0, 4).toString()).toBe("%PDF");
-  expect(body.toString("latin1")).not.toContain("pin-4321");
+  // decoded text (streams are compressed and text is glyph IDs): positive control + secret absent
+  const decoded = readPdf(Buffer.from(body));
+  expect(decoded.flat).toContain(job.code);
+  expect(decoded.text.replace(/\s+/g, "")).not.toContain("pin-4321");
+  expect(decoded.everything).not.toContain("pin-4321");
 
   const both = await page.request.get(`/api/jobs/${jobId}/receipt?copie=boh`); // invalid → entrambe
   expect(both.status()).toBe(200);
