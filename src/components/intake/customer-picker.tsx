@@ -1,7 +1,7 @@
 "use client";
 
 import { Building2, Loader2, Plus, UserRound } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { createCustomerAction, searchCustomersAction } from "@/app/(app)/w/[ws]/nuova/actions";
 import { Button } from "@/components/ui/button";
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -48,6 +48,7 @@ export function CustomerPicker({
   const [found, setFound] = useState<{ for: string; items: CustomerOption[] }>({ for: "", items: [] });
   const [creating, setCreating] = useState<NewCustomer | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const errorId = useId();
   const q = query.trim();
 
   useEffect(() => {
@@ -132,6 +133,7 @@ export function CustomerPicker({
           onValueChange={setQuery}
           placeholder="Cerca per nome, telefono o email"
           aria-invalid={!!error || undefined}
+          aria-describedby={error ? errorId : undefined}
           className="text-base md:text-sm"
         />
         {q && (
@@ -165,7 +167,7 @@ export function CustomerPicker({
           </CommandList>
         )}
       </Command>
-      <FieldError>{error}</FieldError>
+      <FieldError id={errorId}>{error}</FieldError>
     </Field>
   );
 }

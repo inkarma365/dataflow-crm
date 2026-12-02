@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { staleQuoteBody } from "@/components/public/quote-messages";
 import { cleanPersonName, personNameError } from "@/domain/person-name";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils";
@@ -61,9 +62,7 @@ function outcome(s: RespondState): { tone: Tone; title: string; body: string } |
       return {
         tone: "warning",
         title: "Il preventivo è stato aggiornato",
-        body: s.canRespond
-          ? `Il nuovo importo è ${s.amount}. Leggi il preventivo aggiornato qui sopra prima di rispondere.`
-          : `Il nuovo importo è ${s.amount}. Non è più in attesa di una tua risposta: lo stato aggiornato della pratica è indicato in alto.`,
+        body: staleQuoteBody(s.amount, s.canRespond),
       };
     case "closed":
       return {

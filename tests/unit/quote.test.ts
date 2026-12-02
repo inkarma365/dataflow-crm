@@ -207,7 +207,7 @@ describe("sendQuote", () => {
     expect(r.emailStatus).toBe("inviata");
     expect(sent).toHaveLength(1);
     expect(sent[0].subject).toBe(`Preventivo pratica ${s.job.code} — Dataflow`);
-    expect(sent[0].text).toMatch(/1234,50\s€/); // it-IT does not group 4-digit amounts
+    expect(sent[0].text).toMatch(/1\.234,50\s€/); // thousands always grouped (formatEuro useGrouping "always")
     expect(sent[0].text).toContain(`http://localhost:3000/s/${s.job.publicToken}`);
     expect(sent[0].text).toContain("Sostituzione PCB e clonazione");
     expect(sent[0].text).not.toContain("pin-4321");

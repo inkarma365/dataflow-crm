@@ -23,9 +23,11 @@ export function formatDateTime(d: Date | string): string {
   return `${dateFmt.format(x)} ${timeFmt.format(x)}`;
 }
 
-const euroFmt = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" });
+// useGrouping "always": it-IT's ICU data only groups from 10.000 up (minimumGroupingDigits 2),
+// which would print "1250,50 €". Engines without Intl.NumberFormat v3 read it as `true`.
+const euroFmt = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR", useGrouping: "always" });
 
-/** Amount in cents → "€ 1.234,50" style (it-IT). */
+/** Amount in cents → "1.234,50 €" (it-IT, thousands always grouped). */
 export function formatEuro(cents: number): string {
   return euroFmt.format(cents / 100);
 }
