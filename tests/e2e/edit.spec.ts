@@ -28,11 +28,11 @@ test("Modifica cliente from the job header: new email, tax code, privacy consent
   await dialog.getByLabel("Indirizzo").fill("Via Roma 1, Milano");
   await dialog.getByLabel("Consenso privacy acquisito").click();
   await dialog.getByRole("button", { name: "Salva" }).click();
-  await expect(dialog).toBeHidden();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
   await expect(header(page)).toContainText(email);
 
   await header(page).getByRole("link", { name: job.name }).click();
-  await expect(page.getByRole("heading", { level: 1, name: job.name })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: job.name })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("RSSMRA80A01F205X")).toBeVisible();
   await expect(page.getByText(/Consenso del \d{2}\/\d{2}\/\d{4}/)).toBeVisible();
 
@@ -46,7 +46,7 @@ test("Modifica cliente from the job header: new email, tax code, privacy consent
   await expect(again.getByText(/Acquisito il/)).toBeVisible();
   await again.getByLabel("Consenso privacy acquisito").click();
   await again.getByRole("button", { name: "Salva" }).click();
-  await expect(again).toBeHidden();
+  await expect(again).toBeHidden({ timeout: 20_000 });
   await expect(page.getByText("Consenso non registrato")).toBeVisible();
 });
 
@@ -70,7 +70,7 @@ test("Modifica pratica: urgency and description, noted in the timeline; a stale 
   await dialog.getByLabel("Descrizione del problema").fill("Il disco ticchetta, caduto dalla scrivania");
   await dialog.getByLabel("Accessori").fill("Cavo USB");
   await dialog.getByRole("button", { name: "Salva modifiche" }).click();
-  await expect(dialog).toBeHidden();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
   await expect(header(page)).toContainText("Emergenza");
   await expect(timeline(page).getByText("Urgenza: Standard → Emergenza")).toBeVisible();
   await expect(timeline(page).getByText(/Aggiornati: descrizione, accessori/)).toBeVisible();

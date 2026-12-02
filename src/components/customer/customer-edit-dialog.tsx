@@ -113,11 +113,11 @@ function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone
       if (!r.ok) {
         setError({ field: r.field, message: r.error });
         if (r.field) document.getElementById(id(r.field))?.focus();
+        else router.refresh(); // e.g. removed meanwhile: show the current state
         return;
       }
       toast.success("Cliente aggiornato");
-      onDone();
-      router.refresh();
+      onDone(); // the action's revalidatePath already refreshes this page
     });
   }
 

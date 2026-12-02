@@ -40,8 +40,7 @@ export function AssigneesCard({ jobId, assignees, users }: { jobId: string; assi
         router.refresh();
         return;
       }
-      toast.success(done);
-      router.refresh();
+      toast.success(done); // the action's revalidatePath refreshes the page
     });
   }
 

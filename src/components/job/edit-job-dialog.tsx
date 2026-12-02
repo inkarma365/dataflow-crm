@@ -145,11 +145,11 @@ function JobForm({
       );
       if (!r.ok) {
         setError(r.error);
+        router.refresh(); // e.g. stale: the page shows the current data, the form keeps the error
         return;
       }
       toast.success("Pratica aggiornata");
-      onDone();
-      router.refresh();
+      onDone(); // the action's revalidatePath already refreshes this page
     });
   }
 
