@@ -6,7 +6,6 @@ import { DEVICE_TYPES } from "@/domain/catalog";
 import {
   fieldErrorsFromIssues,
   intakeTarget,
-  MSG,
   type CustomerOption,
   type FieldErrors,
   type IntakeAfter,
@@ -14,7 +13,6 @@ import {
   type SerialCandidate,
   type SerialCheckDto,
 } from "@/domain/intake";
-import { normalizeSerial } from "@/domain/serial";
 import { createCustomer, customerInput, type Customer } from "@/server/customers";
 import type { Deps } from "@/server/deps";
 import { checkSerial, DuplicateSerialError, InvalidSerialError, type SerialCheck } from "@/server/devices";
@@ -56,25 +54,10 @@ export function toCustomerOption(c: Customer): CustomerOption {
   return { id: c.id, kind: c.kind, name: c.name, companyName: c.companyName, phone: c.phone, email: c.email };
 }
 
-/** The serial is mandatory at intake ("0000" = no serial); the service alone treats "" as no serial. */
-function missingSerials(raw: unknown): FieldErrors {
-  const devices = (raw as { devices?: unknown })?.devices;
-  const out: FieldErrors = {};
-  if (!Array.isArray(devices)) return out;
-  devices.forEach((d, i) => {
-    const s = (d as { serial?: unknown })?.serial;
-    if (typeof s !== "string" || !normalizeSerial(s)) out[`devices.${i}.serial`] = MSG.serial;
-  });
-  return out;
-}
-
 /** Validates and creates the job; never throws for user errors. */
 export function submitIntake(db: Db, raw: unknown, after: IntakeAfter, byUserId: string, deps: Deps): IntakeResult {
   const parsed = intakeInput.safeParse(raw);
-  const missing = missingSerials(raw);
-  if (!parsed.success || Object.keys(missing).length) {
-    return { ok: false, fieldErrors: { ...(parsed.success ? {} : fieldErrorsFromIssues(parsed.error.issues)), ...missing } };
-  }
+  if (!parsed.success) return { ok: false, fieldErrors: fieldErrorsFromIssues(parsed.error.issues) };
   try {
     const { job: row } = createJob(db, parsed.data, byUserId, deps);
     return { ok: true, jobId: row.id, code: row.code, url: intakeTarget(row.id, after) };

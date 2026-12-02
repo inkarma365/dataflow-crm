@@ -66,7 +66,7 @@ describe("serials and devices", () => {
     const { db, customer } = setup();
     const { deps } = testDeps();
     const mk = () =>
-      createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "" }] }), "u1", deps).deviceIds[0];
+      createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "0000" }] }), "u1", deps).deviceIds[0];
     mk();
     const d = db.select().from(device).where(eq(device.id, mk())).get()!;
     expect(d.serial).toBe("DF-000002");
@@ -92,13 +92,13 @@ describe("serials and devices", () => {
     expect(() =>
       createJob(
         db,
-        intake(customer.id, { devices: [{ type: "hdd", serial: "" }, { type: "hdd", serial: "WD123" }] }),
+        intake(customer.id, { devices: [{ type: "hdd", serial: "0000" }, { type: "hdd", serial: "WD123" }] }),
         "u1",
         deps,
       ),
     ).toThrow(DuplicateSerialError);
     expect(db.select().from(device).all()).toHaveLength(1);
-    const next = createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "" }] }), "u1", deps);
+    const next = createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "0000" }] }), "u1", deps);
     expect(next.job.code).toBe("RD-2026-0002");
     expect(db.select().from(device).where(eq(device.id, next.deviceIds[0])).get()!.serial).toBe("DF-000001");
   });
@@ -165,7 +165,7 @@ describe("serials and devices", () => {
     db.insert(device)
       .values({ id: "pre", type: "hdd", serial: "DF-000001", serialGenerated: false, createdAt: new Date() })
       .run();
-    const r = createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "" }] }), "u1", deps);
+    const r = createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "0000" }] }), "u1", deps);
     expect(db.select().from(device).where(eq(device.id, r.deviceIds[0])).get()!.serial).toBe("DF-000002");
   });
   it("re-intake of a differentDevice device via sameAsDeviceId reuses it", () => {

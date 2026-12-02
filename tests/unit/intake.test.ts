@@ -143,6 +143,17 @@ describe("misc helpers", () => {
       ]),
     ).toEqual({ "devices.0.serial": "a", form: "c" });
   });
+  it("intakeInput itself requires a serial on every device (\"0000\" = none)", () => {
+    const base = draftToPayload(filled());
+    for (const serial of ["", "  ", "​"]) {
+      const r = intakeInput.safeParse({ ...base, devices: [{ type: "hdd", serial }] });
+      expect(r.success).toBe(false);
+      expect(fieldErrorsFromIssues(r.error!.issues)).toEqual({ "devices.0.serial": "Il seriale è obbligatorio" });
+    }
+    const missing = intakeInput.safeParse({ ...base, devices: [{ type: "hdd" }] });
+    expect(fieldErrorsFromIssues(missing.error!.issues)).toEqual({ "devices.0.serial": "Il seriale è obbligatorio" });
+    expect(intakeInput.safeParse({ ...base, devices: [{ type: "hdd", serial: "0000" }] }).success).toBe(true);
+  });
   it("zod messages are Italian", () => {
     const r = customerInput.safeParse({ name: "", email: "x" });
     expect(JSON.stringify(r.error?.issues)).toContain("Il nome è obbligatorio");

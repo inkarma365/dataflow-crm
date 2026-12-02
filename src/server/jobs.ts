@@ -6,6 +6,7 @@ import { assignmentRule, customer, device, job, jobAssignee, jobDevice, statusEv
 import { DEVICE_TYPES, WORKSPACES, type Workspace } from "@/domain/catalog";
 import { formatJobCode } from "@/domain/codes";
 import { encryptSecret } from "@/domain/crypto";
+import { MSG } from "@/domain/intake";
 import { matchAssignees, matchRuleAssignees, type Rule } from "@/domain/rules";
 import { isNoSerial, normalizeSerial } from "@/domain/serial";
 import { getActiveUserIds } from "@/server/active-users";
@@ -37,11 +38,21 @@ const optText = z
 const WS = ["rd", "re"] as const;
 const URG = ["standard", "priorita", "emergenza"] as const;
 
+/**
+ * An intake row: the serial is mandatory ("0000" = no serial, a DF- code is generated).
+ * The device service alone (resolveDevice) still treats "" as no serial.
+ */
+const intakeRow = intakeDevice.extend({
+  serial: z
+    .string({ error: MSG.serial })
+    .refine((s) => normalizeSerial(s) !== "", MSG.serial),
+});
+
 export const intakeInput = z
   .object({
     workspace: z.enum(WS),
     customerId: z.string({ error: "Seleziona o crea un cliente" }).min(1, "Seleziona o crea un cliente"),
-    devices: z.array(intakeDevice).min(1, "Aggiungi almeno un dispositivo"),
+    devices: z.array(intakeRow).min(1, "Aggiungi almeno un dispositivo"),
     category: optText,
     symptoms: z.array(z.string()).default([]),
     description: z.string().trim().min(3, "Descrivi il problema (almeno 3 caratteri)"),
