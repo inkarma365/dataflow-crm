@@ -121,7 +121,8 @@ function IntakeFormInner({
   const storageKey = draftKey(ws, userId);
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
-  const [offer, setOffer] = useState<Offer | null>(() => (hydrated && !prefill ? readOffer(ws, userId) : null));
+  // Offered even with a ?da= prefill: the stored draft is never replaced before the user chooses.
+  const [offer, setOffer] = useState<Offer | null>(() => (hydrated ? readOffer(ws, userId) : null));
   const [draft, setDraft] = useState<IntakeDraft>(() => emptyDraft(ws, prefill));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [checks, setChecks] = useState<Record<string, SerialCheckState>>({});
@@ -132,20 +133,20 @@ function IntakeFormInner({
   const dirty = useRef(false);
   const saved = useRef(false);
 
-  // Autosave on every user change (never before the first one, never after saving).
+  // Autosave on every user change (never before the first one, never after saving, and never
+  // while "Riprendi bozza" is on offer: the stored draft stays untouched until the user chooses).
   useEffect(() => {
-    if (!dirty.current || saved.current) return;
+    if (!dirty.current || saved.current || offer) return;
     try {
       if (isDraftEmpty(draft)) localStorage.removeItem(storageKey);
       else localStorage.setItem(storageKey, serializeDraft(draft, new Date()));
     } catch {
       // storage full or disabled: the form keeps working without a draft
     }
-  }, [draft, storageKey]);
+  }, [draft, storageKey, offer]);
 
   const update = (fn: (d: IntakeDraft) => IntakeDraft, clear: string[] = []) => {
     dirty.current = true;
-    setOffer(null); // editing before choosing = starting over; the old draft gets replaced
     setDraft(fn);
     if (clear.length) setErrors((e) => omit(e, clear));
   };
@@ -216,9 +217,12 @@ function IntakeFormInner({
       const r = await createJobAction(draftToPayload(draft), after, draft.intakeId);
       if (r.ok) {
         saved.current = true;
-        try {
-          localStorage.removeItem(storageKey);
-        } catch {}
+        // a draft still on offer was never chosen: it isn't this intake, keep it for later
+        if (!offer) {
+          try {
+            localStorage.removeItem(storageKey);
+          } catch {}
+        }
         toast.success(`Pratica ${r.code} creata`);
         router.push(r.url);
         return;
@@ -603,6 +607,7 @@ function DraftOffer({ offer, onResume, onDiscard }: { offer: Offer; onResume: ()
         <History className="mt-0.5 size-5 shrink-0 text-brand" aria-hidden />
         <div className="min-w-0">
           <p className="font-medium">Hai una bozza non salvata</p>
+          <p className="text-sm text-muted-foreground">Finché non scegli, le modifiche non sostituiscono la bozza.</p>
           <p className="truncate text-sm text-muted-foreground">
             {offer.savedAt.getTime() > 0 && `${formatDateTime(offer.savedAt)} · `}
             {summary || "Presa in carico iniziata"}
