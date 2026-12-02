@@ -52,7 +52,7 @@ export default async function ClientiPage({ searchParams }: { searchParams: Prom
       {q && (
         <p className="mb-3 text-sm text-muted-foreground">
           {rows.length === 0 ? "Nessun cliente" : `${rows.length} ${rows.length === 1 ? "cliente" : "clienti"}`} per «{q}» ·{" "}
-          <Link href="/clienti" className="underline-offset-4 hover:underline">
+          <Link href="/clienti" className="inline-flex min-h-11 items-center underline-offset-4 hover:underline md:min-h-0">
             mostra tutti
           </Link>
         </p>

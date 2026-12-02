@@ -1,17 +1,22 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { isPublicPath } from "@/lib/public-paths";
+import { loginUrl, NEXT_PATH_HEADER } from "@/lib/safe-next";
 import { type NextRequest, NextResponse } from "next/server";
 
 // Optimistic check only: real authorisation is requireUser()/requireAdmin().
 export function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
   if (isPublicPath(pathname)) {
     return NextResponse.next();
   }
+  // a QR label or a deep link while logged out comes back here after login
   if (!getSessionCookie(request)) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    return NextResponse.redirect(new URL(loginUrl(pathname + search), request.url));
   }
-  return NextResponse.next();
+  // lets requireUser() build the same `next` when the cookie exists but the session is gone
+  const headers = new Headers(request.headers);
+  headers.set(NEXT_PATH_HEADER, pathname + search);
+  return NextResponse.next({ request: { headers } });
 }
 
 export const config = {

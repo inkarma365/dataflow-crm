@@ -36,11 +36,22 @@ test("healthz public", async ({ request }) => {
   expect(await res.json()).toEqual({ ok: true });
 });
 
-test("protected non-root path redirects to login", async ({ page }) => {
-  for (const p of ["/clienti", "/pratiche/123", "/impostazioni"]) {
+test("protected non-root path redirects to login with a return path", async ({ page }) => {
+  for (const p of ["/clienti", "/pratiche/123", "/impostazioni", "/w/rd?stato=pronto"]) {
     await page.goto(p);
-    await expect(page).toHaveURL(/\/login$/);
+    await expect(page).toHaveURL(`/login?next=${encodeURIComponent(p)}`);
   }
+});
+
+test("login ignores an off-site next", async ({ page }) => {
+  await page.goto(`/login?next=${encodeURIComponent("//evil.example/x")}`);
+  await page.getByLabel("Email").fill(ADMIN.email);
+  await page.getByLabel("Password").fill(ADMIN.password);
+  const submit = page.getByRole("button", { name: "Accedi" });
+  await expect(submit).toBeEnabled({ timeout: 30_000 });
+  await submit.click();
+  await expect(page).toHaveURL(/localhost:\d+\/$/, { timeout: 20_000 });
+  await expect(page.getByRole("heading", { name: "Oggi" })).toBeVisible();
 });
 
 test("sign-up is disabled", async ({ request }) => {

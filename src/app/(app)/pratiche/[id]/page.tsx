@@ -109,7 +109,7 @@ export default async function PraticaPage({ params }: { params: Promise<{ id: st
 
           <Card>
             <CardContent>
-              <PhotosCard jobId={job.id} photos={data.photos} />
+              <PhotosCard jobId={job.id} code={job.code} photos={data.photos} />
             </CardContent>
           </Card>
           <Section title="Cronologia e note">

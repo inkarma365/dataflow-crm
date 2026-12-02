@@ -9,11 +9,12 @@ import { attachment, job, note, secretReveal, statusEvent, user } from "@/db/sch
 import { updateSettings } from "@/server/settings";
 import { createCustomer, type CustomerInput } from "@/server/customers";
 import { createJob, intakeInput } from "@/server/jobs";
-import { changeStatus, markWhatsAppClicked } from "@/server/status";
+import { changeStatus, markWhatsAppClicked, STALE_STATUS } from "@/server/status";
 import { addNote } from "@/server/notes";
 import { AttachmentError, readAttachment, saveAttachment } from "@/server/attachments";
 import { revealSecret } from "@/server/secrets";
-import { outboxMailer } from "@/server/mailer";
+import { createServer, type AddressInfo, type Socket } from "node:net";
+import { mailerFromEnv, outboxMailer, SMTP_MISSING, smtpMailer } from "@/server/mailer";
 
 const KEY = Buffer.alloc(32, 7).toString("base64");
 let dataDir = "";
@@ -179,11 +180,36 @@ describe("changeStatus", () => {
     ).rejects.toThrow("La pratica è già in questo stato");
   });
 
+  it("stale expectedFrom → rejected, nothing written, no email", async () => {
+    const { db, job: j } = setup();
+    const { deps, sent } = testDeps();
+    // someone else moved the job to "in_diagnosi"; this page still shows "preso_in_carico"
+    await changeStatus(db, { jobId: j.id, to: "in_diagnosi", byUserId: "u2", sendEmail: false }, deps);
+    await expect(
+      changeStatus(
+        db,
+        { jobId: j.id, to: "annullato", expectedFrom: "preso_in_carico", byUserId: "u1", sendEmail: true },
+        deps,
+      ),
+    ).rejects.toThrow(STALE_STATUS);
+    expect(STALE_STATUS).toBe("La pratica è stata aggiornata da un altro utente: ricarica la pagina");
+    expect(db.select().from(job).where(eq(job.id, j.id)).get()!.status).toBe("in_diagnosi");
+    expect(db.select().from(statusEvent).where(eq(statusEvent.jobId, j.id)).all()).toHaveLength(2);
+    expect(sent).toHaveLength(0);
+    // matching expectedFrom goes through
+    const ok = await changeStatus(
+      db,
+      { jobId: j.id, to: "annullato", expectedFrom: "in_diagnosi", byUserId: "u1", sendEmail: false },
+      deps,
+    );
+    expect(ok.event.from).toBe("in_diagnosi");
+  });
+
   it("markWhatsAppClicked stamps the event once", async () => {
     const { db, job: j } = setup();
     const { deps } = testDeps();
     const r = await changeStatus(db, { jobId: j.id, to: "pronto", byUserId: "u1", sendEmail: false }, deps);
-    markWhatsAppClicked(db, r.event.id, new Date("2026-12-02T10:00:00Z"));
+    expect(markWhatsAppClicked(db, r.event.id, new Date("2026-12-02T10:00:00Z"))).toEqual({ jobId: j.id });
     markWhatsAppClicked(db, r.event.id, new Date("2026-12-02T11:00:00Z"));
     const ev = db.select().from(statusEvent).where(eq(statusEvent.id, r.event.id)).get()!;
     expect(ev.whatsappClickedAt?.toISOString()).toBe("2026-12-02T10:00:00.000Z");
@@ -218,6 +244,14 @@ describe("notes, attachments, secrets", () => {
     expect(() =>
       saveAttachment(db, { jobId: j.id, kind: "foto", file: { buffer: Buffer.from("<html>"), mime: "image/png" } }, "u1"),
     ).toThrow("Formato non supportato");
+    // photos are images only: a real PDF is refused as "foto" but accepted as a signature scan
+    const pdf = Buffer.from("%PDF-1.7 minimal");
+    expect(() =>
+      saveAttachment(db, { jobId: j.id, kind: "foto", file: { buffer: pdf, mime: "application/pdf" } }, "u1"),
+    ).toThrow("per le foto usa JPG, PNG o WebP");
+    expect(
+      saveAttachment(db, { jobId: j.id, kind: "scansione_firma", file: { buffer: pdf, mime: "application/pdf" } }, "u1").mime,
+    ).toBe("application/pdf");
     const big = Buffer.alloc(8 * 1024 * 1024 + 1);
     jpeg.copy(big);
     expect(() =>
@@ -246,5 +280,42 @@ describe("outbox mailer", () => {
     const msgs = files.map((f) => JSON.parse(readFileSync(path.join(dir, f), "utf8")));
     expect(msgs.map((x) => x.to).sort()).toEqual(["a@b.it", "c@d.it"]);
     expect(msgs.find((x) => x.to === "a@b.it").attachments).toEqual([{ filename: "r.pdf", size: 3 }]);
+  });
+});
+
+describe("mailer configuration", () => {
+  const msg = { to: "a@b.it", subject: "S", text: "T" };
+
+  it("production without SMTP_HOST fails every send (→ emailStatus errore), with a warning", async () => {
+    const m = mailerFromEnv({ NODE_ENV: "production" });
+    await expect(m.send(msg)).rejects.toThrow(SMTP_MISSING);
+    expect(SMTP_MISSING).toMatch(/manca SMTP_HOST/);
+    const { db, job: j } = setup();
+    const { deps } = testDeps({ mailer: m });
+    const r = await changeStatus(db, { jobId: j.id, to: "in_diagnosi", byUserId: "u1", sendEmail: true }, deps);
+    expect(r.emailStatus).toBe("errore");
+  });
+
+  it("explicit outbox works in production; development falls back to the outbox", async () => {
+    const before = Date.now();
+    await mailerFromEnv({ NODE_ENV: "production", MAIL_TRANSPORT: "outbox" }).send(msg);
+    await mailerFromEnv({ NODE_ENV: "development" }).send({ ...msg, to: "dev@b.it" });
+    const { readdirSync } = await import("node:fs");
+    const dir = path.join(dataDir, "outbox");
+    const recent = readdirSync(dir).filter((f) => Number(f.split("-")[0]) >= before);
+    expect(recent.length).toBe(2);
+  });
+
+  it("SMTP waits are bounded: a server that never greets fails fast", async () => {
+    const sockets: Socket[] = [];
+    const server = createServer((s) => sockets.push(s)); // accepts, never sends the greeting
+    await new Promise<void>((res) => server.listen(0, "127.0.0.1", res));
+    const { port } = server.address() as AddressInfo;
+    const m = smtpMailer({ host: "127.0.0.1", port, from: "x@y.it", timeouts: { greetingTimeout: 300, connectionTimeout: 600 } });
+    const t0 = Date.now();
+    await expect(m.send(msg)).rejects.toThrow();
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    sockets.forEach((s) => s.destroy());
+    await new Promise((res) => server.close(res));
   });
 });

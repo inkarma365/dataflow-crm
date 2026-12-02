@@ -21,6 +21,11 @@ export type ChangeStatusInput = {
   byUserId: string | null;
   byCustomer?: boolean;
   sendEmail: boolean;
+  /**
+   * The status the operator saw. If the job has moved on meanwhile (another user), the change is
+   * rejected with STALE_STATUS and nothing is sent. Omit only for non-UI callers.
+   */
+  expectedFrom?: Status;
   /** Replaces the status template's subject/body (used by sendQuote); placeholders still rendered. */
   emailOverride?: { subject: string; body: string };
 };
@@ -35,8 +40,11 @@ const inputSchema = z.object({
   byUserId: z.string().nullable(),
   byCustomer: z.boolean().optional(),
   sendEmail: z.boolean(),
+  expectedFrom: z.enum(STATUS_KEYS).optional(),
   emailOverride: z.object({ subject: z.string(), body: z.string() }).optional(),
 });
+
+export const STALE_STATUS = "La pratica è stata aggiornata da un altro utente: ricarica la pagina";
 
 type DeviceLike = { type: string; brand: string | null; model: string | null };
 
@@ -126,6 +134,7 @@ export async function changeStatus(db: Db, rawInput: ChangeStatusInput, deps: De
       .where(eq(job.id, input.jobId))
       .get();
     if (!current) throw new UserError("Pratica non trovata");
+    if (input.expectedFrom && current.status !== input.expectedFrom) throw new UserError(STALE_STATUS);
     if (current.status === input.to) throw new UserError("La pratica è già in questo stato");
     const to = current.email?.trim() || null;
     const willSend = !!to && input.sendEmail && emailEnabled;
@@ -186,10 +195,14 @@ export async function changeStatus(db: Db, rawInput: ChangeStatusInput, deps: De
   return { event: finalEvent, whatsappUrl, emailStatus: finalEvent.emailStatus };
 }
 
-/** Records the first click on "Avvisa su WhatsApp" for a status event. */
-export function markWhatsAppClicked(db: Db, eventId: string, now: Date = new Date()): void {
-  const ev = db.select({ at: statusEvent.whatsappClickedAt }).from(statusEvent).where(eq(statusEvent.id, eventId)).get();
+/** Records the first click on "Avvisa su WhatsApp" for a status event; returns the event's job id. */
+export function markWhatsAppClicked(db: Db, eventId: string, now: Date = new Date()): { jobId: string } {
+  const ev = db
+    .select({ jobId: statusEvent.jobId, at: statusEvent.whatsappClickedAt })
+    .from(statusEvent)
+    .where(eq(statusEvent.id, eventId))
+    .get();
   if (!ev) throw new UserError("Evento non trovato");
-  if (ev.at) return;
-  db.update(statusEvent).set({ whatsappClickedAt: now }).where(eq(statusEvent.id, eventId)).run();
+  if (!ev.at) db.update(statusEvent).set({ whatsappClickedAt: now }).where(eq(statusEvent.id, eventId)).run();
+  return { jobId: ev.jobId };
 }

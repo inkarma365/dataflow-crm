@@ -78,7 +78,7 @@ function StatusItem({ it }: { it: Extract<TimelineItem, { kind: "status" }> }) {
       </p>
       {it.whatsappUrl !== undefined && (
         <div className="mt-2">
-          <WhatsAppButton url={it.whatsappUrl} eventId={it.id} size="sm" />
+          <WhatsAppButton url={it.whatsappUrl} eventId={it.id} size="sm" showReason />
         </div>
       )}
     </li>

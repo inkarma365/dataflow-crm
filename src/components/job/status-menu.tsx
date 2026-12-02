@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowRight, ChevronDown, Loader2, TriangleAlert } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
 import {
@@ -24,6 +25,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { isTerminal, STATUS_LABELS, STATUSES, suggestedNext, type Status } from "@/domain/status";
 import { useHydrated } from "@/hooks/use-hydrated";
+import { HIT_44 } from "@/lib/utils";
 import { changeStatusAction } from "@/app/(app)/pratiche/[id]/actions";
 import { StatusDot } from "./status-badge";
 import { WHATSAPP_UNAVAILABLE, WhatsAppButton } from "./whatsapp-button";
@@ -54,6 +56,7 @@ export function StatusActions({
   clearsSecret: boolean;
 }) {
   const hydrated = useHydrated();
+  const router = useRouter();
   const [target, setTarget] = useState<Status | null>(null);
   const [sendEmail, setSendEmail] = useState(true);
   const [pending, start] = useTransition();
@@ -68,9 +71,11 @@ export function StatusActions({
     if (!target) return;
     const to = target;
     start(async () => {
-      const r = await changeStatusAction(jobId, to, sendEmail);
+      const r = await changeStatusAction(jobId, to, sendEmail, status);
       if (!r.ok) {
         toast.error(r.error);
+        setTarget(null);
+        router.refresh(); // e.g. changed meanwhile by someone else: show the current state
         return;
       }
       setTarget(null);
@@ -157,6 +162,7 @@ export function StatusActions({
                   checked={sendEmail}
                   onCheckedChange={setSendEmail}
                   disabled={!!emailDisabledReason || pending}
+                  className={HIT_44}
                 />
               </div>
               {clearsSecret && isTerminal(target) && (

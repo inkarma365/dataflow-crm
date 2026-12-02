@@ -29,12 +29,13 @@ async function prepare(file: File): Promise<Blob | string> {
   }
 }
 
-export function PhotosCard({ jobId, photos }: { jobId: string; photos: Photo[] }) {
+export function PhotosCard({ jobId, code, photos }: { jobId: string; code: string; photos: Photo[] }) {
   const hydrated = useHydrated();
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState(0);
-  const [open, setOpen] = useState<Photo | null>(null);
+  const [open, setOpen] = useState<number | null>(null);
+  const current = open === null ? null : photos[open];
 
   async function upload(list: FileList | null) {
     const files = Array.from(list ?? []);
@@ -123,7 +124,7 @@ export function PhotosCard({ jobId, photos }: { jobId: string; photos: Photo[] }
               <button
                 type="button"
                 className="block aspect-square w-full overflow-hidden rounded-md border bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-                onClick={() => setOpen(p)}
+                onClick={() => setOpen(i)}
                 aria-label={`Apri foto ${i + 1}`}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element -- authenticated stream, no optimizer */}
@@ -144,12 +145,17 @@ export function PhotosCard({ jobId, photos }: { jobId: string; photos: Photo[] }
         </ul>
       )}
       <Dialog open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
-        <DialogContent className="max-w-[calc(100vw-1rem)] p-2 sm:max-w-3xl">
-          <DialogTitle className="sr-only">Foto</DialogTitle>
-          <DialogDescription className="sr-only">{open ? formatDateTime(open.createdAt) : ""}</DialogDescription>
-          {open && (
+        {/* 44 px close button on phones (global touch-target constraint) */}
+        <DialogContent className="max-w-[calc(100vw-1rem)] p-2 pt-12 sm:max-w-3xl md:pt-2 [&>button]:size-11 md:[&>button]:size-7">
+          <DialogTitle className="sr-only">{open === null ? "Foto" : `Foto ${open + 1} della pratica ${code}`}</DialogTitle>
+          <DialogDescription className="sr-only">{current ? formatDateTime(current.createdAt) : ""}</DialogDescription>
+          {current && open !== null && (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={`/api/files/${open.id}`} alt="" className="max-h-[80dvh] w-full rounded-md object-contain" />
+            <img
+              src={`/api/files/${current.id}`}
+              alt={`Foto ${open + 1} della pratica ${code}`}
+              className="max-h-[80dvh] w-full rounded-md object-contain"
+            />
           )}
         </DialogContent>
       </Dialog>

@@ -39,7 +39,27 @@ export function outboxMailer(dir: string = outboxDir()): Mailer {
   };
 }
 
-export type SmtpOptions = { host: string; port: number; user?: string; pass?: string; from: string };
+export type SmtpTimeouts = { connectionTimeout: number; greetingTimeout: number; socketTimeout: number; dnsTimeout: number };
+
+/**
+ * Bounded waits (nodemailer defaults are 2 min / 30 s / 10 min): a slow or unreachable SMTP
+ * server must not keep the status dialog spinning. The send fails and emailStatus is "errore".
+ */
+export const SMTP_TIMEOUTS: SmtpTimeouts = {
+  connectionTimeout: 15_000,
+  greetingTimeout: 10_000,
+  socketTimeout: 15_000,
+  dnsTimeout: 10_000,
+};
+
+export type SmtpOptions = {
+  host: string;
+  port: number;
+  user?: string;
+  pass?: string;
+  from: string;
+  timeouts?: Partial<SmtpTimeouts>;
+};
 
 export function smtpMailer(o: SmtpOptions): Mailer {
   const transporter = nodemailer.createTransport({
@@ -47,6 +67,8 @@ export function smtpMailer(o: SmtpOptions): Mailer {
     port: o.port,
     secure: o.port === 465,
     auth: o.user ? { user: o.user, pass: o.pass ?? "" } : undefined,
+    ...SMTP_TIMEOUTS,
+    ...o.timeouts,
   });
   return {
     async send(msg) {
@@ -62,29 +84,48 @@ export function smtpMailer(o: SmtpOptions): Mailer {
   };
 }
 
-const g = globalThis as { __crmMailer?: Mailer };
+export const SMTP_MISSING = "Email non configurata sul server (manca SMTP_HOST): avvisa il cliente in altro modo";
+
+/** Production without SMTP: every send fails, so the timeline says "errore" instead of a false "inviata". */
+function unconfiguredMailer(): Mailer {
+  return {
+    async send() {
+      throw new Error(SMTP_MISSING);
+    },
+  };
+}
 
 /**
- * Real mailer. `MAIL_TRANSPORT=outbox` → outbox; `smtp` (or unset) → nodemailer SMTP when
- * `SMTP_HOST` is set, otherwise the outbox with a warning in the log.
+ * Mailer for an environment:
+ * - `MAIL_TRANSPORT=outbox` → outbox (tests, e2e, local);
+ * - otherwise SMTP when `SMTP_HOST` is set;
+ * - no `SMTP_HOST`: warning in the log, then outbox in development, a failing mailer in production.
  */
-export function getMailer(): Mailer {
-  if (g.__crmMailer) return g.__crmMailer;
-  const transport = process.env.MAIL_TRANSPORT ?? "smtp";
-  const host = process.env.SMTP_HOST;
-  if (transport === "outbox") {
-    g.__crmMailer = outboxMailer();
-  } else if (!host) {
-    console.warn("[mailer] SMTP_HOST non configurato: le email vengono scritte in", outboxDir());
-    g.__crmMailer = outboxMailer();
-  } else {
-    g.__crmMailer = smtpMailer({
-      host,
-      port: Number(process.env.SMTP_PORT) || 587,
-      user: process.env.SMTP_USER || undefined,
-      pass: process.env.SMTP_PASS || undefined,
-      from: mailFrom(),
-    });
+export function mailerFromEnv(env: Record<string, string | undefined>): Mailer {
+  const host = env.SMTP_HOST;
+  if (env.MAIL_TRANSPORT === "outbox") return outboxMailer();
+  if (!host) {
+    const prod = env.NODE_ENV === "production";
+    console.warn(
+      prod
+        ? "[mailer] SMTP_HOST non configurato: le email ai clienti NON vengono inviate (stato email: errore)"
+        : `[mailer] SMTP_HOST non configurato: le email vengono scritte in ${outboxDir()}`,
+    );
+    return prod ? unconfiguredMailer() : outboxMailer();
   }
+  return smtpMailer({
+    host,
+    port: Number(env.SMTP_PORT) || 587,
+    user: env.SMTP_USER || undefined,
+    pass: env.SMTP_PASS || undefined,
+    from: env.MAIL_FROM || env.SMTP_USER || "Dataflow <noreply@localhost>",
+  });
+}
+
+const g = globalThis as { __crmMailer?: Mailer };
+
+/** Process-wide mailer from `process.env` (see `mailerFromEnv`). */
+export function getMailer(): Mailer {
+  g.__crmMailer ??= mailerFromEnv(process.env);
   return g.__crmMailer;
 }

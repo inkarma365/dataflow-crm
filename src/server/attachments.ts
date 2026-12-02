@@ -62,6 +62,9 @@ export function saveAttachment(
   if (!isMime(mime) || !matchesMagic(buffer, mime)) {
     throw new AttachmentError("Formato non supportato: usa JPG, PNG, WebP o PDF");
   }
+  if (input.kind === "foto" && !mime.startsWith("image/")) {
+    throw new AttachmentError("Formato non supportato: per le foto usa JPG, PNG o WebP");
+  }
   if (buffer.length === 0) throw new AttachmentError("Il file è vuoto");
   if (buffer.length > ATTACHMENT_MAX_BYTES) throw new AttachmentError("File troppo grande (massimo 8 MB)");
   if (!db.select({ id: job.id }).from(job).where(eq(job.id, input.jobId)).get()) {

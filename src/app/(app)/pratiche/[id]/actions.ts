@@ -37,24 +37,32 @@ export type StatusChangeOk = {
   whatsappUrl: string | null;
 };
 
+const isStatus = (v: unknown): v is Status => STATUSES.some((s) => s.key === v);
+
+/**
+ * `expectedFrom` is the status the page showed: a change made meanwhile by someone else is
+ * rejected (no email). The status is committed before the email; SMTP waits are bounded
+ * (mailer timeouts), the result says whether the email went out.
+ */
 export async function changeStatusAction(
   jobId: string,
   to: string,
   sendEmail: boolean,
+  expectedFrom: string,
 ): Promise<ActionResult<StatusChangeOk>> {
   const user = await requireUser();
-  if (!isId(jobId) || !STATUSES.some((s) => s.key === to)) return { ok: false, error: "Richiesta non valida" };
+  if (!isId(jobId) || !isStatus(to) || !isStatus(expectedFrom)) return { ok: false, error: "Richiesta non valida" };
   try {
     const r = await changeStatus(
       getDb(),
-      { jobId, to: to as Status, byUserId: user.id, sendEmail: sendEmail === true },
+      { jobId, to, expectedFrom, byUserId: user.id, sendEmail: sendEmail === true },
       getDeps(),
     );
     revalidatePath(`/pratiche/${jobId}`);
     return {
       ok: true,
       eventId: r.event.id,
-      label: STATUS_LABELS[to as Status],
+      label: STATUS_LABELS[to],
       emailStatus: r.emailStatus,
       whatsappUrl: r.whatsappUrl,
     };
@@ -67,13 +75,14 @@ export async function markWhatsAppClickedAction(eventId: string): Promise<void> 
   await requireUser();
   if (!isId(eventId)) return;
   try {
-    markWhatsAppClicked(getDb(), eventId);
+    const { jobId } = markWhatsAppClicked(getDb(), eventId);
+    revalidatePath(`/pratiche/${jobId}`);
   } catch (e) {
     userMessage(e, "markWhatsAppClicked");
   }
 }
 
-/** FormData: `file` (Blob). Photos are resized in the browser before upload. */
+/** FormData: `file` (Blob). Photos are resized in the browser before upload; images only (no PDF). */
 export async function uploadPhotoAction(jobId: string, form: FormData): Promise<ActionResult<{ id: string }>> {
   const user = await requireUser();
   const file = form.get("file");

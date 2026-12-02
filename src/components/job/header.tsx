@@ -32,7 +32,10 @@ export function JobHeader({ data }: { data: JobPageData }) {
             <UrgencyBadge urgency={job.urgency} hideStandard />
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-            <Link href={`/clienti/${customer.id}`} className="font-medium underline-offset-4 hover:underline">
+            <Link
+              href={`/clienti/${customer.id}`}
+              className="inline-flex min-h-11 items-center font-medium underline-offset-4 hover:underline md:min-h-0"
+            >
               {customer.kind === "azienda" && customer.companyName ? `${customer.companyName} · ${customer.name}` : customer.name}
             </Link>
             {customer.phone && (

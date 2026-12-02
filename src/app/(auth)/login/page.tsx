@@ -14,6 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { signIn } from "@/lib/auth-client";
+import { safeNext } from "@/lib/safe-next";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -44,7 +45,8 @@ export default function LoginPage() {
       );
       return;
     }
-    router.replace("/");
+    // back to the QR/deep-link target (same-site paths only), else the home page
+    router.replace(safeNext(new URLSearchParams(window.location.search).get("next")));
     router.refresh();
   }
 

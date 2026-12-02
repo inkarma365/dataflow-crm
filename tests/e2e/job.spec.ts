@@ -42,7 +42,8 @@ test.beforeAll(async ({ browser }: { browser: Browser }) => {
   await page.close();
 });
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page }, info) => {
+  if (info.titlePath.includes("logged out")) return;
   await login(page, ADMIN);
 });
 
@@ -130,8 +131,15 @@ test("⌘K search by serial opens the job", async ({ page, isMobile }) => {
   await expect(page.getByRole("heading", { level: 1, name: job.code })).toBeVisible();
 });
 
-test("Mostra password asks for confirmation", async ({ page }) => {
+test("Mostra password asks for confirmation; the secret is not in the page payload before", async ({ page }) => {
   await openJob(page);
+  // neither the HTML nor the RSC payload carries the RD secret before the explicit reveal
+  expect(await page.content()).not.toContain("pin-4321");
+  const html = await page.request.get(job.url);
+  expect(await html.text()).not.toContain("pin-4321");
+  const rsc = await page.request.get(job.url, { headers: { RSC: "1" } });
+  expect(rsc.ok()).toBe(true);
+  expect(await rsc.text()).not.toContain("pin-4321");
   await page.getByRole("button", { name: "Mostra password" }).click();
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("registrata");
@@ -152,4 +160,18 @@ test("customer page lists the customer's jobs", async ({ page }) => {
   await page.getByRole("link", { name: job.name }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: job.name })).toBeVisible();
   await expect(page.getByRole("link", { name: job.code }).first()).toBeVisible();
+});
+
+test.describe("logged out", () => {
+  test("a QR/deep link to the job lands on it after login", async ({ page }) => {
+    await page.goto(job.url + "?stampa=1");
+    await expect(page).toHaveURL(`/login?next=${encodeURIComponent(job.url + "?stampa=1")}`);
+    await page.getByLabel("Email").fill(ADMIN.email);
+    await page.getByLabel("Password").fill(ADMIN.password);
+    const submit = page.getByRole("button", { name: "Accedi" });
+    await expect(submit).toBeEnabled({ timeout: 30_000 });
+    await submit.click();
+    await expect(page).toHaveURL(job.url + "?stampa=1", { timeout: 20_000 });
+    await expect(page.getByRole("heading", { level: 1, name: job.code })).toBeVisible();
+  });
 });

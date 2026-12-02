@@ -2,7 +2,7 @@
 
 import { Loader2, Search, User } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { StatusBadge } from "@/components/job/status-badge";
 import {
   Command,
@@ -16,7 +16,6 @@ import {
 import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils";
 import type { SearchResult } from "@/server/search";
-import { searchAction } from "@/app/(app)/actions";
 import { WS_DOT } from "./nav-items";
 
 const OpenSearch = createContext<() => void>(() => {});
@@ -57,23 +56,25 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const [q, setQ] = useState("");
   const [result, setResult] = useState<{ q: string; data: SearchResult }>({ q: "", data: EMPTY });
-  const seq = useRef(0);
   const term = q.trim();
   const loading = term.length >= 2 && result.q !== term;
 
   useEffect(() => {
     if (term.length < 2) return;
-    const n = ++seq.current;
+    const ctrl = new AbortController();
     const t = setTimeout(() => {
-      searchAction(term)
-        .then((data) => {
-          if (n === seq.current) setResult({ q: term, data });
-        })
-        .catch(() => {
-          if (n === seq.current) setResult({ q: term, data: EMPTY });
+      fetch(`/api/search?q=${encodeURIComponent(term)}`, { signal: ctrl.signal, cache: "no-store" })
+        .then((res) => (res.ok ? (res.json() as Promise<SearchResult>) : EMPTY))
+        .then((data) => setResult({ q: term, data }))
+        .catch((e: unknown) => {
+          if ((e as Error)?.name !== "AbortError") setResult({ q: term, data: EMPTY });
         });
     }, 180);
-    return () => clearTimeout(t);
+    // a newer keystroke cancels the pending/in-flight request (no stale results)
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
   }, [term]);
 
   const go = (href: string) => {

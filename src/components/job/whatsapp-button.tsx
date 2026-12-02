@@ -19,30 +19,41 @@ export function WhatsAppButton({
   className,
   size = "default",
   onDone,
+  showReason = false,
 }: {
   url: string | null;
   eventId: string;
   className?: string;
   size?: "default" | "sm";
   onDone?: () => void;
+  /** Disabled state: also print the reason as text (touch users never see tooltips). */
+  showReason?: boolean;
 }) {
   const classes = cn(size === "sm" ? "h-11 md:h-8" : "h-11 md:h-9", className);
   if (!url) {
+    const reasonId = `wa-reason-${eventId}`;
     return (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            {/* disabled buttons get no pointer events: the wrapper carries the tooltip */}
-            <span tabIndex={0} className="inline-flex rounded-md">
-              <Button type="button" variant="outline" size={size} disabled className={classes}>
-                <MessageCircle aria-hidden />
-                Avvisa su WhatsApp
-              </Button>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent>{WHATSAPP_UNAVAILABLE}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              {/* disabled buttons get no pointer events: the wrapper carries the tooltip */}
+              <span tabIndex={0} className="inline-flex rounded-md" aria-describedby={showReason ? reasonId : undefined}>
+                <Button type="button" variant="outline" size={size} disabled className={classes}>
+                  <MessageCircle aria-hidden />
+                  Avvisa su WhatsApp
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{WHATSAPP_UNAVAILABLE}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+        {showReason && (
+          <span id={reasonId} className="text-xs text-muted-foreground">
+            {WHATSAPP_UNAVAILABLE}
+          </span>
+        )}
+      </span>
     );
   }
   return (

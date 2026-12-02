@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { forbidden, redirect } from "next/navigation";
 import { auth } from "./auth";
+import { loginUrl, NEXT_PATH_HEADER } from "./safe-next";
 
 export type SessionUser = {
   id: string;
@@ -22,10 +23,13 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   };
 }
 
-/** Real session check (the proxy only checks cookie presence). */
+/**
+ * Real session check (the proxy only checks cookie presence). Without a session it redirects
+ * to `/login?next=<current path>` (path forwarded by the proxy, sanitized by safeNext).
+ */
 export async function requireUser(): Promise<SessionUser> {
   const user = await getSessionUser();
-  if (!user) redirect("/login");
+  if (!user) redirect(loginUrl((await headers()).get(NEXT_PATH_HEADER)));
   return user;
 }
 
