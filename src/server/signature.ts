@@ -22,7 +22,7 @@ import { addNote } from "@/server/notes";
 import { inspectPng, pngDimensions } from "@/server/png";
 import { isPublicToken } from "@/server/public-job";
 import { getSettings, type Settings } from "@/server/settings";
-import { jobMessageContext } from "@/server/status";
+import { jobMessageContext, STALE_STATUS } from "@/server/status";
 
 /** Largest accepted signature image, decoded. */
 export const SIGNATURE_MAX_BYTES = 300 * 1024;
@@ -295,7 +295,16 @@ export async function createSignLink(
   db: Db,
   jobId: string,
   deps: Deps,
-  opts: { byUserId: string; replace?: boolean },
+  opts: {
+    byUserId: string;
+    replace?: boolean;
+    /**
+     * `job.updatedAt` (epoch ms) the operator's page showed. Checked and written in one synchronous
+     * transaction: when another operator created a link (or changed the job) meanwhile, STALE_STATUS
+     * and nothing is written, instead of silently replacing the link already emailed.
+     */
+    expectedUpdatedAt?: number;
+  },
 ): Promise<SignLinkResult> {
   const ctx = jobMessageContext(db, jobId, deps.baseUrl);
   if (!ctx) throw new UserError("Pratica non trovata");
@@ -306,7 +315,17 @@ export async function createSignLink(
   const now = deps.now();
   const token = randomBytes(SIGN_TOKEN_BYTES).toString("base64url");
   const expiresAt = new Date(now.getTime() + SIGN_LINK_DAYS * DAY_MS);
-  db.update(job).set({ signToken: token, signTokenExpiresAt: expiresAt, updatedAt: now }).where(eq(job.id, jobId)).run();
+  const writtenAt = db.transaction((tx) => {
+    const cur = tx.select({ status: job.status, signature: job.signature, updatedAt: job.updatedAt }).from(job).where(eq(job.id, jobId)).get();
+    if (!cur) throw new UserError("Pratica non trovata");
+    if (opts.expectedUpdatedAt !== undefined && cur.updatedAt.getTime() !== opts.expectedUpdatedAt) throw new UserError(STALE_STATUS);
+    if (isTerminal(cur.status)) throw new UserError(SIGN_LINK_CLOSED);
+    if (cur.signature && !opts.replace) throw new UserError(ALREADY_SIGNED);
+    // strictly increasing, so a second page holding the old value is always stale
+    const updatedAt = new Date(Math.max(now.getTime(), cur.updatedAt.getTime() + 1));
+    tx.update(job).set({ signToken: token, signTokenExpiresAt: expiresAt, updatedAt }).where(eq(job.id, jobId)).run();
+    return updatedAt;
+  });
 
   const { vars } = ctx;
   const url = `${deps.baseUrl.replace(/\/+$/, "")}/firma/${token}`;
@@ -348,7 +367,8 @@ export async function createSignLink(
         ? `Link per la firma inviato a ${emailedTo} (valido fino al ${until})`
         : `Link per la firma creato (valido fino al ${until}): ${email ? "invio dell'email non riuscito" : "il cliente non ha un'email"}`,
     },
-    now,
+    // addNote also sets job.updatedAt: never earlier than the value just written
+    new Date(Math.max(deps.now().getTime(), writtenAt.getTime())),
   );
   return { token, url, expiresAt, emailedTo, emailError, whatsappUrl };
 }

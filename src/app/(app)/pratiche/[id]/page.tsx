@@ -165,6 +165,7 @@ export default async function PraticaPage({
               customerEmail={data.customer.email}
               closed={isTerminal(job.status)}
               autoOpen={firma === "1"}
+              updatedAt={job.updatedAt.getTime()}
             />
           </Section>
 

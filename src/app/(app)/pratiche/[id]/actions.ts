@@ -234,11 +234,17 @@ export type SignLinkOk = {
 };
 
 /** Creates (or replaces) the remote sign link and emails it with the receipt when the customer has an email. */
-export async function createSignLinkAction(jobId: string, replace: boolean): Promise<ActionResult<SignLinkOk>> {
+export async function createSignLinkAction(
+  jobId: string,
+  replace: boolean,
+  /** job.updatedAt (epoch ms) the page showed: concurrent link creation → "ricarica" instead of overwriting. */
+  expectedUpdatedAt?: number,
+): Promise<ActionResult<SignLinkOk>> {
   const user = await requireUser();
   if (!isId(jobId)) return { ok: false, error: "Richiesta non valida" };
+  if (expectedUpdatedAt !== undefined && !Number.isSafeInteger(expectedUpdatedAt)) return { ok: false, error: "Richiesta non valida" };
   try {
-    const r = await createSignLink(getDb(), jobId, getDeps(), { byUserId: user.id, replace: replace === true });
+    const r = await createSignLink(getDb(), jobId, getDeps(), { byUserId: user.id, replace: replace === true, expectedUpdatedAt });
     revalidatePath(`/pratiche/${jobId}`);
     return { ok: true, url: r.url, expiresAt: r.expiresAt, emailedTo: r.emailedTo, emailError: r.emailError, whatsappUrl: r.whatsappUrl };
   } catch (e) {

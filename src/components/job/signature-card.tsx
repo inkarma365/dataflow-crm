@@ -53,6 +53,7 @@ export function SignatureCard({
   customerEmail,
   closed,
   autoOpen,
+  updatedAt,
 }: {
   jobId: string;
   code: string;
@@ -62,6 +63,8 @@ export function SignatureCard({
   customerEmail: string | null;
   closed: boolean;
   autoOpen: boolean;
+  /** job.updatedAt (epoch ms) the page shows: a link created meanwhile by someone else is not overwritten. */
+  updatedAt?: number;
 }) {
   const hydrated = useHydrated();
   const closedReasonId = useId();
@@ -126,7 +129,7 @@ export function SignatureCard({
       </div>
 
       <ScreenSignatureDialog {...dialogProps("schermo")} defaultName={customerName} customerEmail={customerEmail} code={code} />
-      <SignLinkDialog {...dialogProps("link")} customerEmail={customerEmail} activeLink={signLink} />
+      <SignLinkDialog {...dialogProps("link")} customerEmail={customerEmail} activeLink={signLink} updatedAt={updatedAt} />
       <PaperSignatureDialog {...dialogProps("carta")} />
 
       <AlertDialog open={ask !== null} onOpenChange={(o) => !o && setAsk(null)}>
