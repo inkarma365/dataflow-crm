@@ -120,6 +120,23 @@ const memberCols = {
   createdAt: user.createdAt,
 };
 
+/**
+ * Serializes user-admin mutations (create, role, (de)activation, password reset) in this process.
+ * The guards read SQLite synchronously but the Better Auth write comes after an `await`: without
+ * the queue two admins demoting each other at once would both pass `assertKeepsActiveAdmin`.
+ * The app runs as one Node process; the queue lives on globalThis so every bundle shares it.
+ * A rejected step does not block the ones queued after it.
+ */
+const LOCK = Symbol.for("dataflow.userAdminLock");
+type LockHolder = { [LOCK]?: Promise<unknown> };
+
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const g = globalThis as LockHolder;
+  const run = (g[LOCK] ?? Promise.resolve()).then(fn);
+  g[LOCK] = run.catch(() => undefined);
+  return run;
+}
+
 /** Everybody, active users first, then by name. */
 export function listTeam(db: Db): TeamMember[] {
   return db
@@ -152,29 +169,34 @@ export function assertKeepsActiveAdmin(db: Db, targetId: string): void {
 }
 
 /** Creates a user with a temporary password (the admin hands it over). */
-export async function createTeamUser(db: Db, api: AdminApi, input: NewUserInput): Promise<TeamMember> {
-  const v = newUserSchema.parse(input);
-  if (db.select({ id: user.id }).from(user).where(eq(user.email, v.email)).get()) throw new UserError(EMAIL_TAKEN);
-  const { id } = await api.createUser({ email: v.email, password: v.password, name: v.name, role: v.role });
-  return getMember(db, id);
+export function createTeamUser(db: Db, api: AdminApi, input: NewUserInput): Promise<TeamMember> {
+  return serialized(async () => {
+    const v = newUserSchema.parse(input);
+    const taken = db.select({ id: user.id }).from(user).where(eq(user.email, v.email)).get();
+    if (taken) throw new UserError(EMAIL_TAKEN);
+    const { id } = await api.createUser({ email: v.email, password: v.password, name: v.name, role: v.role });
+    return getMember(db, id);
+  });
 }
 
 const roleInput = z.object({ userId: z.string().min(1), role: z.enum(["admin", "user"], { error: "Ruolo non valido" }) });
 
 /** Amministratore ↔ Operatore. Never on yourself; never demotes the last active admin. */
-export async function changeRole(
+export function changeRole(
   db: Db,
   api: AdminApi,
   actorId: string,
   input: { userId: string; role: Role },
 ): Promise<TeamMember> {
-  const { userId, role } = roleInput.parse(input);
-  const target = getMember(db, userId);
-  if (userId === actorId) throw new UserError(SELF_ROLE);
-  if (target.role === role) return target;
-  if (role !== "admin") assertKeepsActiveAdmin(db, userId);
-  await api.setRole({ userId, role });
-  return getMember(db, userId);
+  return serialized(async () => {
+    const { userId, role } = roleInput.parse(input);
+    const target = getMember(db, userId);
+    if (userId === actorId) throw new UserError(SELF_ROLE);
+    if (target.role === role) return target;
+    if (role !== "admin") assertKeepsActiveAdmin(db, userId);
+    await api.setRole({ userId, role });
+    return getMember(db, userId);
+  });
 }
 
 /**
@@ -182,35 +204,39 @@ export async function changeRole(
  * A deactivated user cannot log in, is not assignable (getActiveUserIds, listUsers) and gets no
  * team notifications. Never on yourself; never the last active admin.
  */
-export async function setUserActive(
+export function setUserActive(
   db: Db,
   api: AdminApi,
   actorId: string,
   input: { userId: string; active: boolean },
 ): Promise<TeamMember> {
-  const target = getMember(db, input.userId);
-  if (input.active) {
-    if (!target.active) await api.unbanUser({ userId: target.id });
+  return serialized(async () => {
+    const target = getMember(db, input.userId);
+    if (input.active) {
+      if (!target.active) await api.unbanUser({ userId: target.id });
+      return getMember(db, target.id);
+    }
+    if (target.id === actorId) throw new UserError(SELF_DEACTIVATE);
+    if (!target.active) return target;
+    assertKeepsActiveAdmin(db, target.id);
+    await api.banUser({ userId: target.id, banReason: "Disattivato dall'amministratore" });
+    await api.revokeUserSessions({ userId: target.id }); // banUser already does it; explicit on purpose
     return getMember(db, target.id);
-  }
-  if (target.id === actorId) throw new UserError(SELF_DEACTIVATE);
-  if (!target.active) return target;
-  assertKeepsActiveAdmin(db, target.id);
-  await api.banUser({ userId: target.id, banReason: "Disattivato dall'amministratore" });
-  await api.revokeUserSessions({ userId: target.id }); // banUser already does it; explicit on purpose
-  return getMember(db, target.id);
+  });
 }
 
 /** Sets a new temporary password and closes every session of that user. */
-export async function resetUserPassword(
+export function resetUserPassword(
   db: Db,
   api: AdminApi,
   input: { userId: string; password: string },
 ): Promise<void> {
-  const password = passwordSchema.parse(input.password);
-  const target = getMember(db, input.userId);
-  await api.setUserPassword({ userId: target.id, newPassword: password });
-  await api.revokeUserSessions({ userId: target.id });
+  return serialized(async () => {
+    const password = passwordSchema.parse(input.password);
+    const target = getMember(db, input.userId);
+    await api.setUserPassword({ userId: target.id, newPassword: password });
+    await api.revokeUserSessions({ userId: target.id });
+  });
 }
 
 // ------------------------------------------------------------------------------------------

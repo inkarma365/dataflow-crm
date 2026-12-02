@@ -1,6 +1,16 @@
 "use client";
 
-import { KeyRound, Loader2, MoreHorizontal, ShieldCheck, ShieldOff, UserPlus, UserRoundCheck, UserRoundX } from "lucide-react";
+import {
+  KeyRound,
+  Loader2,
+  MoreHorizontal,
+  ShieldCheck,
+  ShieldOff,
+  TriangleAlert,
+  UserPlus,
+  UserRoundCheck,
+  UserRoundX,
+} from "lucide-react";
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -273,24 +283,97 @@ function UserMenu({
 
 type NewUserErrors = Partial<Record<"name" | "email" | "password" | "role", string>>;
 
+/** Credentials to hand over in person: kept only in the dialog's state, never sent back by the server. */
+type Handover = { name: string; email: string; password: string };
+
+/** On the final credentials step an outside click or Escape must not lose the temporary password. */
+function holdOpen(e: Event) {
+  e.preventDefault();
+}
+
 function NewUserDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+  const [created, setCreated] = useState<Handover | null>(null);
+  function change(o: boolean) {
+    if (!o) setCreated(null); // the password leaves memory with the dialog
+    onOpenChange(o);
+  }
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Nuovo utente</DialogTitle>
-          <DialogDescription>
-            Comunica di persona email e password temporanea: potrà cambiarla dal suo profilo.
-          </DialogDescription>
-        </DialogHeader>
-        {/* remounted at each opening: fresh fields and a new generated password */}
-        {open && <NewUserForm onDone={() => onOpenChange(false)} />}
+    <Dialog open={open} onOpenChange={change}>
+      <DialogContent
+        className="sm:max-w-md"
+        showCloseButton={!created}
+        onInteractOutside={created ? holdOpen : undefined}
+        onEscapeKeyDown={created ? holdOpen : undefined}
+      >
+        {created ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>Utente creato</DialogTitle>
+              <DialogDescription>Comunica di persona a {created.name} email e password temporanea.</DialogDescription>
+            </DialogHeader>
+            <HandoverStep handover={created} showEmail onDone={() => change(false)} />
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>Nuovo utente</DialogTitle>
+              <DialogDescription>
+                Comunica di persona email e password temporanea: potrà cambiarla dal suo profilo.
+              </DialogDescription>
+            </DialogHeader>
+            {/* remounted at each opening: fresh fields and a new generated password */}
+            {open && <NewUserForm onCreated={setCreated} />}
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );
 }
 
-function NewUserForm({ onDone }: { onDone: () => void }) {
+/** Final step after create / reset: the temporary password, shown this once, with Copia and "Fatto". */
+function HandoverStep({
+  handover,
+  showEmail,
+  onDone,
+}: {
+  handover: Handover;
+  showEmail?: boolean;
+  onDone: () => void;
+}) {
+  return (
+    <div>
+      <FieldGroup>
+        {showEmail && (
+          <Field>
+            <FieldLabel htmlFor="handover-email">Email</FieldLabel>
+            <Input id="handover-email" className="h-11 md:h-9" readOnly value={handover.email} />
+          </Field>
+        )}
+        <Field>
+          <FieldLabel htmlFor="handover-password">Password temporanea</FieldLabel>
+          <TempPasswordField id="handover-password" value={handover.password} readOnly />
+        </Field>
+      </FieldGroup>
+      <p
+        role="note"
+        className="mt-4 flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200"
+      >
+        <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+        <span>
+          Copiala o annotala adesso: la password non verrà più mostrata. {handover.name} potrà cambiarla dal suo
+          profilo.
+        </span>
+      </p>
+      <DialogFooter className="mt-6">
+        <Button type="button" className="h-11 md:h-8" onClick={onDone} autoFocus>
+          Fatto
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+function NewUserForm({ onCreated }: { onCreated: (h: Handover) => void }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState(() => generatePassword());
@@ -317,10 +400,8 @@ function NewUserForm({ onDone }: { onDone: () => void }) {
         else toast.error(r.error);
         return;
       }
-      toast.success("Utente creato", {
-        description: `Comunica a ${r.member.name} l'email ${r.member.email} e la password temporanea.`,
-      });
-      onDone();
+      // the password shown next is the one generated or typed here: the server never sends it back
+      onCreated({ name: r.member.name, email: r.member.email, password: v.data.password });
     });
   }
 
@@ -370,7 +451,7 @@ function NewUserForm({ onDone }: { onDone: () => void }) {
               setErrors((x) => ({ ...x, password: undefined }));
             }}
           />
-          {errors.password ? <FieldError>{errors.password}</FieldError> : <FieldDescription>Almeno 8 caratteri. Copiala prima di creare l&apos;utente.</FieldDescription>}
+          {errors.password ? <FieldError>{errors.password}</FieldError> : <FieldDescription>Almeno 8 caratteri. Dopo la creazione la rivedrai per copiarla.</FieldDescription>}
         </Field>
         <Field>
           <FieldLabel id="new-user-role-label">Ruolo</FieldLabel>
@@ -410,22 +491,46 @@ function NewUserForm({ onDone }: { onDone: () => void }) {
 }
 
 function ResetPasswordDialog({ user, onClose }: { user: TeamRow | null; onClose: () => void }) {
+  const [done, setDone] = useState<Handover | null>(null);
+  function close() {
+    setDone(null); // the password leaves memory with the dialog
+    onClose();
+  }
   return (
-    <Dialog open={user !== null} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Reimposta password</DialogTitle>
-          <DialogDescription>
-            {user?.name} dovrà usare la nuova password temporanea: le sue sessioni aperte vengono chiuse.
-          </DialogDescription>
-        </DialogHeader>
-        {user && <ResetPasswordForm user={user} onDone={onClose} />}
+    <Dialog open={user !== null} onOpenChange={(o) => !o && close()}>
+      <DialogContent
+        className="sm:max-w-md"
+        showCloseButton={!done}
+        onInteractOutside={done ? holdOpen : undefined}
+        onEscapeKeyDown={done ? holdOpen : undefined}
+      >
+        {done ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>Password reimpostata</DialogTitle>
+              <DialogDescription>
+                Le sessioni aperte di {done.name} sono state chiuse. Comunicagli di persona la nuova password.
+              </DialogDescription>
+            </DialogHeader>
+            <HandoverStep handover={done} onDone={close} />
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>Reimposta password</DialogTitle>
+              <DialogDescription>
+                {user?.name} dovrà usare la nuova password temporanea: le sue sessioni aperte vengono chiuse.
+              </DialogDescription>
+            </DialogHeader>
+            {user && <ResetPasswordForm user={user} onReset={setDone} />}
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );
 }
 
-function ResetPasswordForm({ user, onDone }: { user: TeamRow; onDone: () => void }) {
+function ResetPasswordForm({ user, onReset }: { user: TeamRow; onReset: (h: Handover) => void }) {
   const [password, setPassword] = useState(() => generatePassword());
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -442,8 +547,7 @@ function ResetPasswordForm({ user, onDone }: { user: TeamRow; onDone: () => void
         setError(r.error);
         return;
       }
-      toast.success("Password reimpostata", { description: `Comunica a ${user.name} la nuova password temporanea.` });
-      onDone();
+      onReset({ name: user.name, email: user.email, password: v.data });
     });
   }
   return (

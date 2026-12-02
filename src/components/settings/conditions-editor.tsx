@@ -214,7 +214,14 @@ export function ConditionsEditor({ initial, defaults }: { initial: ConditionsVal
       })}
 
       {/* POST (not a URL): the text can be long and must not end up in logs or history */}
-      <form ref={previewForm} method="post" action={PREVIEW_URL} target="_blank" hidden>
+      <form
+        ref={previewForm}
+        method="post"
+        encType="multipart/form-data" // no percent-encoding: keeps the body under the route's 64 KB cap
+        action={PREVIEW_URL}
+        target="_blank"
+        hidden
+      >
         <input type="hidden" name="workspace" value={previewWs} readOnly />
         <input type="hidden" name="text" value={form[previewWs]} readOnly />
         <input type="hidden" name="custodyDays" value={form.custodyDays} readOnly />

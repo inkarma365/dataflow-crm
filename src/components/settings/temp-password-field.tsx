@@ -6,17 +6,22 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { generatePassword } from "@/domain/users";
 
-/** Visible temporary password with "Genera" and "Copia" (the admin hands it over in person). */
+/**
+ * Visible temporary password with "Genera" and "Copia" (the admin hands it over in person).
+ * `readOnly` (the final handover step) keeps only "Copia".
+ */
 export function TempPasswordField({
   id,
   value,
   onChange,
   invalid,
+  readOnly,
 }: {
   id: string;
   value: string;
-  onChange: (v: string) => void;
+  onChange?: (v: string) => void;
   invalid?: boolean;
+  readOnly?: boolean;
 }) {
   async function copy() {
     try {
@@ -35,18 +40,22 @@ export function TempPasswordField({
         spellCheck={false}
         value={value}
         aria-invalid={invalid}
-        onChange={(e) => onChange(e.target.value)}
+        readOnly={readOnly}
+        onFocus={readOnly ? (e) => e.currentTarget.select() : undefined}
+        onChange={(e) => onChange?.(e.target.value)}
       />
-      <Button
-        type="button"
-        variant="outline"
-        className="size-11 md:size-9"
-        aria-label="Genera un'altra password"
-        title="Genera un'altra password"
-        onClick={() => onChange(generatePassword())}
-      >
-        <RefreshCw aria-hidden />
-      </Button>
+      {!readOnly && (
+        <Button
+          type="button"
+          variant="outline"
+          className="size-11 md:size-9"
+          aria-label="Genera un'altra password"
+          title="Genera un'altra password"
+          onClick={() => onChange?.(generatePassword())}
+        >
+          <RefreshCw aria-hidden />
+        </Button>
+      )}
       <Button
         type="button"
         variant="outline"

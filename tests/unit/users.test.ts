@@ -7,6 +7,7 @@ import { getActiveUserIds } from "@/server/active-users";
 import { UserError } from "@/server/errors";
 import { listUsers } from "@/server/job-list";
 import {
+  type AdminApi,
   adminApi,
   assertKeepsActiveAdmin,
   changeRole,
@@ -227,5 +228,62 @@ describe("own profile", () => {
     expect(sessionsOf(opId)).toBe(1); // a fresh session for this device only
     await expect(auth.api.getSession({ headers: other })).resolves.toBeNull();
     await expect(signIn("op@x.it", "Nuova-12345")).resolves.toBeInstanceOf(Headers);
+  });
+});
+
+describe("users: concurrent admin changes", () => {
+  /** Admin API that writes straight to the DB after a delay, like a slow Better Auth round trip. */
+  function slowApi(db: ReturnType<typeof createTestDb>): AdminApi {
+    const later = () => new Promise((r) => setTimeout(r, 30));
+    return {
+      createUser: async () => ({ id: "unused" }),
+      setRole: async ({ userId, role }) => {
+        await later();
+        db.update(user).set({ role }).where(eq(user.id, userId)).run();
+      },
+      banUser: async ({ userId }) => {
+        await later();
+        db.update(user).set({ banned: true }).where(eq(user.id, userId)).run();
+      },
+      unbanUser: async ({ userId }) => {
+        await later();
+        db.update(user).set({ banned: false }).where(eq(user.id, userId)).run();
+      },
+      setUserPassword: async () => {
+        await later();
+      },
+      revokeUserSessions: async () => undefined,
+    };
+  }
+
+  it("two admins demoting each other at once leave exactly one admin", async () => {
+    const { db, adminId, opId } = await setup();
+    db.update(user).set({ role: "admin" }).where(eq(user.id, opId)).run(); // two admins
+    const api = slowApi(db);
+    const results = await Promise.allSettled([
+      changeRole(db, api, adminId, { userId: opId, role: "user" }),
+      changeRole(db, api, opId, { userId: adminId, role: "user" }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const failed = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect(failed.reason.message).toBe(LAST_ADMIN);
+    expect(db.select().from(user).where(eq(user.role, "admin")).all()).toHaveLength(1);
+  });
+
+  it("a demotion racing a deactivation keeps one active admin, and the queue survives errors", async () => {
+    const { db, adminId, opId } = await setup();
+    db.update(user).set({ role: "admin" }).where(eq(user.id, opId)).run();
+    const api = slowApi(db);
+    const results = await Promise.allSettled([
+      setUserActive(db, api, adminId, { userId: opId, active: false }),
+      changeRole(db, api, opId, { userId: adminId, role: "user" }),
+    ]);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+    const activeAdmins = listTeam(db).filter((u) => u.role === "admin" && u.active);
+    expect(activeAdmins).toHaveLength(1);
+    // the next queued change still runs after a rejection
+    await expect(setUserActive(db, api, activeAdmins[0].id, { userId: opId, active: true })).resolves.toMatchObject({
+      active: true,
+    });
   });
 });

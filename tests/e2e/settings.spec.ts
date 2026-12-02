@@ -58,16 +58,44 @@ test("admin creates an operator who can log in; deactivation locks them out", as
   await dialog.getByLabel("Password temporanea").fill(password);
   await expect(dialog.getByRole("radio", { name: "Operatore" })).toHaveAttribute("aria-checked", "true");
   await dialog.getByRole("button", { name: "Crea utente" }).click();
-  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Utente creato" })).toBeVisible();
+
+  // the dialog stays on a credentials step until "Fatto": the temporary password is not lost
+  const created = page.getByRole("dialog", { name: "Utente creato" });
+  await expect(created).toBeVisible();
+  await expect(created.getByLabel("Password temporanea")).toHaveValue(password);
+  await expect(created.getByLabel("Password temporanea")).toHaveAttribute("readonly", "");
+  await expect(created.getByLabel("Email")).toHaveValue(email);
+  await expect(created).toContainText("non verrà più mostrata");
+  await expect(created.getByRole("button", { name: "Copia password" })).toBeVisible();
+  await expect(created.getByRole("button", { name: "Genera un'altra password" })).toHaveCount(0);
+  await page.mouse.click(5, 5); // a click outside does not dismiss it
+  await page.keyboard.press("Escape"); // nor does Escape
+  await expect(created).toBeVisible();
+  await created.getByRole("button", { name: "Fatto" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
   const team = page.getByRole("region", { name: "Utenti" });
   const row = team.getByRole("listitem").filter({ hasText: email });
   await expect(row).toContainText("Operatore");
   await expect(row).toContainText("Attivo");
 
-  // the new operator logs in
+  // reset password: the generated one is shown again on a final step, then works for login
+  await row.getByRole("button", { name: `Azioni per ${name}` }).click();
+  await page.getByRole("menuitem", { name: "Reimposta password" }).click();
+  const reset = page.getByRole("dialog", { name: "Reimposta password" });
+  const newPassword = await reset.getByLabel("Nuova password temporanea").inputValue();
+  expect(newPassword).toMatch(/^[A-Za-z2-9]{4}-[A-Za-z2-9]{4}-[A-Za-z2-9]{4}$/);
+  await reset.getByRole("button", { name: "Reimposta", exact: true }).click();
+  const done = page.getByRole("dialog", { name: "Password reimpostata" });
+  await expect(done.getByLabel("Password temporanea")).toHaveValue(newPassword);
+  await expect(done).toContainText("non verrà più mostrata");
+  await done.getByRole("button", { name: "Fatto" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // the new operator logs in with the reset password
   const ctx = await browser.newContext();
   const op = await ctx.newPage();
-  await login(op, { email, password });
+  await login(op, { email, password: newPassword });
   await expect(op.getByRole("heading", { name: "Oggi" })).toBeVisible();
 
   // the admin cannot deactivate themselves (no menu entry), but can deactivate the operator
@@ -82,7 +110,7 @@ test("admin creates an operator who can log in; deactivation locks them out", as
   await op.goto("/");
   await expect(op).toHaveURL(/\/login/);
   await op.getByLabel("Email").fill(email);
-  await op.getByLabel("Password").fill(password);
+  await op.getByLabel("Password").fill(newPassword);
   await op.getByRole("button", { name: "Accedi" }).click();
   await expect(op.getByText("Account disattivato")).toBeVisible();
   await ctx.close();
@@ -225,6 +253,12 @@ test("conditions: live count, unsaved guard and admin-only PDF preview of the un
   const pdf = readPdf(Buffer.from(await res.body()));
   expect(pdf.flat).toContain("ANTEPRIMA");
   expect(pdf.flat.replace(/\s+/g, " ")).toContain(`${marker} entro 45 giorni.`);
+
+  // an oversized body is refused before it is read
+  const big = await page.request.post("/impostazioni/condizioni/anteprima", {
+    form: { workspace: "rd", text: "a".repeat(200_000), custodyDays: "45", workCopyDays: "30" },
+  });
+  expect(big.status()).toBe(413);
 
   // "Ripristina bozza predefinita" asks for confirmation, then nothing is left to save
   await rd.getByRole("button", { name: "Ripristina bozza predefinita" }).click();
