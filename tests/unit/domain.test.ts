@@ -11,6 +11,21 @@ const KEY = Buffer.alloc(32, 7).toString("base64");
 
 describe("serial", () => {
   it("normalizes", () => expect(normalizeSerial("  wd-wx41 a123 ")).toBe("WD-WX41A123"));
+  it.each([
+    ["zero-width space", "WD​WX41", "WDWX41"],
+    ["zero-width joiner / BOM / word joiner", "﻿WD‍WX⁠41", "WDWX41"],
+    ["bidi marks", "‎WD-WX41‏", "WD-WX41"],
+    ["hyphen U+2010", "WD‐WX41", "WD-WX41"],
+    ["non-breaking hyphen U+2011", "WD‑WX41", "WD-WX41"],
+    ["figure dash U+2012", "WD‒WX41", "WD-WX41"],
+    ["en dash", "WD–WX41", "WD-WX41"],
+    ["em dash", "WD—WX41", "WD-WX41"],
+    ["minus sign", "WD−WX41", "WD-WX41"],
+    ["fullwidth letters and digits", "ｗｄ－ＷＸ４１", "WD-WX41"],
+    ["ideographic and no-break spaces", "WD　WX 41", "WDWX41"],
+    ["NFD → NFC", "SéRIE1", "SÉRIE1"],
+  ])("%s", (_label, raw, out) => expect(normalizeSerial(raw)).toBe(out));
+  it("fullwidth zeros still mean no serial", () => expect(isNoSerial(normalizeSerial("００００"))).toBe(true));
   it("detects no-serial", () => {
     expect(isNoSerial("0000")).toBe(true);
     expect(isNoSerial("000")).toBe(true);
