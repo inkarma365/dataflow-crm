@@ -475,7 +475,13 @@ describe("markPaperSigned", () => {
     const s = setup();
     const now = new Date("2026-12-02T11:00:00Z");
     const sig = markPaperSigned(s.db, { jobId: s.job.id }, "u1", now);
-    expect(sig).toEqual({ mode: "carta", signedAt: now.getTime(), byUserId: "u1" });
+    expect(sig).toEqual({
+      mode: "carta",
+      signedAt: now.getTime(),
+      byUserId: "u1",
+      // Task 12b (I1): the conditions current when it is marked
+      conditionsSnapshot: expect.objectContaining({ workspace: "rd", at: now.getTime() }),
+    });
     expect(getJob(s).signature).toEqual(sig);
     expect(notes(s).map((n) => n.body)).toEqual(["Ricevuta firmata su carta"]);
 
