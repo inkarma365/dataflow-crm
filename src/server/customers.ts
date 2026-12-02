@@ -2,6 +2,7 @@ import { z } from "@/lib/zod-it";
 import { count, desc, eq, inArray, max, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer, job } from "@/db/schema";
+import { UserError } from "@/server/errors";
 
 export type Customer = typeof customer.$inferSelect;
 
@@ -67,7 +68,7 @@ export function createCustomer(db: Db, input: CustomerInput, now: Date = new Dat
 export function updateCustomer(db: Db, id: string, input: CustomerInput, now: Date = new Date()): Customer {
   const i = customerInput.parse(input);
   const prev = db.select().from(customer).where(eq(customer.id, id)).get();
-  if (!prev) throw new Error("Cliente non trovato");
+  if (!prev) throw new UserError("Cliente non trovato");
   const row = db
     .update(customer)
     .set({
@@ -77,7 +78,7 @@ export function updateCustomer(db: Db, id: string, input: CustomerInput, now: Da
     .where(eq(customer.id, id))
     .returning()
     .get();
-  if (!row) throw new Error("Cliente non trovato");
+  if (!row) throw new UserError("Cliente non trovato");
   return row;
 }
 
