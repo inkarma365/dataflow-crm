@@ -77,6 +77,26 @@ export const intakeInput = z
   });
 export type IntakeInput = z.input<typeof intakeInput>;
 
+export const LINK_MISSING = "La pratica collegata non esiste";
+export const LINK_INVALID =
+  "Puoi collegare solo una pratica dello stesso cliente dell'altro reparto (recupero ↔ riparazione)";
+
+/**
+ * A linked job must exist, belong to the same customer and be in the other
+ * workspace (RE repair ↔ RD recovery); a job can't link to itself.
+ */
+function assertLinkable(db: Db, linkedId: string, owner: { customerId: string; workspace: Workspace; selfId?: string }) {
+  const linked = db
+    .select({ id: job.id, customerId: job.customerId, workspace: job.workspace })
+    .from(job)
+    .where(eq(job.id, linkedId))
+    .get();
+  if (!linked) throw new IntakeFieldError("linkedJobId", LINK_MISSING);
+  if (linked.id === owner.selfId || linked.customerId !== owner.customerId || linked.workspace === owner.workspace) {
+    throw new IntakeFieldError("linkedJobId", LINK_INVALID);
+  }
+}
+
 /** A transaction exposes the same query API as Db (sync driver). */
 function asDb(tx: unknown): Db {
   return tx as Db;
@@ -156,9 +176,7 @@ export function createJob(
     const tx = asDb(txn);
     const cust = tx.select().from(customer).where(eq(customer.id, input.customerId)).get();
     if (!cust) throw new IntakeFieldError("customerId", "Cliente non trovato");
-    if (input.linkedJobId && !tx.select({ id: job.id }).from(job).where(eq(job.id, input.linkedJobId)).get()) {
-      throw new IntakeFieldError("linkedJobId", "La pratica collegata non esiste");
-    }
+    if (input.linkedJobId) assertLinkable(tx, input.linkedJobId, { customerId: input.customerId, workspace: ws });
 
     const deviceIds: string[] = [];
     const types: string[] = [];
@@ -287,8 +305,8 @@ export function updateJobDetails(
     if (p.tracking !== undefined) set.tracking = emptyToNull(p.tracking);
     if (p.linkedJobId !== undefined) {
       set.linkedJobId = emptyToNull(p.linkedJobId);
-      if (set.linkedJobId && !tx.select({ id: job.id }).from(job).where(eq(job.id, set.linkedJobId)).get()) {
-        throw new IntakeFieldError("linkedJobId", "La pratica collegata non esiste");
+      if (set.linkedJobId) {
+        assertLinkable(tx, set.linkedJobId, { customerId: prev.customerId, workspace: prev.workspace, selfId: id });
       }
     }
     if (rd) {

@@ -100,6 +100,7 @@ export function CustomerPicker({
     return (
       <NewCustomerForm
         initial={creating}
+        error={error}
         onCancel={() => setCreating(null)}
         onCreated={(c) => {
           setCreating(null);
@@ -171,10 +172,13 @@ export function CustomerPicker({
 
 function NewCustomerForm({
   initial,
+  error,
   onCancel,
   onCreated,
 }: {
   initial: NewCustomer;
+  /** The intake's "no customer" error: the new customer is still unconfirmed. */
+  error?: string;
   onCancel: () => void;
   onCreated: (c: CustomerOption) => void;
 }) {
@@ -211,9 +215,10 @@ function NewCustomerForm({
     }
   }
 
-  // Inside the intake <form>: Enter creates the customer instead of doing nothing.
+  // Inside the intake <form>: Enter in a text field creates the customer. Enter on a
+  // button (Annulla, Privato/Azienda) keeps its own meaning.
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
       e.preventDefault();
       void create();
     }
@@ -240,7 +245,13 @@ function NewCustomerForm({
   );
 
   return (
-    <div role="group" aria-label="Nuovo cliente" onKeyDown={onKeyDown} className="rounded-lg border bg-muted/20 p-3 md:p-4">
+    <div
+      role="group"
+      aria-label="Nuovo cliente"
+      onKeyDown={onKeyDown}
+      data-invalid={!!error || undefined}
+      className="rounded-lg border bg-muted/20 p-3 data-[invalid=true]:border-destructive md:p-4"
+    >
       <div className="mb-4 flex items-center justify-between gap-3">
         <p className="font-medium">Nuovo cliente</p>
         <ToggleGroup
@@ -251,14 +262,15 @@ function NewCustomerForm({
           onValueChange={(k) => k && set({ kind: k as NewCustomer["kind"] })}
           aria-label="Tipo cliente"
         >
-          <ToggleGroupItem value="privato" className="h-10 px-3 md:h-8">
+          <ToggleGroupItem value="privato" className="h-11 px-3 md:h-8">
             Privato
           </ToggleGroupItem>
-          <ToggleGroupItem value="azienda" className="h-10 px-3 md:h-8">
+          <ToggleGroupItem value="azienda" className="h-11 px-3 md:h-8">
             Azienda
           </ToggleGroupItem>
         </ToggleGroup>
       </div>
+      {error && <FieldError className="-mt-2 mb-4">Completa i dati e conferma con «Crea cliente»</FieldError>}
       <FieldGroup className="gap-4">
         {azienda && field("companyName", "Ragione sociale", { autoComplete: "organization", autoFocus: true })}
         {field("name", azienda ? "Referente" : "Nome e cognome", { autoComplete: "name", autoFocus: !azienda && !initial.name })}

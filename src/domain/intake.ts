@@ -151,7 +151,19 @@ export function isDraftEmpty(d: IntakeDraft): boolean {
 }
 
 const DRAFT_VERSION = 1;
-export const draftKey = (ws: Workspace) => `intake-draft-${ws}`;
+const DRAFT_PREFIX = "intake-draft-";
+/** Per workspace and per user, so drafts never leak between operators sharing a browser. */
+export const draftKey = (ws: Workspace, userId: string) => `${DRAFT_PREFIX}${ws}:${userId}`;
+
+/** Removes every intake draft (all workspaces, all users); called at sign-out. */
+export function clearIntakeDrafts(storage: Pick<Storage, "length" | "key" | "removeItem">): void {
+  const keys: string[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const k = storage.key(i);
+    if (k?.startsWith(DRAFT_PREFIX)) keys.push(k);
+  }
+  for (const k of keys) storage.removeItem(k);
+}
 
 /** JSON for localStorage. The RD password is stripped. */
 export function serializeDraft(d: IntakeDraft, savedAt: Date): string {

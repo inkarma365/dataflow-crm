@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
 import {
+  clearIntakeDrafts,
   draftKey,
   draftToPayload,
   emptyDraft,
@@ -16,7 +17,7 @@ import {
 } from "@/domain/intake";
 import { createCustomer, customerInput } from "@/server/customers";
 import { linkableRecoveryJobs, submitCustomer, submitIntake } from "@/server/intake";
-import { intakeInput } from "@/server/jobs";
+import { intakeInput, LINK_INVALID, LINK_MISSING, updateJobDetails } from "@/server/jobs";
 
 beforeAll(() => {
   process.env.SECRETS_KEY = Buffer.alloc(32, 7).toString("base64");
@@ -57,7 +58,24 @@ describe("draft (de)serialization", () => {
   it("keeps duplicate choices and per-workspace key", () => {
     const raw = serializeDraft(filled({ devices: [{ ...newDevice(), serial: "X", sameAsDeviceId: "dev1" }] }), new Date());
     expect(parseDraft(raw, "rd")!.draft.devices[0].sameAsDeviceId).toBe("dev1");
-    expect(draftKey("re")).toBe("intake-draft-re");
+    expect(draftKey("re", "u1")).toBe("intake-draft-re:u1");
+    expect(draftKey("re", "u1")).not.toBe(draftKey("re", "u2"));
+  });
+  it("clearIntakeDrafts removes every intake draft and nothing else", () => {
+    const m = new Map([
+      ["intake-draft-rd:u1", "a"],
+      ["intake-draft-re:u2", "b"],
+      ["sidebar_state", "c"],
+    ]);
+    const storage = {
+      get length() {
+        return m.size;
+      },
+      key: (i: number) => [...m.keys()][i] ?? null,
+      removeItem: (k: string) => void m.delete(k),
+    };
+    clearIntakeDrafts(storage);
+    expect([...m.keys()]).toEqual(["sidebar_state"]);
   });
   it("empty draft is empty, a typed serial is not", () => {
     expect(isDraftEmpty(emptyDraft("rd"))).toBe(true);
@@ -195,6 +213,68 @@ describe("submitIntake", () => {
     expect(list.map((j) => [j.code, j.devices])).toEqual([["RD-2026-0001", "HDD"]]);
     expect(linkableRecoveryJobs(db, "other")).toEqual([]);
   });
+  describe("linked job (PCB repair ↔ recovery)", () => {
+    function linkSetup() {
+      const s = setup();
+      const rdJob = submitIntake(s.db, s.payload(), "open", "u1", s.deps);
+      if (!rdJob.ok) throw new Error("setup");
+      const other = createCustomer(s.db, { name: "Altro Cliente", phone: "320 0000000" });
+      const re = (o: object = {}) => ({
+        ...draftToPayload(
+          filled({
+            workspace: "re",
+            customer: { ...customer, id: s.c.id },
+            deviceType: "pcb_hdd_ssd",
+            devices: [{ ...newDevice(), serial: `PCB${Math.random()}` }],
+          }),
+        ),
+        ...o,
+      });
+      return { ...s, rdJobId: rdJob.jobId, other, re };
+    }
+    it("RE intake links an RD job of the same customer", () => {
+      const { db, deps, rdJobId, re } = linkSetup();
+      const r = submitIntake(db, re({ linkedJobId: rdJobId }), "open", "u1", deps);
+      expect(r).toMatchObject({ ok: true, code: "RE-2026-0001" });
+    });
+    it("missing job → LINK_MISSING on linkedJobId", () => {
+      const { db, deps, re } = linkSetup();
+      expect(submitIntake(db, re({ linkedJobId: "nope" }), "open", "u1", deps)).toEqual({
+        ok: false,
+        fieldErrors: { linkedJobId: LINK_MISSING },
+      });
+    });
+    it("job of another customer → LINK_INVALID", () => {
+      const { db, deps, rdJobId, other, re } = linkSetup();
+      expect(submitIntake(db, re({ customerId: other.id, linkedJobId: rdJobId }), "open", "u1", deps)).toEqual({
+        ok: false,
+        fieldErrors: { linkedJobId: LINK_INVALID },
+      });
+    });
+    it("same workspace (RD → RD) → LINK_INVALID", () => {
+      const { db, deps, rdJobId, payload } = linkSetup();
+      const r = submitIntake(
+        db,
+        { ...payload({ devices: [{ ...newDevice(), serial: "OTHER1" }] }), linkedJobId: rdJobId },
+        "open",
+        "u1",
+        deps,
+      );
+      expect(r).toEqual({ ok: false, fieldErrors: { linkedJobId: LINK_INVALID } });
+    });
+    it("updateJobDetails applies the same rule (other customer, same workspace, self) and accepts RD → RE", () => {
+      const { db, deps, rdJobId, other, re } = linkSetup();
+      const reOk = submitIntake(db, re(), "open", "u1", deps);
+      const reOther = submitIntake(db, re({ customerId: other.id }), "open", "u1", deps);
+      if (!reOk.ok || !reOther.ok) throw new Error("setup");
+      expect(() => updateJobDetails(db, rdJobId, { linkedJobId: reOther.jobId }, "u1", deps)).toThrow(LINK_INVALID);
+      expect(() => updateJobDetails(db, rdJobId, { linkedJobId: rdJobId }, "u1", deps)).toThrow(LINK_INVALID);
+      expect(() => updateJobDetails(db, rdJobId, { linkedJobId: "nope" }, "u1", deps)).toThrow(LINK_MISSING);
+      expect(updateJobDetails(db, rdJobId, { linkedJobId: reOk.jobId }, "u1", deps).job.linkedJobId).toBe(reOk.jobId);
+      expect(updateJobDetails(db, rdJobId, { linkedJobId: "" }, "u1", deps).job.linkedJobId).toBeNull();
+    });
+  });
+
   it("submitCustomer validates and returns a customer option", () => {
     const db = createTestDb();
     expect(submitCustomer(db, { name: "Ditta", phone: "1", kind: "azienda" }, new Date())).toEqual({

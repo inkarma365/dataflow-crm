@@ -2,7 +2,7 @@
 
 import { Eye, EyeOff, History, Loader2, PenLine, Printer, Store, Truck, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { createJobAction } from "@/app/(app)/w/[ws]/nuova/actions";
@@ -40,7 +40,7 @@ import {
 import { normalizeSerial } from "@/domain/serial";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { formatDateTime } from "@/lib/format";
-import { cn } from "@/lib/utils";
+import { cn, HIT_44 } from "@/lib/utils";
 import { CustomerPicker } from "./customer-picker";
 import { DeviceList, DeviceTypePicker, LinkedJobPicker } from "./device-fields";
 import { needsDuplicateChoice, type SerialCheckState } from "./serial-field";
@@ -54,12 +54,24 @@ export type IntakePrefill = {
 
 type Offer = { draft: IntakeDraft; savedAt: Date };
 
+/**
+ * Masks a plain text input (no type=password, so no password-manager capture).
+ * Inline on purpose: the CSS pipeline drops the non-standard `-webkit-text-security`.
+ * Fallback where it's unsupported: glyphs blurred into an unreadable smudge.
+ */
+function maskStyle(hydrated: boolean): CSSProperties {
+  const supported = hydrated && typeof CSS !== "undefined" && CSS.supports("-webkit-text-security", "disc");
+  return supported
+    ? ({ WebkitTextSecurity: "disc" } as CSSProperties)
+    : { color: "transparent", caretColor: "var(--foreground)", textShadow: "0 0 0.55em var(--foreground)" };
+}
+
 /** Fields the form renders an error next to; anything else goes to the form-level alert. */
 const SHOWN = /^(customerId|deviceType|description|linkedJobId|devices\.\d+\.serial)$/;
 
-function readOffer(ws: Workspace): Offer | null {
+function readOffer(ws: Workspace, userId: string): Offer | null {
   try {
-    const o = parseDraft(localStorage.getItem(draftKey(ws)), ws);
+    const o = parseDraft(localStorage.getItem(draftKey(ws, userId)), ws);
     return o && !isDraftEmpty(o.draft) ? o : null;
   } catch {
     return null;
@@ -77,17 +89,39 @@ function omit(e: FieldErrors, keys: string[]): FieldErrors {
  * "Nuova presa in carico": Cliente · Dispositivo · Problema, with live serial check,
  * draft autosave in localStorage and a sticky action bar on mobile.
  */
-export function IntakeForm({ workspace, prefill }: { workspace: Workspace; prefill?: IntakePrefill }) {
+export function IntakeForm({
+  workspace,
+  userId,
+  prefill,
+}: {
+  workspace: Workspace;
+  /** Current user: drafts are stored per user. */
+  userId: string;
+  prefill?: IntakePrefill;
+}) {
   // Remount once hydrated so the stored draft can be read in a state initializer
   // (the server render never sees localStorage).
   const hydrated = useHydrated();
-  return <IntakeFormInner key={hydrated ? "client" : "server"} hydrated={hydrated} ws={workspace} prefill={prefill} />;
+  return (
+    <IntakeFormInner key={hydrated ? "client" : "server"} hydrated={hydrated} ws={workspace} userId={userId} prefill={prefill} />
+  );
 }
 
-function IntakeFormInner({ hydrated, ws, prefill }: { hydrated: boolean; ws: Workspace; prefill?: IntakePrefill }) {
+function IntakeFormInner({
+  hydrated,
+  ws,
+  userId,
+  prefill,
+}: {
+  hydrated: boolean;
+  ws: Workspace;
+  userId: string;
+  prefill?: IntakePrefill;
+}) {
+  const storageKey = draftKey(ws, userId);
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
-  const [offer, setOffer] = useState<Offer | null>(() => (hydrated && !prefill ? readOffer(ws) : null));
+  const [offer, setOffer] = useState<Offer | null>(() => (hydrated && !prefill ? readOffer(ws, userId) : null));
   const [draft, setDraft] = useState<IntakeDraft>(() => emptyDraft(ws, prefill));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [checks, setChecks] = useState<Record<string, SerialCheckState>>({});
@@ -101,12 +135,12 @@ function IntakeFormInner({ hydrated, ws, prefill }: { hydrated: boolean; ws: Wor
   useEffect(() => {
     if (!dirty.current || saved.current) return;
     try {
-      if (isDraftEmpty(draft)) localStorage.removeItem(draftKey(ws));
-      else localStorage.setItem(draftKey(ws), serializeDraft(draft, new Date()));
+      if (isDraftEmpty(draft)) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, serializeDraft(draft, new Date()));
     } catch {
       // storage full or disabled: the form keeps working without a draft
     }
-  }, [draft, ws]);
+  }, [draft, storageKey]);
 
   const update = (fn: (d: IntakeDraft) => IntakeDraft, clear: string[] = []) => {
     dirty.current = true;
@@ -145,7 +179,9 @@ function IntakeFormInner({ hydrated, ws, prefill }: { hydrated: boolean; ws: Wor
     const el = formRef.current?.querySelector<HTMLElement>('[data-invalid="true"], [data-slot="alert"]');
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "center" });
-    el.querySelector<HTMLElement>("input, textarea, button")?.focus({ preventScroll: true });
+    const inputs = [...el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")];
+    const target = inputs.find((i) => !i.value) ?? inputs[0] ?? el.querySelector<HTMLElement>("button");
+    target?.focus({ preventScroll: true });
   }
 
   function showErrors(e: FieldErrors) {
@@ -179,7 +215,7 @@ function IntakeFormInner({ hydrated, ws, prefill }: { hydrated: boolean; ws: Wor
       if (r.ok) {
         saved.current = true;
         try {
-          localStorage.removeItem(draftKey(ws));
+          localStorage.removeItem(storageKey);
         } catch {}
         toast.success(`Pratica ${r.code} creata`);
         router.push(r.url);
@@ -230,7 +266,7 @@ function IntakeFormInner({ hydrated, ws, prefill }: { hydrated: boolean; ws: Wor
           }}
           onDiscard={() => {
             try {
-              localStorage.removeItem(draftKey(ws));
+              localStorage.removeItem(storageKey);
             } catch {}
             setOffer(null);
           }}
@@ -240,7 +276,13 @@ function IntakeFormInner({ hydrated, ws, prefill }: { hydrated: boolean; ws: Wor
       <Section n={1} ws={ws} title="Cliente">
         <CustomerPicker
           value={draft.customer}
-          onChange={(c) => set("customer", c, ["customerId"])}
+          onChange={(c) =>
+            // a link is only valid for the same customer: changing customer drops it (incl. the ?da= prefill)
+            update(
+              (d) => ({ ...d, customer: c, linkedJob: c && c.id === d.customer?.id ? d.linkedJob : null }),
+              ["customerId", "linkedJobId"],
+            )
+          }
           error={errors.customerId}
         />
       </Section>
@@ -331,11 +373,14 @@ function IntakeFormInner({ hydrated, ws, prefill }: { hydrated: boolean; ws: Wor
             </Field>
             <div className="grid gap-4 md:grid-cols-2">
               <Field>
-                <FieldLabel htmlFor="secret">Password / cifratura</FieldLabel>
+                <FieldLabel htmlFor="device-lock">Password / cifratura</FieldLabel>
                 <InputGroup className="h-11 md:h-9">
+                  {/* Deliberately not type=password: the customer's secret must never be offered
+                      to the browser password manager. Masked via inline style (see maskStyle). */}
                   <InputGroupInput
-                    id="secret"
-                    type={showSecret ? "text" : "password"}
+                    id="device-lock"
+                    name="device-lock-note"
+                    type="text"
                     value={draft.secret}
                     onChange={(e) => set("secret", e.target.value)}
                     autoComplete="off"
@@ -344,6 +389,10 @@ function IntakeFormInner({ hydrated, ws, prefill }: { hydrated: boolean; ws: Wor
                     spellCheck={false}
                     data-1p-ignore
                     data-lpignore="true"
+                    data-bwignore
+                    data-form-type="other"
+                    data-masked={!showSecret}
+                    style={showSecret ? undefined : maskStyle(hydrated)}
                     className="h-full"
                   />
                   <InputGroupAddon align="inline-end">
@@ -352,6 +401,7 @@ function IntakeFormInner({ hydrated, ws, prefill }: { hydrated: boolean; ws: Wor
                       aria-label={showSecret ? "Nascondi password" : "Mostra password"}
                       aria-pressed={showSecret}
                       onClick={() => setShowSecret((s) => !s)}
+                      className={HIT_44}
                     >
                       {showSecret ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
                     </InputGroupButton>

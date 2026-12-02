@@ -31,7 +31,7 @@ export function SymptomChips({
         <ToggleGroupItem
           key={s}
           value={s}
-          className="h-10 rounded-full px-3.5 text-sm font-normal data-[state=on]:border-foreground/70 data-[state=on]:bg-foreground data-[state=on]:font-medium data-[state=on]:text-background data-[state=on]:hover:bg-foreground/90 data-[state=on]:hover:text-background md:h-9"
+          className="h-11 rounded-full px-3.5 text-sm font-normal data-[state=on]:border-foreground/70 data-[state=on]:bg-foreground data-[state=on]:font-medium data-[state=on]:text-background data-[state=on]:hover:bg-foreground/90 data-[state=on]:hover:text-background md:h-9"
         >
           {value.includes(s) && <Check className="-ml-0.5" aria-hidden />}
           {s}

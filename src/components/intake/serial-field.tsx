@@ -17,6 +17,7 @@ import {
 import { isNoSerial, normalizeSerial } from "@/domain/serial";
 import { STATUS_LABELS, type Status } from "@/domain/status";
 import { formatDate } from "@/lib/format";
+import { cn, HIT_44 } from "@/lib/utils";
 
 /** Result of the live check for one device row; `for` is the normalized serial it answers. */
 export type SerialCheckState = { for: string; result: SerialCheckDto | "error" };
@@ -106,7 +107,7 @@ export function SerialField({
           <InputGroupButton
             variant="secondary"
             size="sm"
-            className="h-8 px-2.5 md:h-7"
+            className={cn("h-8 px-2.5 md:h-7", HIT_44)}
             onClick={() => onChange({ serial: NO_SERIAL, sameAsDeviceId: undefined, differentDevice: undefined })}
           >
             Nessun seriale
@@ -200,7 +201,7 @@ function DuplicateChoice({
             </>
           )}
         </p>
-        <Button type="button" variant="link" size="sm" className="-my-1 h-auto p-0" onClick={reset}>
+        <Button type="button" variant="link" size="sm" className={cn("-my-1 h-auto p-0", HIT_44)} onClick={reset}>
           Cambia
         </Button>
       </div>
@@ -225,7 +226,7 @@ function DuplicateChoice({
               <Button
                 type="button"
                 size="sm"
-                className="h-10 w-full md:h-8 md:w-auto"
+                className="h-11 w-full md:h-8 md:w-auto"
                 onClick={() => onChange({ sameAsDeviceId: c.device.id, differentDevice: undefined })}
               >
                 È questo dispositivo

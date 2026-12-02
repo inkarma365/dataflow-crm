@@ -29,7 +29,7 @@ export default async function NuovaPage({
   params: Promise<{ ws: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireUser();
+  const user = await requireUser();
   const { ws } = await params;
   if (!(ws in WORKSPACES)) notFound();
   const workspace = ws as Workspace;
@@ -47,7 +47,7 @@ export default async function NuovaPage({
           </span>
         </h1>
       </div>
-      <IntakeForm workspace={workspace} prefill={prefill} />
+      <IntakeForm workspace={workspace} userId={user.id} prefill={prefill} />
     </>
   );
 }

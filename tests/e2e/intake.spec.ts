@@ -26,6 +26,13 @@ async function pickCustomer(page: Page, name: string) {
   await expect(page.getByTestId("selected-customer")).toContainText(name);
 }
 
+/** The rd draft of the logged-in user (key `intake-draft-rd:<userId>`), or "". */
+const rdDraft = (page: Page) =>
+  page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith("intake-draft-rd:"));
+    return k ? (localStorage.getItem(k) ?? "") : "";
+  });
+
 async function save(page: Page) {
   await page.getByRole("button", { name: "Salva", exact: true }).click();
   await expect(page).toHaveURL(/\/pratiche\/[^/?]+$/, { timeout: 30_000 });
@@ -51,6 +58,7 @@ test("creates RD job with new customer and serial", async ({ page }) => {
 });
 
 test("duplicate serial shows choices", async ({ page }) => {
+  test.slow(); // two full intakes; WebKit emulation on slow machines can need >60s
   const name = `Dup Test ${uid()}`;
   const serial = `ST-${uid()}`;
   await openForm(page);
@@ -103,10 +111,19 @@ test("draft survives reload", async ({ page }) => {
   await page.getByLabel("Seriale").fill(serial);
   await page.getByLabel("Descrizione del problema").fill("Bozza da riprendere");
   await page.getByLabel("Password / cifratura").fill("segretissima");
-  await expect
-    .poll(() => page.evaluate(() => localStorage.getItem("intake-draft-rd") ?? ""))
-    .toContain("Bozza da riprendere");
-  expect(await page.evaluate(() => localStorage.getItem("intake-draft-rd"))).not.toContain("segretissima");
+  await expect.poll(() => rdDraft(page)).toContain("Bozza da riprendere");
+  expect(await rdDraft(page)).not.toContain("segretissima");
+  // never a credential field: the password manager must not offer to save it
+  await expect(page.getByLabel("Password / cifratura")).toHaveAttribute("type", "text");
+  await expect(page.getByLabel("Password / cifratura")).toHaveAttribute("data-masked", "true");
+  expect(
+    await page.getByLabel("Password / cifratura").evaluate((el) => {
+      const cs = getComputedStyle(el) as CSSStyleDeclaration & { webkitTextSecurity?: string };
+      return cs.webkitTextSecurity === "disc" || cs.color === "rgba(0, 0, 0, 0)";
+    }),
+  ).toBe(true);
+  await page.getByRole("button", { name: "Mostra password" }).click();
+  await expect(page.getByLabel("Password / cifratura")).toHaveAttribute("data-masked", "false");
 
   await page.reload();
   await page.getByRole("button", { name: "Riprendi bozza" }).click();
@@ -130,4 +147,18 @@ test("NAS add disk", async ({ page }) => {
   await expect(page.getByText(s1)).toBeVisible();
   await expect(page.getByText(s2)).toBeVisible();
   await expect(page.getByText("Disco 2")).toBeVisible();
+});
+
+test("unconfirmed new customer is flagged; Enter on Annulla does not create it", async ({ page }) => {
+  await openForm(page);
+  await page.getByLabel("Cerca cliente").fill("Cliente Sospeso");
+  await page.getByRole("option", { name: "Crea nuovo «Cliente Sospeso»" }).click();
+  await page.getByRole("button", { name: "Salva", exact: true }).click();
+  await expect(page.getByText("Completa i dati e conferma con «Crea cliente»")).toBeVisible();
+  await expect(page.getByLabel("Telefono")).toBeFocused(); // first empty field of the new customer
+  await page.getByLabel("Telefono").fill("333 4445566");
+  await page.getByRole("button", { name: "Annulla" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("group", { name: "Nuovo cliente" })).toHaveCount(0);
+  await expect(page.getByTestId("selected-customer")).toHaveCount(0);
 });

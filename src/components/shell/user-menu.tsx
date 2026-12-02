@@ -16,6 +16,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { clearIntakeDrafts } from "@/domain/intake";
 import { signOut } from "@/lib/auth-client";
 import { SECONDARY_NAV, type ShellUser } from "./nav-items";
 
@@ -55,6 +56,9 @@ export function UserMenu({
   const { theme = "system", setTheme } = useTheme();
 
   async function onSignOut() {
+    try {
+      clearIntakeDrafts(localStorage); // drafts hold customer data: never leave them to the next user
+    } catch {}
     await signOut();
     router.replace("/login");
     router.refresh();
