@@ -137,7 +137,7 @@ function JobForm({
           accessories: f.accessories,
           visualCondition: f.visualCondition,
           intakeMode: f.intakeMode,
-          tracking: f.intakeMode === "corriere" ? f.tracking : job.tracking,
+          tracking: f.intakeMode === "corriere" ? f.tracking : "", // no tracking for counter intake
           ...(rd ? { priorityData: f.priorityData, destinationMedia: f.destinationMedia } : {}),
           linkedJobId: f.linkedJobId,
         },
