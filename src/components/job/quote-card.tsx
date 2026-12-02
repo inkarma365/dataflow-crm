@@ -136,7 +136,7 @@ function QuoteForm({
     if (!description.trim()) return setError({ field: "description", message: "Scrivi la descrizione del preventivo" });
     setError(null);
     start(async () => {
-      const r = await sendQuoteAction(jobId, amount, description, status);
+      const r = await sendQuoteAction(jobId, amount, description, status, current?.version ?? 0);
       if (!r.ok) {
         setError({ field: null, message: r.error });
         router.refresh(); // e.g. changed meanwhile: the page shows the current state

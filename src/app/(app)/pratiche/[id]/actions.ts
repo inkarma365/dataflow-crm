@@ -130,15 +130,20 @@ export async function sendQuoteAction(
   amount: string,
   description: string,
   expectedFrom: string,
+  /** Quote version the dialog showed (0 = first quote): a double submit of a revision is refused. */
+  expectedVersion?: number,
 ): Promise<ActionResult<StatusChangeOk & { version: number }>> {
   const user = await requireUser();
   if (!isId(jobId) || !isStatus(expectedFrom) || typeof amount !== "string" || typeof description !== "string") {
     return { ok: false, error: "Richiesta non valida" };
   }
+  if (expectedVersion !== undefined && !(Number.isInteger(expectedVersion) && expectedVersion >= 0)) {
+    return { ok: false, error: "Richiesta non valida" };
+  }
   const cents = parseEuro(amount);
   if (cents === null) return { ok: false, error: AMOUNT_INVALID };
   try {
-    const r = await sendQuote(getDb(), { jobId, amountCents: cents, description, byUserId: user.id, expectedFrom }, getDeps());
+    const r = await sendQuote(getDb(), { jobId, amountCents: cents, description, byUserId: user.id, expectedFrom, expectedVersion }, getDeps());
     revalidatePath(`/pratiche/${jobId}`);
     return {
       ok: true,
