@@ -54,8 +54,9 @@ export async function changeStatusAction(
 ): Promise<ActionResult<StatusChangeOk>> {
   const user = await requireUser();
   if (!isId(jobId) || !isStatus(to) || !isStatus(expectedFrom)) return { ok: false, error: "Richiesta non valida" };
-  // "Preventivo inviato" only through sendQuoteAction (amount + description, quote email)
-  const blocked = manualStatusError(to);
+  // "Preventivo inviato" only through sendQuoteAction; approvato/rifiutato from it only through
+  // recordQuoteResponseAction / the customer link. expectedFrom is enforced by changeStatus.
+  const blocked = manualStatusError(to, expectedFrom);
   if (blocked) return { ok: false, error: blocked };
   try {
     const r = await changeStatus(

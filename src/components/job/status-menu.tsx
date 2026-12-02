@@ -66,7 +66,9 @@ export function StatusActions({
 
   function open(to: Status) {
     if (to === "preventivo_inviato") return setQuoteOpen(true);
-    if ((to === "approvato" || to === "rifiutato") && quote?.pending) {
+    // mirrors manualStatusError on the server: from preventivo_inviato an answer must be recorded
+    if ((to === "approvato" || to === "rifiutato") && status === "preventivo_inviato") {
+      if (!quote) return setQuoteOpen(true); // legacy job without quote data: send one first
       return setRecordDecision(to === "approvato" ? "approve" : "reject");
     }
     setTarget(to);

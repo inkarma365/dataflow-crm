@@ -118,6 +118,43 @@ test("customer approves the quote from the link", async ({ page, browser }) => {
   await expect(card).toContainText("Approvato");
   await expect(card).toContainText("Mario Rossi");
   await expect(card).toContainText("link");
+
+  // revising an answered quote warns, then archives the answer in the timeline
+  await card.getByRole("button", { name: "Aggiorna preventivo" }).click();
+  const dialog = op.getByRole("dialog");
+  await expect(dialog.getByTestId("quote-revision-warning")).toContainText("tornerà da «Approvato» a «Preventivo inviato»");
+  await expect(dialog.getByTestId("quote-revision-warning")).toContainText("verrà archiviata");
+  await dialog.getByLabel("Importo").fill("320,00");
+  await dialog.getByRole("button", { name: "Invia preventivo" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(op.getByTestId("job-status")).toHaveText("Preventivo inviato");
+  await expect(op.getByRole("list", { name: "Cronologia" })).toContainText(
+    /Risposta al preventivo v1 \(250,00\s€\) archiviata per l'invio della versione 2: approvato da Mario Rossi, via link/,
+  );
+  await op.close();
+});
+
+test("an answer after the job was cancelled shows that the quote is closed", async ({ page, browser }) => {
+  test.slow();
+  const op = await operator(browser);
+  const job = await createJobViaIntake(op);
+  await sendQuote(op, job, "180,00", "Sostituzione PCB");
+  const link = await publicLink(job);
+  await openPublic(page, link);
+
+  // meanwhile the operator cancels the job
+  await openJob(op, job);
+  await op.getByRole("region", { name: "Intestazione pratica" }).getByRole("button", { name: "Cambia stato" }).click();
+  await op.getByRole("menuitem", { name: "Annullato" }).click();
+  await op.getByRole("alertdialog").getByRole("button", { name: "Conferma" }).click();
+  await expect(op.getByTestId("job-status")).toHaveText("Annullato");
+
+  await respond(page, "Mario Rossi", "Approvo il preventivo");
+  const outcome = page.getByTestId("quote-outcome");
+  await expect(outcome).toContainText("Il preventivo non è più in attesa di risposta");
+  await expect(outcome).toBeFocused();
+  await expect(page.getByTestId("public-status")).toHaveText("Annullato");
+  await expect(page.getByRole("button", { name: "Approvo il preventivo" })).toHaveCount(0);
   await op.close();
 });
 
@@ -169,6 +206,15 @@ test("status menu routes 'Preventivo inviato' to the quote dialog; operator reco
   await expect(page.getByTestId("job-status")).toHaveText("Preventivo inviato");
   const card = page.getByRole("region", { name: "Preventivo" });
   await expect(card).toContainText(EURO("1250,50")); // it-IT does not group 4-digit amounts
+
+  // while the quote is pending, "Rifiutato" from the status menu opens "Registra risposta"
+  await header.getByRole("button", { name: "Cambia stato" }).click();
+  await page.getByRole("menuitem", { name: "Rifiutato" }).click();
+  const viaMenu = page.getByRole("dialog");
+  await expect(viaMenu.getByRole("heading", { name: "Registra risposta" })).toBeVisible();
+  await expect(viaMenu.getByRole("radio", { name: "Rifiutato" })).toBeChecked();
+  await viaMenu.getByRole("button", { name: "Annulla" }).click();
+  await expect(viaMenu).toBeHidden();
 
   await card.getByRole("button", { name: "Registra risposta" }).click();
   const rec = page.getByRole("dialog");

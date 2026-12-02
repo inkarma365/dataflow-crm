@@ -1,6 +1,6 @@
 "use client";
 
-import { Clock, Loader2, Pencil, ReceiptText, Send } from "lucide-react";
+import { Clock, Loader2, Pencil, ReceiptText, Send, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useState, useTransition } from "react";
 import { recordQuoteResponseAction, sendQuoteAction } from "@/app/(app)/pratiche/[id]/actions";
@@ -21,9 +21,9 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { centsToInput, parseEuro } from "@/domain/money";
-import { isTerminal, type Status } from "@/domain/status";
+import { isTerminal, STATUS_LABELS, type Status } from "@/domain/status";
 import { useHydrated } from "@/hooks/use-hydrated";
-import { formatDateTime, formatEuro } from "@/lib/format";
+import { formatDateTime, formatEuro, formatWhen } from "@/lib/format";
 import { HIT_44 } from "@/lib/utils";
 import type { JobQuote } from "@/server/job-page";
 import { StatusBadge } from "./status-badge";
@@ -74,7 +74,7 @@ export function QuoteDialog({
   onOpenChange: (open: boolean) => void;
   jobId: string;
   status: Status;
-  current: Pick<JobQuote, "amountCents" | "description" | "version"> | null;
+  current: Pick<JobQuote, "amountCents" | "description" | "version" | "response"> | null;
   customerEmail: string | null;
 }) {
   const gen = useOpenGeneration(open);
@@ -103,7 +103,7 @@ function QuoteForm({
 }: {
   jobId: string;
   status: Status;
-  current: Pick<JobQuote, "amountCents" | "description" | "version"> | null;
+  current: Pick<JobQuote, "amountCents" | "description" | "version" | "response"> | null;
   customerEmail: string | null;
   onDone: () => void;
 }) {
@@ -114,6 +114,19 @@ function QuoteForm({
   const [error, setError] = useState<{ field: "amount" | "description" | null; message: string } | null>(null);
   const [pending, start] = useTransition();
   const revision = !!current;
+  // a revision from a later status, or over a recorded answer: say exactly what will happen
+  const pastQuote = status === "approvato" || status === "rifiutato" || status === "in_lavorazione" || status === "pronto";
+  const answer = current?.response ?? null;
+  const warning =
+    revision && (pastQuote || answer)
+      ? [
+          pastQuote && `La pratica tornerà da «${STATUS_LABELS[status]}» a «Preventivo inviato».`,
+          answer &&
+            `La risposta del cliente alla versione ${current!.version} (${answer.decision} il ${formatWhen(answer.at)}) verrà archiviata nella cronologia e il cliente dovrà rispondere di nuovo.`,
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : null;
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -146,6 +159,15 @@ function QuoteForm({
           {revision && ` Il preventivo attuale (versione ${current!.version}) non potrà più essere approvato.`}
         </DialogDescription>
       </DialogHeader>
+      {warning && (
+        <p
+          data-testid="quote-revision-warning"
+          className="flex gap-2 rounded-lg border border-amber-600/30 bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200"
+        >
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span>{warning}</span>
+        </p>
+      )}
       <div className="grid gap-2">
         <Label htmlFor={ids.amount}>Importo</Label>
         <InputGroup className="h-11 md:h-9">

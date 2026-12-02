@@ -14,7 +14,7 @@ import { UserError } from "@/server/errors";
 import { createJob, intakeInput } from "@/server/jobs";
 import { loadJobPage } from "@/server/job-page";
 import { loadPublicJob } from "@/server/public-job";
-import { manualStatusError, recordQuoteResponse, respondToQuote, sendQuote } from "@/server/quote";
+import { manualStatusError, quoteAwaitingAnswer, recordQuoteResponse, respondToQuote, sendQuote } from "@/server/quote";
 import { updateSettings } from "@/server/settings";
 import { changeStatus } from "@/server/status";
 
@@ -322,5 +322,110 @@ describe("clientIp", () => {
     expect(clientIp(h({ "x-real-ip": "198.51.100.2" }))).toBe("198.51.100.2");
     expect(clientIp(h({ "x-forwarded-for": " , 1.2.3.4", "x-real-ip": "198.51.100.2" }))).toBe("198.51.100.2");
     expect(clientIp(h({}))).toBeNull();
+  });
+});
+
+describe("fix round 1", () => {
+  const notes = (d: ReturnType<typeof createTestDb>, id: string) => d.select().from(note).where(eq(note.jobId, id)).all();
+
+  it("revising an answered quote archives the answer (decision, name, channel, ip, at, version) before clearing it", async () => {
+    const s = await quoted();
+    const { deps } = testDeps();
+    await respondToQuote(s.db, customerInput(s.job.publicToken, 1), deps);
+    await changeStatus(s.db, { jobId: s.job.id, to: "in_lavorazione", byUserId: "u1", sendEmail: false }, deps);
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 45_000, description: "Danni aggiuntivi", byUserId: "u1" }, deps);
+
+    const row = getJob(s.db, s.job.id);
+    expect(row).toMatchObject({ status: "preventivo_inviato", quoteVersion: 2, quoteResponse: null });
+    const archived = notes(s.db, s.job.id);
+    expect(archived).toHaveLength(1);
+    expect(archived[0].authorId).toBe("u1");
+    expect(archived[0].body).toMatch(/^Risposta al preventivo v1 \(250,00\s€\) archiviata per l'invio della versione 2: approvato da Mario Rossi, via link, IP 203\.0\.113\.7, il 02\/12\/2026 alle 10:00\.$/);
+    // it renders in the job timeline and never on the public page
+    const page = loadJobPage(s.db, s.job.id, deps.baseUrl)!;
+    expect(page.timeline.some((t) => t.kind === "note" && t.body.includes("archiviata"))).toBe(true);
+    expect(JSON.stringify(loadPublicJob(s.db, s.job.publicToken))).not.toContain("archiviata");
+  });
+
+  it("an operator-recorded answer is archived with channel and operator", async () => {
+    const s = await quoted();
+    const { deps } = testDeps();
+    await recordQuoteResponse(s.db, { jobId: s.job.id, decision: "reject", channel: "telefono", byUserId: "u1" }, deps);
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 9_900, description: "Solo diagnosi", byUserId: "u1" }, deps);
+    expect(notes(s.db, s.job.id)[0].body).toContain("v1 (250,00");
+    expect(notes(s.db, s.job.id)[0].body).toContain("rifiutato, via telefono, registrata da Anna, il 02/12/2026 alle 10:00.");
+  });
+
+  it("no answer → nothing to archive", async () => {
+    const s = await quoted();
+    const { deps } = testDeps();
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 1, description: "x", byUserId: "u1" }, deps);
+    expect(notes(s.db, s.job.id)).toHaveLength(0);
+  });
+
+  it("quoteResponse is cleared only when the archive is written (same transaction)", async () => {
+    const s = await quoted();
+    const { deps, sent } = testDeps();
+    await respondToQuote(s.db, customerInput(s.job.publicToken, 1), deps);
+    const before = getJob(s.db, s.job.id);
+    // the archive insert fails → the whole revision rolls back, the answer stays
+    s.db.$client.exec("CREATE TRIGGER no_notes BEFORE INSERT ON note BEGIN SELECT RAISE(ABORT, 'archivio non disponibile'); END;");
+    await expect(
+      sendQuote(s.db, { jobId: s.job.id, amountCents: 1, description: "x", byUserId: "u1" }, deps),
+    ).rejects.toThrow(/insert into "note"/); // drizzle wraps the trigger's RAISE
+    const after = getJob(s.db, s.job.id);
+    expect(after.quoteResponse).toEqual(before.quoteResponse);
+    expect(after).toMatchObject({ status: "approvato", quoteVersion: 1, quoteAmountCents: 25_000 });
+    expect(events(s.db, s.job.id).at(-1)?.to).toBe("approvato");
+    expect(sent).toHaveLength(0);
+    // a stale page also writes neither
+    s.db.$client.exec("DROP TRIGGER no_notes;");
+    await expect(
+      sendQuote(s.db, { jobId: s.job.id, amountCents: 1, description: "x", byUserId: "u1", expectedFrom: "preventivo_inviato" }, deps),
+    ).rejects.toThrow("ricarica la pagina");
+    expect(getJob(s.db, s.job.id).quoteResponse).toEqual(before.quoteResponse);
+    expect(notes(s.db, s.job.id)).toHaveLength(0);
+  });
+
+  it("approvato/rifiutato from preventivo_inviato only through the answer services", () => {
+    expect(manualStatusError("approvato", "preventivo_inviato")).toMatch(/Registra risposta/);
+    expect(manualStatusError("rifiutato", "preventivo_inviato")).toMatch(/Registra risposta/);
+    expect(manualStatusError("annullato", "preventivo_inviato")).toBeNull();
+    expect(manualStatusError("approvato", "in_diagnosi")).toBeNull();
+    expect(manualStatusError("preventivo_inviato", "in_diagnosi")).toMatch(/Invia preventivo/);
+  });
+
+  it.each(["​​", "--", "M.", "​M‍", "12", "  "])("name %j is rejected", async (bad) => {
+    const s = await quoted();
+    const { deps } = testDeps();
+    await expect(respondToQuote(s.db, { ...customerInput(s.job.publicToken, 1), name: bad }, deps)).rejects.toThrow(
+      "Inserisci nome e cognome (almeno 2 lettere)",
+    );
+    expect(getJob(s.db, s.job.id).quoteResponse).toBeNull();
+  });
+
+  it("the stored name is cleaned of invisible characters; non-strings are rejected", async () => {
+    const s = await quoted();
+    const { deps } = testDeps();
+    await respondToQuote(s.db, { ...customerInput(s.job.publicToken, 1), name: " Zoë​  N‮go " }, deps);
+    expect(getJob(s.db, s.job.id).quoteResponse?.name).toBe("Zoë Ngo");
+    const t = await quoted();
+    await expect(
+      respondToQuote(t.db, { ...customerInput(t.job.publicToken, 1), name: 42 as unknown as string }, deps),
+    ).rejects.toThrow("Inserisci nome e cognome");
+  });
+
+  it("stale answer knows whether the newer version still awaits an answer", async () => {
+    const s = setup();
+    const { deps } = testDeps();
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 100, description: "a", byUserId: "u1" }, deps);
+    await sendQuote(s.db, { jobId: s.job.id, amountCents: 200, description: "b", byUserId: "u1" }, deps);
+    let r = await respondToQuote(s.db, customerInput(s.job.publicToken, 1), deps);
+    expect(r.result).toBe("stale");
+    expect(quoteAwaitingAnswer(r.job!)).toBe(true);
+    await respondToQuote(s.db, customerInput(s.job.publicToken, 2, "reject"), deps);
+    r = await respondToQuote(s.db, customerInput(s.job.publicToken, 1), deps);
+    expect(r.result).toBe("stale");
+    expect(quoteAwaitingAnswer(r.job!)).toBe(false);
   });
 });

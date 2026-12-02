@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { cleanPersonName, personNameError } from "@/domain/person-name";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils";
 
@@ -27,9 +28,6 @@ export type PublicQuoteView = {
   canRespond: boolean;
   response: { decision: "approvato" | "rifiutato"; at: string } | null;
 };
-
-const NAME_MIN = 2;
-const NAME_ERROR = "Inserisci nome e cognome (almeno 2 caratteri)";
 
 type Tone = "success" | "info" | "warning" | "error";
 const TONE: Record<Tone, { box: string; icon: typeof Info }> = {
@@ -63,7 +61,9 @@ function outcome(s: RespondState): { tone: Tone; title: string; body: string } |
       return {
         tone: "warning",
         title: "Il preventivo è stato aggiornato",
-        body: `Il nuovo importo è ${s.amount}. Leggi il preventivo aggiornato qui sopra prima di rispondere.`,
+        body: s.canRespond
+          ? `Il nuovo importo è ${s.amount}. Leggi il preventivo aggiornato qui sopra prima di rispondere.`
+          : `Il nuovo importo è ${s.amount}. Non è più in attesa di una tua risposta: lo stato aggiornato della pratica è indicato in alto.`,
       };
     case "closed":
       return {
@@ -84,9 +84,11 @@ function outcome(s: RespondState): { tone: Tone; title: string; body: string } |
  * Quote on the customer page: amount, description and, while it awaits an answer, the
  * "Nome e cognome" field with "Approvo il preventivo" / "Rifiuto". Each choice asks for
  * confirmation; the version travels in the request so a revised quote is never approved blindly.
- * The component stays mounted across the post-answer refresh, so the outcome message persists.
+ * The component stays mounted across the post-answer refresh, so the outcome message persists;
+ * `quote` is null when the quote is no longer shown (e.g. the job was cancelled meanwhile): then
+ * only the outcome message renders (or nothing at all).
  */
-export function QuotePanel({ token, code, quote }: { token: string; code: string; quote: PublicQuoteView }) {
+export function QuotePanel({ token, code, quote }: { token: string; code: string; quote: PublicQuoteView | null }) {
   const hydrated = useHydrated();
   const [state, dispatch, pending] = useActionState(respondToQuoteAction, { kind: "idle" });
   const [name, setName] = useState("");
@@ -104,8 +106,9 @@ export function QuotePanel({ token, code, quote }: { token: string; code: string
   }, [state]);
 
   function choose(decision: "approve" | "reject") {
-    if (name.trim().length < NAME_MIN) {
-      setNameError(NAME_ERROR);
+    const err = personNameError(name);
+    if (err) {
+      setNameError(err);
       nameRef.current?.focus();
       return;
     }
@@ -118,13 +121,41 @@ export function QuotePanel({ token, code, quote }: { token: string; code: string
     if (!formRef.current) return;
     const fd = new FormData(formRef.current); // token + version (hidden fields) + name
     fd.set("decision", ask);
-    fd.set("name", name.trim());
+    fd.set("name", cleanPersonName(name));
     setAskOpen(false);
     startTransition(() => dispatch(fd));
   }
 
   const msg = outcome(state);
   const Icon = msg ? TONE[msg.tone].icon : Info;
+  const banner = msg && (
+    <div
+      ref={bannerRef}
+      tabIndex={-1}
+      role="status"
+      data-testid="quote-outcome"
+      className={cn("flex gap-3 rounded-lg border p-3.5 text-sm outline-none", TONE[msg.tone].box)}
+    >
+      <Icon className="mt-0.5 size-5 shrink-0" aria-hidden />
+      <div className="min-w-0 space-y-0.5">
+        <p className="font-semibold">{msg.title}</p>
+        <p className="opacity-90">{msg.body}</p>
+      </div>
+    </div>
+  );
+
+  if (!quote) {
+    // the quote is no longer shown: keep only the outcome of the answer just sent
+    return banner ? (
+      <section aria-labelledby={ids.title} className="rounded-xl border bg-card p-5 shadow-xs sm:p-6" data-hydrated={hydrated}>
+        <h2 id={ids.title} className="mb-3 text-base font-semibold">
+          Preventivo
+        </h2>
+        {banner}
+      </section>
+    ) : null;
+  }
+
   const showSummary = quote.response && state.kind !== "ok" && state.kind !== "already";
 
   return (
@@ -148,23 +179,7 @@ export function QuotePanel({ token, code, quote }: { token: string; code: string
         <p className="mt-3 text-sm leading-relaxed break-words whitespace-pre-wrap">{quote.description}</p>
       </div>
 
-      {msg && (
-        <div className="px-5 pb-5 sm:px-6">
-          <div
-            ref={bannerRef}
-            tabIndex={-1}
-            role="status"
-            data-testid="quote-outcome"
-            className={cn("flex gap-3 rounded-lg border p-3.5 text-sm outline-none", TONE[msg.tone].box)}
-          >
-            <Icon className="mt-0.5 size-5 shrink-0" aria-hidden />
-            <div className="min-w-0 space-y-0.5">
-              <p className="font-semibold">{msg.title}</p>
-              <p className="opacity-90">{msg.body}</p>
-            </div>
-          </div>
-        </div>
-      )}
+      {banner && <div className="px-5 pb-5 sm:px-6">{banner}</div>}
 
       {quote.canRespond ? (
         <form
@@ -191,7 +206,7 @@ export function QuotePanel({ token, code, quote }: { token: string; code: string
               value={name}
               onChange={(e) => {
                 setName(e.target.value);
-                if (nameError && e.target.value.trim().length >= NAME_MIN) setNameError(null);
+                if (nameError && !personNameError(e.target.value)) setNameError(null);
               }}
               aria-invalid={!!nameError || undefined}
               aria-describedby={nameError ? `${ids.nameErr} ${ids.nameHelp}` : ids.nameHelp}

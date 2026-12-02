@@ -24,6 +24,8 @@ export type PublicJob = {
   devices: { type: string; brand: string | null; model: string | null }[];
   /** Oldest first; `revised` marks a revised quote (preventivo_inviato → preventivo_inviato). */
   timeline: { status: Status; at: Date; revised: boolean }[];
+  /** A quote was ever sent: the page keeps the quote panel mounted (outcome messages survive). */
+  hasQuote: boolean;
   /**
    * Shown while the quote awaits an answer, or once the current version has one.
    * `response` carries no name, IP or channel.
@@ -90,6 +92,7 @@ export function loadPublicJob(db: Db, token: string): PublicJob | null {
     createdAt: j.createdAt,
     devices,
     timeline,
+    hasQuote: j.quoteVersion > 0,
     quote,
     company: {
       name: c.name,

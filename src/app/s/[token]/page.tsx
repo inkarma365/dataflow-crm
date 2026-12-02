@@ -87,20 +87,26 @@ export default async function PublicJobPage({ params }: Props) {
           </dl>
         </section>
 
-        {pub.quote && (
+        {/* mounted whenever a quote exists, even when it is no longer shown (e.g. job annullato
+            while the customer answered), so the outcome message of the answer still renders */}
+        {pub.hasQuote && (
           <QuotePanel
             token={token}
             code={pub.code}
-            quote={{
-              amount: formatEuro(pub.quote.amountCents),
-              description: pub.quote.description,
-              version: pub.quote.version,
-              sentAt: pub.quote.sentAt ? formatDate(pub.quote.sentAt) : null,
-              canRespond: pub.quote.canRespond,
-              response: pub.quote.response
-                ? { decision: pub.quote.response.decision, at: formatWhen(pub.quote.response.at) }
-                : null,
-            }}
+            quote={
+              pub.quote
+                ? {
+                    amount: formatEuro(pub.quote.amountCents),
+                    description: pub.quote.description,
+                    version: pub.quote.version,
+                    sentAt: pub.quote.sentAt ? formatDate(pub.quote.sentAt) : null,
+                    canRespond: pub.quote.canRespond,
+                    response: pub.quote.response
+                      ? { decision: pub.quote.response.decision, at: formatWhen(pub.quote.response.at) }
+                      : null,
+                  }
+                : null
+            }
           />
         )}
 

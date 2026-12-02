@@ -8,7 +8,7 @@ import { formatEuro, formatWhen } from "@/lib/format";
 import { getDeps } from "@/server/deps";
 import { userMessage } from "@/server/errors";
 import { isPublicToken } from "@/server/public-job";
-import { respondToQuote } from "@/server/quote";
+import { quoteAwaitingAnswer, respondToQuote } from "@/server/quote";
 
 /** What the customer page shows after an answer (amounts and dates preformatted, Europe/Rome). */
 export type RespondState =
@@ -16,7 +16,8 @@ export type RespondState =
   | { kind: "error"; error: string }
   | { kind: "ok"; decision: "approvato" | "rifiutato" }
   | { kind: "already"; decision: "approvato" | "rifiutato"; at: string }
-  | { kind: "stale"; amount: string }
+  /** `canRespond`: the newer version still awaits an answer (the form is shown again). */
+  | { kind: "stale"; amount: string; canRespond: boolean }
   | { kind: "closed" }
   | { kind: "not_found" };
 
@@ -26,10 +27,15 @@ export type RespondState =
  * FormData: token, version, decision ("approve" | "reject"), name.
  */
 export async function respondToQuoteAction(_prev: RespondState, form: FormData): Promise<RespondState> {
-  const token = String(form.get("token") ?? "");
-  const version = Number(form.get("version"));
-  const decision = form.get("decision");
-  const name = String(form.get("name") ?? "");
+  // only string fields: a File (multipart) or a missing field becomes "" and fails validation
+  const field = (k: string) => {
+    const v = form.get(k);
+    return typeof v === "string" ? v : "";
+  };
+  const token = field("token");
+  const version = /^\d{1,9}$/.test(field("version")) ? Number(field("version")) : NaN;
+  const decision = field("decision");
+  const name = field("name");
   if (!isPublicToken(token) || !Number.isInteger(version) || (decision !== "approve" && decision !== "reject")) {
     return { kind: "error", error: "Richiesta non valida: ricarica la pagina e riprova" };
   }
@@ -52,7 +58,11 @@ export async function respondToQuoteAction(_prev: RespondState, form: FormData):
     case "already":
       return { kind: "already", decision: j!.quoteResponse!.decision, at: formatWhen(new Date(j!.quoteResponse!.at)) };
     case "stale":
-      return { kind: "stale", amount: j?.quoteAmountCents == null ? "" : formatEuro(j.quoteAmountCents) };
+      return {
+        kind: "stale",
+        amount: j?.quoteAmountCents == null ? "" : formatEuro(j.quoteAmountCents),
+        canRespond: !!j && quoteAwaitingAnswer(j),
+      };
     case "closed":
       return { kind: "closed" };
     default:
