@@ -144,7 +144,9 @@ test.describe("logged out", () => {
     const submit = page.getByRole("button", { name: "Accedi" });
     await expect(submit).toBeEnabled({ timeout: 30_000 });
     await submit.click();
-    await expect(page).toHaveURL(job.url + "?stampa=1", { timeout: 20_000 });
-    await expect(page.getByRole("heading", { level: 1, name: job.code })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: job.code })).toBeVisible({ timeout: 20_000 });
+    // ?stampa=1 survived the login: the print banner shows, then the page drops the parameter
+    await expect(page.getByRole("region", { name: "Stampa documenti" })).toBeVisible();
+    await expect(page).toHaveURL(job.url);
   });
 });

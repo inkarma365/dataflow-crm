@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { DevicesCard } from "@/components/job/devices";
+import { DocumentsCard, PrintPrompt } from "@/components/job/documents";
 import { JobHeader } from "@/components/job/header";
 import { LinkedJobs } from "@/components/job/linked-jobs";
 import { NoteComposer } from "@/components/job/notes";
@@ -84,12 +85,18 @@ function ProblemCard({ data }: { data: JobPageData }) {
 }
 
 /**
- * Job page. `?stampa=1` / `?firma=1` (from the intake) are ignored here for now:
- * Tasks 11 (receipt/labels) and 12 (signature) hook into them.
+ * Job page. `?stampa=1` (intake "Salva e stampa") shows the print banner; `?firma=1` is for Task 12.
  */
-export default async function PraticaPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function PraticaPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   await requireUser();
   const { id } = await params;
+  const { stampa } = await searchParams;
   const data = loadJobPage(getDb(), id, getDeps().baseUrl);
   if (!data) notFound();
   const { job } = data;
@@ -97,6 +104,12 @@ export default async function PraticaPage({ params }: { params: Promise<{ id: st
   return (
     <>
       <JobHeader data={data} />
+      <PrintPrompt
+        jobId={job.id}
+        code={job.code}
+        open={stampa === "1"}
+        hasGeneratedCodes={data.devices.some((d) => d.serialGenerated)}
+      />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
         <div className="min-w-0 space-y-4">
           <Section title={data.devices.length > 1 ? `Dispositivi (${data.devices.length})` : "Dispositivo"}>
@@ -136,7 +149,11 @@ export default async function PraticaPage({ params }: { params: Promise<{ id: st
             )}
           </Section>
 
-          {/* SLOT Task 11: documenti (ricevuta, etichette) · SLOT Task 12: firma — mount here. */}
+          <Section title="Documenti">
+            <DocumentsCard jobId={job.id} customerEmail={data.customer.email} />
+          </Section>
+
+          {/* SLOT Task 12: firma — mount here. */}
 
           {(data.linked.length > 0 || job.workspace === "rd") && (
             <Section title="Pratiche collegate">

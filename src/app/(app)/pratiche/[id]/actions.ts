@@ -10,6 +10,7 @@ import { userMessage } from "@/server/errors";
 import { addNote } from "@/server/notes";
 import { parseEuro } from "@/domain/money";
 import { manualStatusError, recordQuoteResponse, sendQuote, type QuoteChannel, type QuoteDecision } from "@/server/quote";
+import { sendReceiptEmail } from "@/server/receipt-email";
 import { revealSecret } from "@/server/secrets";
 import { changeStatus, markWhatsAppClicked, type EmailStatus } from "@/server/status";
 
@@ -182,5 +183,18 @@ export async function recordQuoteResponseAction(
     };
   } catch (e) {
     return { ok: false, error: userMessage(e, "recordQuoteResponse") };
+  }
+}
+
+/** Emails the customer copy of the receipt as a PDF attachment and notes it in the timeline. */
+export async function sendReceiptEmailAction(jobId: string): Promise<ActionResult<{ email: string }>> {
+  const user = await requireUser();
+  if (!isId(jobId)) return { ok: false, error: "Richiesta non valida" };
+  try {
+    const r = await sendReceiptEmail(getDb(), { jobId, byUserId: user.id }, getDeps());
+    revalidatePath(`/pratiche/${jobId}`);
+    return { ok: true, email: r.email };
+  } catch (e) {
+    return { ok: false, error: userMessage(e, "sendReceiptEmail") };
   }
 }

@@ -24,6 +24,11 @@ export type Deps = {
   baseUrl: string;
 };
 
+/** `PUBLIC_BASE_URL` without trailing slash (links in emails, QR codes). */
+export function publicBaseUrl(): string {
+  return (process.env.PUBLIC_BASE_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+}
+
 /** Real dependencies. `notify` is a logging stub until Task 13. */
 export function getDeps(): Deps {
   return {
@@ -32,6 +37,6 @@ export function getDeps(): Deps {
     notify: async (p) => {
       console.log(`[notify:stub] ${p.userIds.join(",")} ${p.title}`);
     },
-    baseUrl: (process.env.PUBLIC_BASE_URL ?? "http://localhost:3000").replace(/\/+$/, ""),
+    baseUrl: publicBaseUrl(),
   };
 }

@@ -8,6 +8,12 @@ const nextConfig: NextConfig = {
     serverActions: { bodySizeLimit: "9mb" },
   },
   images: { unoptimized: true },
+  // PDF fonts are read with fs at runtime (src/pdf/fonts.ts): copy them into the standalone output
+  // for every route that renders a PDF (receipt/labels routes, and the job page's email action).
+  outputFileTracingIncludes: {
+    "/api/jobs/**": ["./assets/fonts/**/*"],
+    "/pratiche/**": ["./assets/fonts/**/*"],
+  },
   async headers() {
     return [
       {
