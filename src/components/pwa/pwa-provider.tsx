@@ -31,7 +31,7 @@ export function PwaProvider({ children }: { children: ReactNode }) {
       options={REGISTRATION}
     >
       {children}
-      {!disable && <UpdateToast />}
+      <UpdateToast app={!disable} />
     </SerwistProvider>
   );
 }

@@ -12,6 +12,9 @@ const revision = randomUUID();
 export const { dynamic, dynamicParams, revalidate, generateStaticParams, GET } = createSerwistRoute({
   additionalPrecacheEntries: [{ url: "/~offline", revision }],
   swSrc: "src/app/sw.ts",
+  // iOS launch screens (~350 KB): iOS fetches them once at "Aggiungi a Home"; precaching them
+  // would download all ten on every install of the service worker
+  globIgnores: ["public/splash/**"],
   // Native esbuild (devDependency), used only while building: the output is a plain JS file and
   // nothing esbuild-related is loaded by the production server. esbuild-wasm is not an option on
   // Windows: its CLI wipes the environment (SystemRoot included) and Node's OpenSSL then fails with

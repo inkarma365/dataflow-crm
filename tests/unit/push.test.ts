@@ -4,6 +4,8 @@ import { pushSubscription, user } from "@/db/schema";
 import { getNotificationPrefs, updateNotificationPrefs } from "@/server/profile";
 import {
   deletePushSubscription,
+  isAllowedPushEndpoint,
+  pushResultForError,
   pushResultForStatus,
   pushSubscriptionInput,
   savePushSubscription,
@@ -41,6 +43,57 @@ describe("pushResultForStatus", () => {
   ] as const)("%s → %s", (code, expected) => expect(pushResultForStatus(code)).toBe(expected));
 });
 
+describe("pushResultForError (rejected sends)", () => {
+  it("404/410 → gone", () => {
+    expect(pushResultForError(404, "")).toBe("gone");
+    expect(pushResultForError(410, "push subscription has unsubscribed or expired")).toBe("gone");
+  });
+  it("a VAPID key mismatch (server keys rotated) → gone", () => {
+    expect(
+      pushResultForError(
+        403,
+        "the key in the authorization header does not correspond to the sender ID used to subscribe this user. Please ensure you use the correct sender ID and server key from the Firebase console.",
+      ),
+    ).toBe("gone");
+    expect(
+      pushResultForError(403, "The VAPID credentials in the authorization header do not correspond to the credentials used to create the subscriptions."),
+    ).toBe("gone");
+    expect(pushResultForError(403, '{"reason":"VapidPkHashMismatch"}')).toBe("gone");
+    expect(pushResultForError(400, "VAPID public key mismatch")).toBe("gone");
+  });
+  it("other rejections stay errors (a bad server config must not wipe every subscription)", () => {
+    expect(pushResultForError(403, '{"reason":"BadJwtToken"}')).toBe("error");
+    expect(pushResultForError(400, "UnauthorizedRegistration")).toBe("error");
+    expect(pushResultForError(429, "")).toBe("error");
+    expect(pushResultForError(500, "mismatch")).toBe("error");
+    expect(pushResultForError(undefined, "")).toBe("error");
+  });
+});
+
+describe("isAllowedPushEndpoint (only real push services: no SSRF)", () => {
+  it.each([
+    "https://fcm.googleapis.com/fcm/send/abc:def",
+    "https://updates.push.services.mozilla.com/wpush/v2/gAAAA",
+    "https://web.push.apple.com/QGhkd",
+    "https://api.push.apple.com/3/device/x",
+    "https://wns2-par02p.notify.windows.com/w/?token=abc",
+    "https://fcm.googleapis.com:443/fcm/send/abc",
+  ])("accepts %s", (u) => expect(isAllowedPushEndpoint(u)).toBe(true));
+  it.each([
+    "http://fcm.googleapis.com/fcm/send/abc",
+    "https://127.0.0.1:8443/x",
+    "https://localhost/x",
+    "https://10.0.0.5/x",
+    "https://[::1]/x",
+    "https://evil.example/x",
+    "https://fcm.googleapis.com.evil.example/x",
+    "https://evilnotify.windows.com/x",
+    "https://fcm.googleapis.com:8443/x",
+    "https://user:pw@fcm.googleapis.com/x",
+    "not a url",
+  ])("rejects %s", (u) => expect(isAllowedPushEndpoint(u)).toBe(false));
+});
+
 describe("vapidConfig", () => {
   const keys = { VAPID_PUBLIC_KEY: "pub", VAPID_PRIVATE_KEY: "priv" };
   it("is null without both keys (push disabled)", () => {
@@ -58,8 +111,12 @@ describe("vapidConfig", () => {
   it("falls back to NEXT_PUBLIC_VAPID_PUBLIC_KEY for the public key", () => {
     expect(vapidConfig({ NEXT_PUBLIC_VAPID_PUBLIC_KEY: "pub2", VAPID_PRIVATE_KEY: "priv" }, "a@b.it")?.publicKey).toBe("pub2");
   });
-  it("is null when the company email is missing (no valid subject)", () => {
+  it("without a company email falls back to the https PUBLIC_BASE_URL as subject", () => {
+    expect(vapidConfig({ ...keys, PUBLIC_BASE_URL: "https://crm.data-flow.pro/" }, " ")?.subject).toBe("https://crm.data-flow.pro");
+  });
+  it("is null when there is no email and no https base URL (no valid subject)", () => {
     expect(vapidConfig(keys, " ")).toBeNull();
+    expect(vapidConfig({ ...keys, PUBLIC_BASE_URL: "http://localhost:3000" }, "")).toBeNull();
   });
 });
 
@@ -82,13 +139,14 @@ describe("pushSubscriptionInput", () => {
     expect(pushSubscriptionInput.safeParse(sub()).success).toBe(true);
   });
   it.each([
-    ["http endpoint", { ...sub("http://push.example/a") }],
+    ["http endpoint", { ...sub("http://fcm.googleapis.com/fcm/send/a") }],
     ["not a url", { ...sub("nope") }],
-    ["too long endpoint", { ...sub(`https://push.example/${"a".repeat(2100)}`) }],
-    ["missing keys", { endpoint: "https://push.example/a" }],
-    ["missing auth", { endpoint: "https://push.example/a", keys: { p256dh: "x".repeat(20) } }],
-    ["huge key", { endpoint: "https://push.example/a", keys: { p256dh: "x".repeat(500), auth: "abc" } }],
-    ["non base64url key", { endpoint: "https://push.example/a", keys: { p256dh: "<script>", auth: "abc" } }],
+    ["too long endpoint", { ...sub(`https://fcm.googleapis.com/fcm/send/${"a".repeat(2100)}`) }],
+    ["missing keys", { endpoint: "https://fcm.googleapis.com/fcm/send/a" }],
+    ["missing auth", { endpoint: "https://fcm.googleapis.com/fcm/send/a", keys: { p256dh: "x".repeat(20) } }],
+    ["huge key", { endpoint: "https://fcm.googleapis.com/fcm/send/a", keys: { p256dh: "x".repeat(500), auth: "abc" } }],
+    ["non base64url key", { endpoint: "https://fcm.googleapis.com/fcm/send/a", keys: { p256dh: "<script>", auth: "abc" } }],
+    ["not a push service", { ...sub("https://127.0.0.1:8443/x") }],
   ])("rejects %s", (_name, value) => expect(pushSubscriptionInput.safeParse(value).success).toBe(false));
 });
 

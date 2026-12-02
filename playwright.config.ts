@@ -20,7 +20,9 @@ export default defineConfig({
   globalSetup: "./tests/e2e/global-setup.ts",
   workers: 1,
   timeout: 60_000, // WebKit emulation on slow machines can take >10s to hydrate
-  use: { baseURL },
+  // The service worker is tested in pwa.spec.ts only (it opts back in): elsewhere it would add a
+  // registration + ~45 precache downloads per test context and route every GET through the SW.
+  use: { baseURL, serviceWorkers: "block" },
   projects: [
     { name: "mobile", use: { ...devices["iPhone 13"] } },
     { name: "desktop", use: { ...devices["Desktop Chrome"] } },

@@ -39,6 +39,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
       toastOptions={{
         classNames: {
           toast: "cn-toast",
+          // sonner's default action button is 24 px tall: keep touch targets >= 44 px
+          actionButton: "h-11! px-4! text-sm!",
+          cancelButton: "h-11! px-4! text-sm!",
         },
       }}
       {...props}

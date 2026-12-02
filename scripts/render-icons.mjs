@@ -1,13 +1,18 @@
 // One-off generator for the PWA icons: renders the SVG sources in Playwright's Chromium (no native
 // image library) and writes the PNGs to public/icons/ and src/app/favicon.ico.
-// Usage: node scripts/render-icons.mjs   (the outputs are committed; rerun only to change the design)
+// Also renders the iOS launch screens (public/splash/, list in src/lib/splash-screens.ts).
+// Usage: node scripts/render-icons.mjs [icons|splash]   (default: both; the outputs are
+// committed, rerun only to change the design)
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium } from "@playwright/test";
+import { SPLASH_DEVICES, SPLASH_SCHEMES, splashFile } from "../src/lib/splash-screens.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SRC = path.join(ROOT, "assets/icon");
 const OUT = path.join(ROOT, "public/icons");
+const SPLASH_OUT = path.join(ROOT, "public/splash");
+const only = process.argv[2];
 
 // Palette: deep blue (the RD workspace hue, --ws-rd, darkened), white glyph, amber accent (--ws-re).
 const BLUE_TOP = "#2456c7";
@@ -87,20 +92,55 @@ async function render(page, svg, size) {
   return page.locator("svg").screenshot({ omitBackground: true });
 }
 
-mkdirSync(OUT, { recursive: true });
-mkdirSync(SRC, { recursive: true });
-writeFileSync(path.join(SRC, "icon.svg"), iconSvg({ size: 512, radius: 512 * 0.22 }));
-writeFileSync(path.join(SRC, "icon-maskable.svg"), iconSvg({ size: 512, glyphSize: 0.46 }));
-writeFileSync(path.join(SRC, "badge.svg"), VARIANTS.at(-1).svg);
+/** Launch screen: app background (globals.css --background), the icon and the name, centered. */
+const SPLASH_COLORS = {
+  light: { bg: "#ffffff", fg: "#171717" },
+  dark: { bg: "#171717", fg: "#fafafa" },
+};
+function splashHtml(device, scheme) {
+  const { bg, fg } = SPLASH_COLORS[scheme];
+  const icon = iconSvg({ size: 112, radius: 112 * 0.22 });
+  return `<!doctype html><html><body style="margin:0;width:${device.width}px;height:${device.height}px;background:${bg};
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;
+    font:600 26px/1 -apple-system,'Segoe UI',system-ui,sans-serif;color:${fg};letter-spacing:-0.01em">
+    ${icon}<div>Dataflow</div></body></html>`;
+}
 
 const browser = await chromium.launch();
-const page = await browser.newPage({ deviceScaleFactor: 1 });
-for (const v of VARIANTS) {
-  writeFileSync(path.join(OUT, v.file), await render(page, v.svg, v.size));
-  console.log(`public/icons/${v.file}`);
+
+if (only !== "splash") {
+  mkdirSync(OUT, { recursive: true });
+  mkdirSync(SRC, { recursive: true });
+  writeFileSync(path.join(SRC, "icon.svg"), iconSvg({ size: 512, radius: 512 * 0.22 }));
+  writeFileSync(path.join(SRC, "icon-maskable.svg"), iconSvg({ size: 512, glyphSize: 0.46 }));
+  writeFileSync(path.join(SRC, "badge.svg"), VARIANTS.at(-1).svg);
+  const page = await browser.newPage({ deviceScaleFactor: 1 });
+  for (const v of VARIANTS) {
+    writeFileSync(path.join(OUT, v.file), await render(page, v.svg, v.size));
+    console.log(`public/icons/${v.file}`);
+  }
+  const favicons = [];
+  for (const size of FAVICON_SIZES) favicons.push({ size, data: await render(page, faviconSvg(size), size) });
+  writeFileSync(path.join(ROOT, "src/app/favicon.ico"), ico(favicons));
+  console.log("src/app/favicon.ico");
+  await page.close();
 }
-const favicons = [];
-for (const size of FAVICON_SIZES) favicons.push({ size, data: await render(page, faviconSvg(size), size) });
-writeFileSync(path.join(ROOT, "src/app/favicon.ico"), ico(favicons));
-console.log("src/app/favicon.ico");
+
+if (only !== "icons") {
+  mkdirSync(SPLASH_OUT, { recursive: true });
+  for (const device of SPLASH_DEVICES) {
+    const page = await browser.newPage({
+      viewport: { width: device.width, height: device.height },
+      deviceScaleFactor: device.ratio,
+    });
+    for (const scheme of SPLASH_SCHEMES) {
+      await page.setContent(splashHtml(device, scheme));
+      const file = splashFile(device, scheme);
+      writeFileSync(path.join(SPLASH_OUT, file), await page.screenshot());
+      console.log(`public/splash/${file}`);
+    }
+    await page.close();
+  }
+}
+
 await browser.close();

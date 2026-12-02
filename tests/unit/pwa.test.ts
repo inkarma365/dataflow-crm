@@ -7,6 +7,7 @@ import {
   isRuntimeCacheName,
   justReloadedForUpdate,
 } from "@/lib/pwa";
+import { isStaleDeploymentError, shouldCheckForUpdate } from "@/lib/stale-deploy";
 import { cacheRuleFor, notificationTarget } from "@/lib/sw-policy";
 
 const ORIGIN = "https://crm.data-flow.pro";
@@ -114,5 +115,35 @@ describe("sign-out cache cleanup", () => {
     expect(isRuntimeCacheName("dataflow-static-assets")).toBe(true);
     expect(isRuntimeCacheName("pages")).toBe(true);
     expect(isRuntimeCacheName("serwist-precache-v2-https://crm.data-flow.pro/")).toBe(false);
+  });
+});
+
+describe("isStaleDeploymentError (page from an older deploy)", () => {
+  const named = (name: string, message: string) => Object.assign(new Error(message), { name });
+  it.each([
+    ["Next's UnrecognizedActionError", named("UnrecognizedActionError", 'Server Action "7f3a" was not found on the server.')],
+    ["the same message without the class name", new Error('Server Action "abc123" was not found on the server. \nRead more: https://nextjs.org/docs/messages/failed-to-find-server-action')],
+    ["the docs link only", new Error("see https://nextjs.org/docs/messages/failed-to-find-server-action")],
+    ["a webpack/turbopack chunk that no longer exists", named("ChunkLoadError", "Loading chunk 123 failed.")],
+    ["a failed chunk load message", new Error("Failed to load chunk /_next/static/chunks/abc.js")],
+    ["a dynamic import of a deleted module", new TypeError("Failed to fetch dynamically imported module: https://x/_next/static/chunks/a.js")],
+    ["Safari's module script error", new TypeError("Importing a module script failed.")],
+  ])("%s → true", (_name, err) => expect(isStaleDeploymentError(err)).toBe(true));
+
+  it.each([
+    ["a generic error", new Error("Operazione non riuscita")],
+    ["a network error", new TypeError("Failed to fetch")],
+    ["Serwist without a registration (blocked SW)", new TypeError("Cannot read properties of undefined (reading 'waiting')")],
+    ["null", null],
+    ["a string", "Server Action"],
+    ["an object without message", { name: "X" }],
+  ])("%s → false", (_name, err) => expect(isStaleDeploymentError(err)).toBe(false));
+});
+
+describe("shouldCheckForUpdate (SW update checks on visibility)", () => {
+  it("checks at most once a minute", () => {
+    expect(shouldCheckForUpdate(0, 61_000)).toBe(true);
+    expect(shouldCheckForUpdate(1_000_000, 1_030_000)).toBe(false);
+    expect(shouldCheckForUpdate(1_000_000, 1_060_000)).toBe(true);
   });
 });

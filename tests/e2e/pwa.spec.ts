@@ -3,6 +3,8 @@ import { ADMIN, OPERATOR, login } from "./helpers";
 
 // PWA checks run on desktop Chromium only (service worker + production build).
 test.skip(({ browserName, isMobile }) => browserName !== "chromium" || isMobile, "desktop chromium only");
+// the rest of the suite blocks service workers (playwright.config.ts)
+test.use({ serviceWorkers: "allow" });
 
 /** Waits until the service worker is active and controls the page (precache done). */
 async function swReady(page: Page): Promise<string> {
@@ -143,6 +145,9 @@ test("push subscribe API: 401 without session, validates, upserts and deletes", 
   await login(page, OPERATOR);
   const bad = await page.request.post("/api/push/subscribe", { data: { ...valid, endpoint: "http://insecure.example/x" } });
   expect(bad.status()).toBe(400);
+  // only real push services: the server would POST to any stored endpoint (SSRF)
+  const internal = await page.request.post("/api/push/subscribe", { data: { ...valid, endpoint: "https://127.0.0.1:8443/x" } });
+  expect(internal.status()).toBe(400);
   const ok = await page.request.post("/api/push/subscribe", { data: valid });
   expect(ok.status()).toBe(200);
   const again = await page.request.post("/api/push/subscribe", { data: valid });
@@ -185,4 +190,56 @@ test("sign out clears the runtime caches", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Esci" }).click();
   await expect(page).toHaveURL(/\/login/);
   expect(await runtime()).toEqual([]);
+});
+
+test("team pages link the manifest and iOS launch screens; customer pages do not", async ({ page }) => {
+  await page.goto("/login");
+  await expect(page.locator('link[rel="manifest"]')).toHaveCount(1);
+  await expect(page.locator('meta[name="apple-mobile-web-app-title"]')).toHaveAttribute("content", "Dataflow");
+  const splash = page.locator('link[rel="apple-touch-startup-image"]');
+  await expect(splash).toHaveCount(10);
+  const first = await splash.first().getAttribute("href");
+  expect((await page.request.get(first!)).headers()["content-type"]).toBe("image/png");
+
+  await page.goto(`/s/sconosciuto-${Date.now()}`);
+  await expect(page.getByText("Pratica non trovata")).toBeVisible();
+  await expect(page.locator('link[rel="manifest"]')).toHaveCount(0);
+  await expect(page.locator('meta[name="apple-mobile-web-app-title"]')).toHaveCount(0);
+  await expect(page.locator('link[rel="apple-touch-startup-image"]')).toHaveCount(0);
+});
+
+test("a server action from an older deploy offers Ricarica instead of a dead screen", async ({ page }) => {
+  await login(page, OPERATOR);
+  await page.goto("/profilo");
+  const email = page.getByRole("switch", { name: "Notifiche email" });
+  await expect(email).toBeEnabled();
+  // what the new server answers to an action id it does not know
+  await page.route("**/profilo", async (route) => {
+    if (route.request().method() === "POST" && route.request().headers()["next-action"]) {
+      await route.fulfill({ status: 404, headers: { "x-nextjs-action-not-found": "1" }, body: "" });
+    } else {
+      await route.fallback();
+    }
+  });
+  await email.click();
+  await expect(page.getByText(/nuova versione/).first()).toBeVisible();
+  const reload = page.getByRole("button", { name: "Ricarica" }).first();
+  expect((await reload.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await page.unroute("**/profilo");
+  await reload.click();
+  await expect(page.getByRole("heading", { name: "Profilo" })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Notifiche email" })).toBeChecked(); // nothing was saved
+});
+
+test("an unhandled stale-deploy error shows the App aggiornata toast with a 44 px Ricarica", async ({ page }) => {
+  await login(page, OPERATOR);
+  await page.evaluate(() => {
+    const e = new Error('Server Action "0123abcd" was not found on the server.');
+    e.name = "UnrecognizedActionError";
+    void Promise.reject(e);
+  });
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "App aggiornata" });
+  await expect(toast).toContainText("nuova versione");
+  const reload = toast.getByRole("button", { name: "Ricarica" });
+  expect((await reload.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 });

@@ -25,6 +25,23 @@ export function pushResultForStatus(statusCode: number | undefined): PushResult 
   return "error";
 }
 
+/**
+ * Result for a rejected send (web-push throws a WebPushError with the push service's status and
+ * body). Besides 404/410, a VAPID key mismatch means the subscription was made with other server
+ * keys (keys rotated): it can never work again, so it is "gone" too. Other 4xx (e.g. Apple's
+ * BadJwtToken for a bad subject) are server-config problems: keep the subscriptions.
+ */
+export function pushResultForError(statusCode: number | undefined, body: string): PushResult {
+  if (statusCode === 404 || statusCode === 410) return "gone";
+  if (
+    (statusCode === 400 || statusCode === 401 || statusCode === 403) &&
+    /do(?:es)? not correspond|VapidPkHashMismatch|key mismatch/i.test(body)
+  ) {
+    return "gone";
+  }
+  return "error";
+}
+
 export type VapidConfig = { subject: string; publicKey: string; privateKey: string };
 type Env = Record<string, string | undefined>;
 
@@ -33,19 +50,29 @@ function publicKeyFrom(env: Env): string | undefined {
   return env.VAPID_PUBLIC_KEY?.trim() || env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim() || undefined;
 }
 
-/** VAPID details, or null when push is not configured (keys missing, or no company email for the subject). */
+/** VAPID subject: "mailto:" + company email, else the https PUBLIC_BASE_URL (both are valid per RFC 8292). */
+function vapidSubject(env: Env, companyEmail: string): string | null {
+  const email = companyEmail.trim();
+  if (email) return `mailto:${email}`;
+  const base = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+  return base && base.startsWith("https://") ? base : null;
+}
+
+/** VAPID details, or null when push is not configured (keys missing, or no valid subject). */
 export function vapidConfig(env: Env, companyEmail: string): VapidConfig | null {
   const publicKey = publicKeyFrom(env);
   const privateKey = env.VAPID_PRIVATE_KEY?.trim();
-  const email = companyEmail.trim();
-  if (!publicKey || !privateKey || !email) return null;
-  return { subject: `mailto:${email}`, publicKey, privateKey };
+  const subject = vapidSubject(env, companyEmail);
+  if (!publicKey || !privateKey || !subject) return null;
+  return { subject, publicKey, privateKey };
 }
 
-/** The key the browser subscribes with; null when the server cannot send push (both keys needed). */
-export function vapidPublicKey(env: Env = process.env): string | null {
-  const key = publicKeyFrom(env);
-  return key && env.VAPID_PRIVATE_KEY?.trim() ? key : null;
+/**
+ * The key the browser subscribes with; null when the server cannot send push (keys or subject
+ * missing), so the profile shows "non configurate" instead of a toggle that can never deliver.
+ */
+export function vapidPublicKey(db: Db = getDb(), env: Env = process.env): string | null {
+  return vapidConfig(env, getSettings(db).company.email)?.publicKey ?? null;
 }
 
 const MAX_TITLE = 120;
@@ -77,7 +104,7 @@ export async function sendPush(
     const config = vapidConfig(env, opts.companyEmail ?? getSettings(getDb()).company.email);
     if (!config) {
       if (!warnedUnconfigured) {
-        console.warn("[push] notifiche push disattivate: VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY o email aziendale mancanti");
+        console.warn("[push] notifiche push disattivate: VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY o email aziendale (o PUBLIC_BASE_URL https) mancanti");
         warnedUnconfigured = true;
       }
       return "error";
@@ -101,8 +128,8 @@ export async function sendPush(
     );
     return pushResultForStatus(res.statusCode);
   } catch (e) {
-    const status = (e as { statusCode?: number }).statusCode;
-    const result = pushResultForStatus(status);
+    const { statusCode: status, body } = e as { statusCode?: number; body?: unknown };
+    const result = pushResultForError(status, typeof body === "string" ? body : "");
     if (result === "error") {
       console.error(`[push] invio a ${hostOf(sub.endpoint)} non riuscito${status ? ` (${status})` : ""}: ${(e as Error).message}`);
     }
@@ -112,18 +139,30 @@ export async function sendPush(
 
 // ── Subscriptions ────────────────────────────────────────────────────────────
 
-const isHttpsUrl = (v: string) => {
+/** Push services of the supported browsers (Chromium/FCM, Firefox, Safari, Edge/WNS). */
+const PUSH_HOSTS = new Set(["fcm.googleapis.com", "android.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com"]);
+const PUSH_HOST_SUFFIXES = [".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com"];
+
+/**
+ * Only https URLs of a known push service on the default port: the server POSTs to every stored
+ * endpoint, so anything else (localhost, LAN IPs, other hosts) would be a blind SSRF.
+ */
+export function isAllowedPushEndpoint(v: string): boolean {
+  let u: URL;
   try {
-    return new URL(v).protocol === "https:";
+    u = new URL(v);
   } catch {
     return false;
   }
-};
+  if (u.protocol !== "https:" || u.port !== "" || u.username || u.password) return false;
+  const host = u.hostname.toLowerCase();
+  return PUSH_HOSTS.has(host) || PUSH_HOST_SUFFIXES.some((s) => host.endsWith(s));
+}
 const b64url = (max: number) => z.string().min(1).max(max).regex(/^[A-Za-z0-9_-]+={0,2}$/);
 
 /** `PushSubscription.toJSON()` from the browser (push services are always https). */
 export const pushSubscriptionInput = z.object({
-  endpoint: z.string().max(2048).refine(isHttpsUrl, "Endpoint non valido"),
+  endpoint: z.string().max(2048).refine(isAllowedPushEndpoint, "Servizio di notifiche non supportato"),
   expirationTime: z.number().nullable().optional(),
   keys: z.object({ p256dh: b64url(128), auth: b64url(64) }),
 });
