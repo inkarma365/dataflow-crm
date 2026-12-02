@@ -6,7 +6,7 @@ import { FilterChips, FilterMenu, type FilterOption } from "@/components/job/lis
 import { STATUS_TONE } from "@/components/job/status-badge";
 import { PageHeader } from "@/components/shell/page-header";
 import { getDb } from "@/db/client";
-import { WORKSPACES, type Workspace } from "@/domain/catalog";
+import { isWorkspace, WORKSPACES, type Workspace } from "@/domain/catalog";
 import { URGENCY_OPTIONS } from "@/domain/intake";
 import { isTerminal, STATUSES } from "@/domain/status";
 import { requireUser } from "@/lib/session";
@@ -34,7 +34,7 @@ export default async function WorkspacePage({
 }) {
   const me = await requireUser();
   const { ws } = await params;
-  if (!(ws in WORKSPACES)) notFound();
+  if (!isWorkspace(ws)) notFound();
   const workspace = ws as Workspace;
   const sp = await searchParams;
   const db = getDb();

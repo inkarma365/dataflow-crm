@@ -5,6 +5,11 @@ export const WORKSPACES: Record<Workspace, { label: string; prefix: string }> = 
   re: { label: "Riparazioni", prefix: "RE" },
 };
 
+/** Route-param guard: own keys only (`"constructor" in WORKSPACES` is true). */
+export function isWorkspace(v: string): v is Workspace {
+  return Object.hasOwn(WORKSPACES, v);
+}
+
 export type DeviceType = { key: string; label: string; multiDisk?: boolean };
 
 export const DEVICE_TYPES: Record<Workspace, DeviceType[]> = {
