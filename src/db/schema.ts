@@ -75,13 +75,30 @@ export const device = sqliteTable(
   (t) => [index("device_printedSerial_idx").on(t.printedSerial)],
 );
 
+export const SIGNATURE_MODES = ["schermo", "link", "carta"] as const;
+export type SignatureMode = (typeof SIGNATURE_MODES)[number];
+/**
+ * The customer's signature on the intake receipt (JSON column: adding fields needs no migration).
+ * - schermo / link: `name` typed by the signer, the PNG both as attachment "firma" (`attachmentId`)
+ *   and as `dataUrl` (embedded in the receipt PDF);
+ * - carta: signed on the printed receipt, optional scan (attachment "scansione_firma").
+ */
 export type JobSignature = {
-  name: string;
+  mode: SignatureMode;
+  name?: string;
   dataUrl?: string;
   attachmentId?: string;
+  scanAttachmentId?: string;
   signedAt: number;
+  /** Operator who recorded it (schermo / carta); null when the customer signed through the link. */
+  byUserId?: string | null;
   ip?: string;
   userAgent?: string;
+  /**
+   * sha256 (base64url) of the sign link that was open when this signature was recorded: the link
+   * then answers "already signed" instead of "not found". Never the token itself.
+   */
+  linkHash?: string;
 };
 export const QUOTE_RESPONSE_CHANNELS = ["link", "telefono", "email", "di_persona"] as const;
 /** The customer's answer to quote `version` (JSON column: adding fields needs no migration). */

@@ -7,7 +7,7 @@ type Company = PublicJob["company"];
 const tel = (phone: string) => `tel:${phone.replace(/[^\d+]/g, "")}`;
 const host = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 
-/** Customer-facing pages (/s, later /firma): no app shell, calm muted backdrop. */
+/** Customer-facing pages (/s, /firma): no app shell, calm muted backdrop. */
 export function PublicShell({ children }: { children: ReactNode }) {
   return <div className="flex min-h-svh flex-col bg-muted/50 dark:bg-background">{children}</div>;
 }

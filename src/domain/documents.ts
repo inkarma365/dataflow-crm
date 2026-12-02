@@ -14,6 +14,9 @@ export function parseCopies(v: string | null | undefined): ReceiptCopies {
   return (RECEIPT_COPIES as readonly string[]).includes(v ?? "") ? (v as ReceiptCopies) : "entrambe";
 }
 
+/** Printed above the signatures on the receipt and shown on the remote signing page. */
+export const DECLARATION = "Dichiaro di aver letto e accettato le condizioni e l'informativa privacy";
+
 /** Why "Invia ricevuta via email" is disabled / refused. */
 export const NO_EMAIL = "Il cliente non ha un'email";
 

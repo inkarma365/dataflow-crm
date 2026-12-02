@@ -1,10 +1,11 @@
 import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { customer, device, job, jobAssignee, jobDevice, note, statusEvent, user, type QuoteResponse } from "@/db/schema";
+import { customer, device, job, jobAssignee, jobDevice, note, statusEvent, user, type QuoteResponse, type SignatureMode } from "@/db/schema";
 import type { Workspace } from "@/domain/catalog";
 import type { Status } from "@/domain/status";
 import { listAttachments } from "@/server/attachments";
 import { getSettings } from "@/server/settings";
+import { CUSTOMER_ACTOR, signatureAttachment } from "@/server/signature";
 import { statusWhatsAppUrl, type EmailStatus } from "@/server/status";
 
 export type LinkedJob = { id: string; code: string; workspace: Workspace; status: Status; createdAt: Date };
@@ -50,11 +51,28 @@ export type JobQuote = {
   } | null;
 };
 
+/** Operator view of the receipt signature (the image is served by /api/files/<imageId>). */
+export type JobSignatureView = {
+  mode: SignatureMode;
+  name: string | null;
+  signedAt: Date;
+  /** Attachment "firma" (schermo / link). */
+  imageId: string | null;
+  /** Attachment "scansione_firma" (carta), with its mime (PDF or image). */
+  scan: { id: string; mime: string } | null;
+  ip: string | null;
+  /** Operator who recorded it; null when the customer signed through the link. */
+  recordedBy: string | null;
+};
+
+/** The open remote sign link (operators may copy it again); null when none. */
+export type JobSignLink = { url: string; expiresAt: Date; expired: boolean };
+
 /**
  * Everything the job page renders, as plain data. The RD secret is reduced to `hasSecret`;
  * nothing here is sent to the customer.
  */
-export function loadJobPage(db: Db, id: string, baseUrl: string) {
+export function loadJobPage(db: Db, id: string, baseUrl: string, now: Date = new Date()) {
   const row = db
     .select({ job, customer })
     .from(job)
@@ -64,7 +82,8 @@ export function loadJobPage(db: Db, id: string, baseUrl: string) {
   if (!row) return null;
   const j = row.job;
   const users = new Map(db.select({ id: user.id, name: user.name }).from(user).all().map((u) => [u.id, u.name]));
-  const nameOf = (uid: string | null) => (uid ? (users.get(uid) ?? "Utente rimosso") : "");
+  const nameOf = (uid: string | null) =>
+    uid === CUSTOMER_ACTOR ? "Cliente" : uid ? (users.get(uid) ?? "Utente rimosso") : "";
 
   const devices = db
     .select({
@@ -168,10 +187,34 @@ export function loadJobPage(db: Db, id: string, baseUrl: string) {
         }
       : null;
 
-  const { secretEnc, publicToken, signToken, quoteResponse, ...safeJob } = j;
+  const sig = j.signature;
+  const signature: JobSignatureView | null = sig
+    ? {
+        mode: sig.mode,
+        name: sig.name ?? null,
+        signedAt: new Date(sig.signedAt),
+        imageId: signatureAttachment(db, id, sig.attachmentId, "firma")?.id ?? null,
+        scan: signatureAttachment(db, id, sig.scanAttachmentId, "scansione_firma"),
+        ip: sig.ip ?? null,
+        recordedBy: sig.byUserId ? nameOf(sig.byUserId) : null,
+      }
+    : null;
+  const signLink: JobSignLink | null =
+    j.signToken && j.signTokenExpiresAt
+      ? {
+          url: `${baseUrl.replace(/\/+$/, "")}/firma/${j.signToken}`,
+          expiresAt: j.signTokenExpiresAt,
+          expired: j.signTokenExpiresAt.getTime() < now.getTime(),
+        }
+      : null;
+
+  // the signature (with its data URL, up to 300 KB) travels only as `signature`
+  const { secretEnc, publicToken, signToken, signTokenExpiresAt, quoteResponse, signature: rawSignature, ...safeJob } = j;
   void quoteResponse; // exposed only through `quote`
   void publicToken;
   void signToken;
+  void signTokenExpiresAt;
+  void rawSignature;
   return {
     job: { ...safeJob, hasSecret: !!secretEnc },
     customer: row.customer,
@@ -184,6 +227,8 @@ export function loadJobPage(db: Db, id: string, baseUrl: string) {
     emailEnabled,
     staleDays: settings.staleDays,
     quote,
+    signature,
+    signLink,
   };
 }
 

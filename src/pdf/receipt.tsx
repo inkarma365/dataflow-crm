@@ -1,7 +1,7 @@
 import { Circle, Document, Image, Page, Path, renderToBuffer, Svg, Text, View } from "@react-pdf/renderer";
 import type { ReactNode } from "react";
 import type { Db } from "@/db/client";
-import type { ReceiptCopies } from "@/domain/documents";
+import { DECLARATION, type ReceiptCopies } from "@/domain/documents";
 import { formatDate, formatWhen } from "@/lib/format";
 import { requirePublicBaseUrl } from "@/server/deps";
 import { loadDocumentData, type DocDevice, type DocumentData } from "@/server/documents";
@@ -13,7 +13,7 @@ import { base, FAINT, fitFontSize, INK, mm, MUTED, RULE, semibold, SHADE } from 
 type Copy = "cliente" | "laboratorio";
 const COPY_LABEL: Record<Copy, string> = { cliente: "Copia cliente", laboratorio: "Copia laboratorio" };
 
-export const DECLARATION = "Dichiaro di aver letto e accettato le condizioni e l'informativa privacy";
+export { DECLARATION };
 export const STUB_TITLE = "Segui lo stato della tua pratica";
 
 /**
@@ -325,13 +325,21 @@ function SignatureBox({ label, children }: { label: string; children?: ReactNode
   );
 }
 
+/** How the drawn signature was given: the box label suffix and the sentence beside the image. */
+const DRAWN_TEXT = { schermo: "sullo schermo", link: "online" } as const;
+
 /**
- * Declaration + signatures, never split across pages. Signed on screen (`signature.dataUrl`): the
- * image with name and time; otherwise (not signed yet, or signed on paper with a scan) blank lines.
+ * Declaration + signatures, never split across pages.
+ * - schermo / link (`signature.dataUrl`): the image with name and time ("firmato sullo schermo" /
+ *   "firmato online");
+ * - carta: blank line left free for the pen, the label adds "Firmato su carta il <data>";
+ * - not signed yet: blank lines.
  */
 function Signatures({ data, printedAt }: { data: DocumentData; printedAt: Date }) {
   const sig = data.job.signature;
-  const onScreen = sig?.dataUrl && SIGNATURE_IMAGE.test(sig.dataUrl) ? sig : null;
+  const drawn = sig && sig.mode !== "carta" && sig.dataUrl && SIGNATURE_IMAGE.test(sig.dataUrl) ? sig : null;
+  const how = drawn ? DRAWN_TEXT[drawn.mode === "link" ? "link" : "schermo"] : null;
+  const paper = sig?.mode === "carta" ? sig : null;
   // the date the declaration was signed; not signed yet → the day this sheet is printed
   const signedOn = sig ? new Date(sig.signedAt) : printedAt;
   return (
@@ -341,13 +349,21 @@ function Signatures({ data, printedAt }: { data: DocumentData; printedAt: Date }
         <Text style={{ fontSize: 8, color: MUTED }}>Data: {formatDate(signedOn)}</Text>
       </View>
       <View style={{ flexDirection: "row", gap: mm(14) }}>
-        <SignatureBox label={onScreen ? `Firma del cliente — firmato sullo schermo` : "Firma del cliente"}>
-          {onScreen ? (
+        <SignatureBox
+          label={
+            drawn
+              ? `Firma del cliente — firmato ${how}`
+              : paper
+                ? `Firma del cliente — Firmato su carta il ${formatDate(new Date(paper.signedAt))}`
+                : "Firma del cliente"
+          }
+        >
+          {drawn ? (
             <View style={{ flexDirection: "row", alignItems: "flex-end", gap: mm(3) }}>
               {/* eslint-disable-next-line jsx-a11y/alt-text -- react-pdf Image, not an <img> */}
-              <Image src={onScreen.dataUrl!} style={{ height: mm(12.5), maxWidth: mm(45), objectFit: "contain" }} />
+              <Image src={drawn.dataUrl!} style={{ height: mm(12.5), maxWidth: mm(45), objectFit: "contain" }} />
               <Text style={{ flex: 1, fontSize: 7, color: MUTED, paddingBottom: 2 }}>
-                Firmato sullo schermo da {onScreen.name} il {formatWhen(new Date(onScreen.signedAt))}
+                Firmato {how} da {drawn.name} il {formatWhen(new Date(drawn.signedAt))}
               </Text>
             </View>
           ) : null}

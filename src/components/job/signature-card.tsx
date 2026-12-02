@@ -1,0 +1,211 @@
+"use client";
+
+import { CircleCheck, Clock, Copy, FileSignature, FileText, Link2, PenLine } from "lucide-react";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { useHydrated } from "@/hooks/use-hydrated";
+import { formatDate, formatWhen } from "@/lib/format";
+import type { JobSignatureView, JobSignLink } from "@/server/job-page";
+import { PaperSignatureDialog, ScreenSignatureDialog, SignLinkDialog } from "./signature-dialog";
+
+type Action = "schermo" | "link" | "carta";
+
+const ACTION_LABEL: Record<Action, string> = {
+  schermo: "Firma su schermo",
+  link: "Invia link per firmare",
+  carta: "Firmata su carta",
+};
+
+const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+
+/** "Firmata su schermo da Mario Rossi" (the e2e and the operators read exactly this). */
+export function signatureHeadline(s: Pick<JobSignatureView, "mode" | "name">): string {
+  if (s.mode === "carta") return "Firmata su carta";
+  return `Firmata ${s.mode === "link" ? "online" : "su schermo"}${s.name ? ` da ${s.name}` : ""}`;
+}
+
+/**
+ * "Firma" card on the job page: the current signature (who, how, when, image or scan) and three
+ * actions: "Firma su schermo", "Invia link per firmare", "Firmata su carta". When the receipt is
+ * already signed, each action first asks to confirm that the signature will be replaced.
+ * `autoOpen` (`?firma=1`, intake "Salva e firma") opens the on-screen dialog; the parameter is
+ * removed from the URL at once, so a reload does not open it again.
+ */
+export function SignatureCard({
+  jobId,
+  code,
+  signature,
+  signLink,
+  customerName,
+  customerEmail,
+  autoOpen,
+}: {
+  jobId: string;
+  code: string;
+  signature: JobSignatureView | null;
+  signLink: JobSignLink | null;
+  customerName: string;
+  customerEmail: string | null;
+  autoOpen: boolean;
+}) {
+  const hydrated = useHydrated();
+  const signed = !!signature;
+  const [open, setOpen] = useState<Action | null>(autoOpen && !signed ? "schermo" : null);
+  const [ask, setAsk] = useState<Action | null>(autoOpen && signed ? "schermo" : null);
+  const [replace, setReplace] = useState(false);
+
+  useEffect(() => {
+    if (!autoOpen) return;
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("firma")) return;
+    url.searchParams.delete("firma");
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  }, [autoOpen]);
+
+  function start(a: Action) {
+    if (signed) return setAsk(a);
+    setReplace(false);
+    setOpen(a);
+  }
+
+  const dialogProps = (a: Action) => ({
+    open: open === a,
+    onOpenChange: (o: boolean) => setOpen(o ? a : null),
+    jobId,
+    replace,
+  });
+
+  return (
+    <section aria-label="Firma ricevuta" className="space-y-4" data-hydrated={hydrated}>
+      {signature ? <Signed s={signature} /> : <p className="text-sm text-muted-foreground">Ricevuta non ancora firmata.</p>}
+
+      {signLink && <PendingLink link={signLink} />}
+
+      <div className="grid gap-2">
+        {signed && <p className="text-xs font-medium text-muted-foreground">Sostituisci la firma</p>}
+        {(["schermo", "link", "carta"] as const).map((a) => {
+          const Icon = a === "schermo" ? PenLine : a === "link" ? Link2 : FileSignature;
+          return (
+            <Button
+              key={a}
+              type="button"
+              variant={a === "schermo" && !signed ? "default" : "outline"}
+              className="h-11 w-full justify-start md:h-9"
+              disabled={!hydrated}
+              onClick={() => start(a)}
+            >
+              <Icon aria-hidden />
+              {ACTION_LABEL[a]}
+            </Button>
+          );
+        })}
+      </div>
+
+      <ScreenSignatureDialog {...dialogProps("schermo")} defaultName={customerName} customerEmail={customerEmail} code={code} />
+      <SignLinkDialog {...dialogProps("link")} customerEmail={customerEmail} activeLink={signLink} />
+      <PaperSignatureDialog {...dialogProps("carta")} />
+
+      <AlertDialog open={ask !== null} onOpenChange={(o) => !o && setAsk(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Sostituire la firma?</AlertDialogTitle>
+            <AlertDialogDescription>
+              La ricevuta risulta già {signature ? lowerFirst(signatureHeadline(signature)) : "firmata"}
+              {signature ? ` il ${formatWhen(signature.signedAt)}` : ""}. Continuando, la firma attuale verrà sostituita: resta
+              archiviata nella cronologia della pratica.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-11 md:h-9">Annulla</AlertDialogCancel>
+            <Button
+              type="button"
+              className="h-11 md:h-9"
+              onClick={() => {
+                const a = ask;
+                setAsk(null);
+                setReplace(true);
+                setOpen(a);
+              }}
+            >
+              Sostituisci la firma
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}
+
+function Signed({ s }: { s: JobSignatureView }) {
+  const details = [`il ${formatWhen(s.signedAt)}`, s.ip && `IP ${s.ip}`, s.recordedBy && `registrata da ${s.recordedBy}`].filter(Boolean);
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-2.5">
+        <CircleCheck className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
+        <div className="min-w-0 text-sm">
+          <p className="font-medium break-words" data-testid="signature-status">
+            {signatureHeadline(s)}
+          </p>
+          <p className="text-muted-foreground">{details.join(" · ")}</p>
+        </div>
+      </div>
+      {s.imageId && (
+        // eslint-disable-next-line @next/next/no-img-element -- private attachment behind the session (no optimizer)
+        <img
+          src={`/api/files/${s.imageId}`}
+          alt={`Firma di ${s.name ?? "cliente"}`}
+          className="h-20 w-full rounded-md border bg-white object-contain p-1"
+        />
+      )}
+      {s.scan && (
+        <Button asChild variant="outline" className="h-11 w-full md:h-9">
+          <a href={`/api/files/${s.scan.id}`} target="_blank" rel="noopener">
+            <FileText aria-hidden />
+            Vedi scansione
+          </a>
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function PendingLink({ link }: { link: JobSignLink }) {
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(link.url);
+      toast.success("Link copiato");
+    } catch {
+      toast.error("Copia non riuscita: apri «Invia link per firmare» per un nuovo link");
+    }
+  }
+  if (link.expired) {
+    return (
+      <p className="flex gap-2 text-sm text-muted-foreground">
+        <Clock className="mt-0.5 size-4 shrink-0" aria-hidden />
+        Link per la firma scaduto il {formatDate(link.expiresAt)}.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-2 rounded-lg border bg-muted/40 p-3 text-sm">
+      <p className="flex gap-2">
+        <Link2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span>Link per la firma attivo, valido fino al {formatDate(link.expiresAt)}.</span>
+      </p>
+      <Button type="button" variant="outline" className="h-11 w-full md:h-9" onClick={copy}>
+        <Copy aria-hidden />
+        Copia link
+      </Button>
+    </div>
+  );
+}

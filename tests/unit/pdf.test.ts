@@ -259,7 +259,7 @@ describe("renderReceipt", () => {
     // 1×1 transparent PNG
     const png =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-    const sig: JobSignature = { name: "Mario Rossi", dataUrl: png, signedAt: new Date("2026-12-02T09:30:00Z").getTime() };
+    const sig: JobSignature = { mode: "schermo", name: "Mario Rossi", dataUrl: png, signedAt: new Date("2026-12-02T09:30:00Z").getTime() };
     s.db.update(job).set({ signature: sig }).where(eq(job.id, s.job.id)).run();
     const buf = await renderReceipt(s.db, s.job.id, { copies: "cliente", baseUrl: BASE });
     const pdf = readPdf(buf);
@@ -340,7 +340,7 @@ describe("receipt fits on one A4 per copy for multi-disk jobs", () => {
     s.db.update(device).set({ printedSerial: "ZA12B7QK" }).where(eq(device.serial, gen.serial)).run();
     const png =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-    s.db.update(job).set({ signature: { name: "Luca Bianchi", dataUrl: png, signedAt: Date.parse("2026-12-02T09:20:00Z") } }).where(eq(job.id, s.job.id)).run();
+    s.db.update(job).set({ signature: { mode: "schermo", name: "Luca Bianchi", dataUrl: png, signedAt: Date.parse("2026-12-02T09:20:00Z") } }).where(eq(job.id, s.job.id)).run();
     for (const copies of ["cliente", "laboratorio"] as const) {
       expect(readPdf(await renderReceipt(s.db, s.job.id, { copies, baseUrl: BASE })).pages).toBe(1);
     }
@@ -411,7 +411,7 @@ describe("declaration date", () => {
     const s = setup();
     const unsigned = readPdf(await renderReceipt(s.db, s.job.id, { copies: "laboratorio", baseUrl: BASE, now: new Date("2026-12-05T23:30:00Z") }));
     expect(unsigned.flat).toContain("Data: 06/12/2026");
-    s.db.update(job).set({ signature: { name: "Mario Rossi", signedAt: Date.parse("2026-12-03T10:00:00Z") } }).where(eq(job.id, s.job.id)).run();
+    s.db.update(job).set({ signature: { mode: "carta", signedAt: Date.parse("2026-12-03T10:00:00Z") } }).where(eq(job.id, s.job.id)).run();
     const signed = readPdf(await renderReceipt(s.db, s.job.id, { copies: "laboratorio", baseUrl: BASE, now: new Date("2026-12-05T10:00:00Z") }));
     expect(signed.flat).toContain("Data: 03/12/2026");
   });

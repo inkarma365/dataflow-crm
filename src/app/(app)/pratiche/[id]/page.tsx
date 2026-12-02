@@ -9,6 +9,7 @@ import { NoteComposer } from "@/components/job/notes";
 import { PhotosCard } from "@/components/job/photos";
 import { QuoteCard } from "@/components/job/quote-card";
 import { SecretReveal } from "@/components/job/secret-reveal";
+import { SignatureCard } from "@/components/job/signature-card";
 import { Timeline } from "@/components/job/timeline";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getDb } from "@/db/client";
@@ -85,7 +86,8 @@ function ProblemCard({ data }: { data: JobPageData }) {
 }
 
 /**
- * Job page. `?stampa=1` (intake "Salva e stampa") shows the print banner; `?firma=1` is for Task 12.
+ * Job page. `?stampa=1` (intake "Salva e stampa") shows the print banner; `?firma=1` (intake
+ * "Salva e firma") opens the on-screen signature dialog. Both parameters are then removed from the URL.
  */
 export default async function PraticaPage({
   params,
@@ -96,7 +98,7 @@ export default async function PraticaPage({
 }) {
   await requireUser();
   const { id } = await params;
-  const { stampa } = await searchParams;
+  const { stampa, firma } = await searchParams;
   const data = loadJobPage(getDb(), id, getDeps().baseUrl);
   if (!data) notFound();
   const { job } = data;
@@ -153,7 +155,17 @@ export default async function PraticaPage({
             <DocumentsCard jobId={job.id} customerEmail={data.customer.email} />
           </Section>
 
-          {/* SLOT Task 12: firma — mount here. */}
+          <Section title="Firma">
+            <SignatureCard
+              jobId={job.id}
+              code={job.code}
+              signature={data.signature}
+              signLink={data.signLink}
+              customerName={data.customer.name}
+              customerEmail={data.customer.email}
+              autoOpen={firma === "1"}
+            />
+          </Section>
 
           {(data.linked.length > 0 || job.workspace === "rd") && (
             <Section title="Pratiche collegate">

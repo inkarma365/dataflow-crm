@@ -12,6 +12,7 @@ import { parseEuro } from "@/domain/money";
 import { manualStatusError, recordQuoteResponse, sendQuote, type QuoteChannel, type QuoteDecision } from "@/server/quote";
 import { sendReceiptEmail } from "@/server/receipt-email";
 import { revealSecret } from "@/server/secrets";
+import { createSignLink, markPaperSignedWithScan, saveScreenSignature } from "@/server/signature";
 import { changeStatus, markWhatsAppClicked, type EmailStatus } from "@/server/status";
 
 /** Every action re-checks the session (the layout is not a data boundary). */
@@ -196,5 +197,64 @@ export async function sendReceiptEmailAction(jobId: string): Promise<ActionResul
     return { ok: true, email: r.email };
   } catch (e) {
     return { ok: false, error: userMessage(e, "sendReceiptEmail") };
+  }
+}
+
+/** Signature drawn at the counter (PNG data URL); `replace` = the operator confirmed replacing the current one. */
+export async function saveScreenSignatureAction(
+  jobId: string,
+  pngDataUrl: string,
+  signerName: string,
+  replace: boolean,
+): Promise<ActionResult<{ name: string }>> {
+  const user = await requireUser();
+  if (!isId(jobId) || typeof pngDataUrl !== "string" || typeof signerName !== "string") {
+    return { ok: false, error: "Richiesta non valida" };
+  }
+  try {
+    const sig = saveScreenSignature(getDb(), { jobId, pngDataUrl, signerName, replace: replace === true }, user.id);
+    revalidatePath(`/pratiche/${jobId}`);
+    return { ok: true, name: sig.name ?? "" };
+  } catch (e) {
+    return { ok: false, error: userMessage(e, "saveScreenSignature") };
+  }
+}
+
+export type SignLinkOk = {
+  url: string;
+  expiresAt: Date;
+  emailedTo: string | null;
+  emailError: string | null;
+  whatsappUrl: string | null;
+};
+
+/** Creates (or replaces) the remote sign link and emails it with the receipt when the customer has an email. */
+export async function createSignLinkAction(jobId: string, replace: boolean): Promise<ActionResult<SignLinkOk>> {
+  const user = await requireUser();
+  if (!isId(jobId)) return { ok: false, error: "Richiesta non valida" };
+  try {
+    const r = await createSignLink(getDb(), jobId, getDeps(), { byUserId: user.id, replace: replace === true });
+    revalidatePath(`/pratiche/${jobId}`);
+    return { ok: true, url: r.url, expiresAt: r.expiresAt, emailedTo: r.emailedTo, emailError: r.emailError, whatsappUrl: r.whatsappUrl };
+  } catch (e) {
+    return { ok: false, error: userMessage(e, "createSignLink") };
+  }
+}
+
+/**
+ * Signed on the printed receipt. FormData: `file` (optional scan: image resized in the browser, or
+ * PDF) and `replace` ("1" = the operator confirmed replacing the current signature).
+ */
+export async function markPaperSignedAction(jobId: string, form: FormData): Promise<ActionResult> {
+  const user = await requireUser();
+  const file = form.get("file");
+  if (!isId(jobId) || (file !== null && !(file instanceof Blob))) return { ok: false, error: "Richiesta non valida" };
+  try {
+    const scan = file && file.size > 0 ? { buffer: Buffer.from(await file.arrayBuffer()), mime: file.type } : null;
+    markPaperSignedWithScan(getDb(), { jobId, scan, replace: form.get("replace") === "1" }, user.id);
+    revalidatePath(`/pratiche/${jobId}`);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: userMessage(e, "markPaperSigned") };
   }
 }
