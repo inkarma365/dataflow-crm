@@ -4,7 +4,7 @@ import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
 import { assignmentRule, device, job, jobAssignee, jobDevice, statusEvent, user } from "@/db/schema";
 import { customerInput, createCustomer, findCustomers } from "@/server/customers";
-import { checkSerial, DuplicateSerialError } from "@/server/devices";
+import { checkSerial, DuplicateSerialError, InvalidSerialError } from "@/server/devices";
 import { createJob, intakeInput, updateJobDetails, type IntakeInput } from "@/server/jobs";
 import { decryptSecret } from "@/domain/crypto";
 
@@ -114,7 +114,7 @@ describe("serials and devices", () => {
   });
   it("checkSerial for no-serial input", () => {
     const { db } = setup();
-    expect(checkSerial(db, "000")).toEqual({ normalized: "000", noSerial: true, existing: null });
+    expect(checkSerial(db, "000")).toEqual({ normalized: "000", noSerial: true, existing: null, printedMatches: [] });
   });
   it("sameAsDeviceId reuses device and both jobs list it", () => {
     const { db, customer } = setup();
@@ -148,6 +148,78 @@ describe("serials and devices", () => {
     expect(d.serial).toBe("DF-000001");
     expect(d.printedSerial).toBe("WD123");
     expect(d.serialGenerated).toBe(true);
+  });
+  it("typed DF code that does not exist is rejected", () => {
+    const { db, customer } = setup();
+    const { deps } = testDeps();
+    expect(() =>
+      createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "df-000010" }] }), "u1", deps),
+    ).toThrow(InvalidSerialError);
+    expect(() =>
+      createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "DF-000010" }] }), "u1", deps),
+    ).toThrow(/Nessun seriale/);
+  });
+  it("DF generation skips codes already present", () => {
+    const { db, customer } = setup();
+    const { deps } = testDeps();
+    db.insert(device)
+      .values({ id: "pre", type: "hdd", serial: "DF-000001", serialGenerated: false, createdAt: new Date() })
+      .run();
+    const r = createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "" }] }), "u1", deps);
+    expect(db.select().from(device).where(eq(device.id, r.deviceIds[0])).get()!.serial).toBe("DF-000002");
+  });
+  it("re-intake of a differentDevice device via sameAsDeviceId reuses it", () => {
+    const { db, customer } = setup();
+    const { deps } = testDeps();
+    const orig = createJob(db, intake(customer.id), "u1", deps);
+    const diff = createJob(
+      db,
+      intake(customer.id, { devices: [{ type: "hdd", serial: "WD123", differentDevice: true }] }),
+      "u1",
+      deps,
+    );
+    const c = checkSerial(db, "wd123");
+    expect(c.existing!.device.id).toBe(orig.deviceIds[0]);
+    expect(c.printedMatches.map((m) => m.device.id)).toEqual(diff.deviceIds);
+    // no choice → duplicate
+    expect(() => createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "WD123" }] }), "u1", deps)).toThrow(
+      DuplicateSerialError,
+    );
+    const again = createJob(
+      db,
+      intake(customer.id, { devices: [{ type: "hdd", serial: "WD123", sameAsDeviceId: diff.deviceIds[0] }] }),
+      "u1",
+      deps,
+    );
+    expect(again.deviceIds).toEqual(diff.deviceIds);
+    const hist = checkSerial(db, "WD123").printedMatches[0].jobs.map((j) => j.code);
+    expect(hist).toEqual([diff.job.code, again.job.code]);
+  });
+  it("printed-only match without choice throws; arbitrary sameAsDeviceId rejected", () => {
+    const { db, customer } = setup();
+    const { deps } = testDeps();
+    const other = createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "OTHER" }] }), "u1", deps);
+    const diff = createJob(
+      db,
+      intake(customer.id, { devices: [{ type: "hdd", serial: "PRN9", differentDevice: true }] }),
+      "u1",
+      deps,
+    );
+    // PRN9 has no exact match, only a printed one
+    try {
+      createJob(db, intake(customer.id, { devices: [{ type: "hdd", serial: "prn9" }] }), "u1", deps);
+      expect.unreachable();
+    } catch (e) {
+      expect((e as DuplicateSerialError).existingDeviceId).toBe(diff.deviceIds[0]);
+    }
+    expect(() =>
+      createJob(
+        db,
+        intake(customer.id, { devices: [{ type: "hdd", serial: "PRN9", sameAsDeviceId: other.deviceIds[0] }] }),
+        "u1",
+        deps,
+      ),
+    ).toThrow(DuplicateSerialError);
   });
   it("NAS with 4 disks creates 4 job_device rows with positions", () => {
     const { db, customer } = setup();

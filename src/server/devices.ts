@@ -38,22 +38,20 @@ export class DuplicateSerialError extends Error {
   }
 }
 
+type DeviceHistory = {
+  device: Device;
+  jobs: { id: string; code: string; createdAt: Date; status: string }[];
+};
+
 export type SerialCheck = {
   normalized: string;
   noSerial: boolean;
-  existing: {
-    device: Device;
-    jobs: { id: string; code: string; createdAt: Date; status: string }[];
-  } | null;
+  existing: DeviceHistory | null;
+  /** Devices whose printedSerial equals the input (excluding `existing`). */
+  printedMatches: DeviceHistory[];
 };
 
-export function checkSerial(db: Db, raw: string): SerialCheck {
-  const normalized = normalizeSerial(raw);
-  if (normalized === "" || isNoSerial(normalized)) {
-    return { normalized, noSerial: true, existing: null };
-  }
-  const dev = db.select().from(device).where(eq(device.serial, normalized)).get();
-  if (!dev) return { normalized, noSerial: false, existing: null };
+function historyOf(db: Db, dev: Device): DeviceHistory {
   const jobs = db
     .select({ id: job.id, code: job.code, createdAt: job.createdAt, status: job.status })
     .from(jobDevice)
@@ -61,7 +59,37 @@ export function checkSerial(db: Db, raw: string): SerialCheck {
     .where(eq(jobDevice.deviceId, dev.id))
     .orderBy(job.createdAt)
     .all();
-  return { normalized, noSerial: false, existing: { device: dev, jobs } };
+  return { device: dev, jobs };
+}
+
+function printedDevices(db: Db, normalized: string, excludeId?: string): Device[] {
+  return db
+    .select()
+    .from(device)
+    .where(eq(device.printedSerial, normalized))
+    .all()
+    .filter((d) => d.id !== excludeId);
+}
+
+export function checkSerial(db: Db, raw: string): SerialCheck {
+  const normalized = normalizeSerial(raw);
+  if (normalized === "" || isNoSerial(normalized)) {
+    return { normalized, noSerial: true, existing: null, printedMatches: [] };
+  }
+  const dev = db.select().from(device).where(eq(device.serial, normalized)).get();
+  return {
+    normalized,
+    noSerial: false,
+    existing: dev ? historyOf(db, dev) : null,
+    printedMatches: printedDevices(db, normalized, dev?.id).map((d) => historyOf(db, d)),
+  };
+}
+
+export class InvalidSerialError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidSerialError";
+  }
 }
 
 function createDevice(
@@ -89,7 +117,13 @@ function createDevice(
   return id;
 }
 
-const generatedSerial = (db: Db) => formatDeviceCode(nextSequence(db, "device:DF"));
+/** Next DF code not already present in device.serial (skips collisions). */
+function generatedSerial(db: Db): string {
+  for (;;) {
+    const code = formatDeviceCode(nextSequence(db, "device:DF"));
+    if (!db.select({ id: device.id }).from(device).where(eq(device.serial, code)).get()) return code;
+  }
+}
 
 /** Resolve (find or create) the device for an intake row. */
 export function resolveDevice(
@@ -105,22 +139,29 @@ export function resolveDevice(
     return { deviceId: createDevice(db, p, serial, true, null, now), serial, generated: true };
   }
   const existing = db.select().from(device).where(eq(device.serial, normalized)).get();
-  if (!existing) {
+  if (!existing && /^DF-\d+$/.test(normalized)) {
+    throw new InvalidSerialError(
+      "I codici DF- sono assegnati dal sistema: per un dispositivo senza seriale usa «Nessun seriale»",
+    );
+  }
+  const candidates = [...(existing ? [existing] : []), ...printedDevices(db, normalized, existing?.id)];
+  if (candidates.length === 0) {
     return { deviceId: createDevice(db, p, normalized, false, null, now), serial: normalized, generated: false };
   }
-  // 2. same physical device → reuse, fill missing brand/model
-  if (p.sameAsDeviceId && p.sameAsDeviceId === existing.id) {
+  // 2. same physical device (exact-serial device or a printedSerial match) → reuse
+  const same = p.sameAsDeviceId ? candidates.find((c) => c.id === p.sameAsDeviceId) : undefined;
+  if (same) {
     const patch: Partial<Pick<Device, "brand" | "model">> = {};
-    if (!existing.brand && p.brand) patch.brand = p.brand;
-    if (!existing.model && p.model) patch.model = p.model;
-    if (Object.keys(patch).length) db.update(device).set(patch).where(eq(device.id, existing.id)).run();
-    return { deviceId: existing.id, serial: existing.serial, generated: existing.serialGenerated };
+    if (!same.brand && p.brand) patch.brand = p.brand;
+    if (!same.model && p.model) patch.model = p.model;
+    if (Object.keys(patch).length) db.update(device).set(patch).where(eq(device.id, same.id)).run();
+    return { deviceId: same.id, serial: same.serial, generated: same.serialGenerated };
   }
   // 3. different device with the same printed serial → DF serial, keep printed
   if (p.differentDevice) {
     const serial = generatedSerial(db);
     return { deviceId: createDevice(db, p, serial, true, normalized, now), serial, generated: true };
   }
-  // 4. no choice made
-  throw new DuplicateSerialError(existing.id);
+  // 4. no valid choice made (arbitrary sameAsDeviceId is rejected too)
+  throw new DuplicateSerialError(candidates[0].id);
 }
