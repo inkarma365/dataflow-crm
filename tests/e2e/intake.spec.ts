@@ -27,12 +27,16 @@ async function pickCustomer(page: Page, name: string) {
 }
 
 /** The draft of the logged-in user (key `intake-draft-<ws>:<userId>`), or "". */
-const wsDraft = (page: Page, ws: "rd" | "re") =>
-  page.evaluate((prefix) => {
-    const k = Object.keys(localStorage).find((x) => x.startsWith(prefix));
-    return k ? (localStorage.getItem(k) ?? "") : "";
-  }, `intake-draft-${ws}:`);
-const rdDraft = (page: Page) => wsDraft(page, "rd");
+/** `which`: "main" = the stored draft, "new" = work typed while it is on offer (`…:new`). */
+const wsDraft = (page: Page, ws: "rd" | "re", which: "main" | "new" = "main") =>
+  page.evaluate(
+    ([prefix, which]) => {
+      const k = Object.keys(localStorage).find((x) => x.startsWith(prefix) && x.endsWith(":new") === (which === "new"));
+      return k ? (localStorage.getItem(k) ?? "") : "";
+    },
+    [`intake-draft-${ws}:`, which] as const,
+  );
+const rdDraft = (page: Page, which: "main" | "new" = "main") => wsDraft(page, "rd", which);
 
 async function save(page: Page) {
   await page.getByRole("button", { name: "Salva", exact: true }).click();
@@ -252,10 +256,18 @@ test("the offered draft is not overwritten by a first edit before the user choos
   await page.reload();
   await expect(page.getByRole("button", { name: "Riprendi bozza" })).toBeVisible({ timeout: 30_000 });
   await page.getByLabel("Descrizione del problema").fill("Testo nuovo");
-  await page.waitForTimeout(800); // autosave would have run by now
+  // the new work is autosaved on its own key; the offered draft is untouched
+  await expect.poll(() => rdDraft(page, "new")).toContain("Testo nuovo");
   expect(await rdDraft(page)).toContain("Bozza originale da tenere");
+
+  // a reload (or an evicted PWA) loses neither: the new work is back and the old draft still offered (I1)
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Riprendi bozza" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByLabel("Descrizione del problema")).toHaveValue("Testo nuovo");
+
   await page.getByRole("button", { name: "Riprendi bozza" }).click();
   await expect(page.getByLabel("Descrizione del problema")).toHaveValue("Bozza originale da tenere");
+  await expect.poll(() => rdDraft(page, "new")).toBe("");
 
   // choosing "Scarta" keeps what was typed meanwhile, and only then saves it
   await page.reload();
@@ -263,6 +275,7 @@ test("the offered draft is not overwritten by a first edit before the user choos
   await page.getByLabel("Descrizione del problema").fill("Ricomincio da capo");
   await page.getByRole("button", { name: "Scarta" }).click();
   await expect.poll(() => rdDraft(page)).toContain("Ricomincio da capo");
+  expect(await rdDraft(page, "new")).toBe("");
 });
 
 test("a ?da= prefill does not silently replace an existing repair draft (M2)", async ({ page }) => {
@@ -277,7 +290,7 @@ test("a ?da= prefill does not silently replace an existing repair draft (M2)", a
   await expect(page.getByTestId("selected-customer")).toContainText(rd.name);
   await expect(page.getByRole("button", { name: "Riprendi bozza" })).toBeVisible();
   await page.getByLabel("Descrizione del problema").fill("Riparazione PCB collegata");
-  await page.waitForTimeout(800);
+  await expect.poll(() => wsDraft(page, "re", "new")).toContain("Riparazione PCB collegata");
   expect(await wsDraft(page, "re")).toContain("Bozza riparazione in corso");
   await page.getByRole("button", { name: "Scarta" }).click();
   await expect.poll(() => wsDraft(page, "re")).toContain("Riparazione PCB collegata");

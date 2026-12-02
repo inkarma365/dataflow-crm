@@ -21,12 +21,9 @@ import {
   draftToPayload,
   emptyDraft,
   INTAKE_MODE_OPTIONS,
-  isDraftEmpty,
   isMultiDisk,
   MSG,
   newDevice,
-  parseDraft,
-  serializeDraft,
   URGENCY_OPTIONS,
   validateDraft,
   visibleDevices,
@@ -35,6 +32,7 @@ import {
   type FieldErrors,
   type IntakeAfter,
   type IntakeDraft,
+  type StoredDraft,
   type SerialCheckDto,
 } from "@/domain/intake";
 import { normalizeSerial } from "@/domain/serial";
@@ -42,6 +40,7 @@ import { useHydrated } from "@/hooks/use-hydrated";
 import { formatDateTime } from "@/lib/format";
 import { cn, HIT_44 } from "@/lib/utils";
 import { CustomerPicker } from "./customer-picker";
+import { afterSave, autosaveDraft, discardOffered, openDrafts, resumeOffered } from "./draft-store";
 import { DeviceList, DeviceTypePicker, LinkedJobPicker } from "./device-fields";
 import { needsDuplicateChoice, type SerialCheckState } from "./serial-field";
 import { SymptomChips } from "./symptom-chips";
@@ -52,7 +51,7 @@ export type IntakePrefill = {
   deviceType: string;
 };
 
-type Offer = { draft: IntakeDraft; savedAt: Date };
+type Offer = StoredDraft;
 
 /**
  * Masks a plain text input (no type=password, so no password-manager capture).
@@ -69,12 +68,12 @@ function maskStyle(hydrated: boolean): CSSProperties {
 /** Fields the form renders an error next to; anything else goes to the form-level alert. */
 const SHOWN = /^(customerId|deviceType|description|linkedJobId|devices\.\d+\.serial)$/;
 
-function readOffer(ws: Workspace, userId: string): Offer | null {
+/** Stored drafts at mount (see draft-store): never throws when storage is unavailable. */
+function openStored(key: string, ws: Workspace): { offer: Offer | null; work: IntakeDraft | null } {
   try {
-    const o = parseDraft(localStorage.getItem(draftKey(ws, userId)), ws);
-    return o && !isDraftEmpty(o.draft) ? o : null;
+    return openDrafts(localStorage, key, ws);
   } catch {
-    return null;
+    return { offer: null, work: null };
   }
 }
 
@@ -121,9 +120,12 @@ function IntakeFormInner({
   const storageKey = draftKey(ws, userId);
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
-  // Offered even with a ?da= prefill: the stored draft is never replaced before the user chooses.
-  const [offer, setOffer] = useState<Offer | null>(() => (hydrated ? readOffer(ws, userId) : null));
-  const [draft, setDraft] = useState<IntakeDraft>(() => emptyDraft(ws, prefill));
+  // A stored draft is offered even with a ?da= prefill and is never replaced before the user
+  // chooses; work typed meanwhile lives in its own key and is restored after a reload. With a
+  // prefill the prefill wins over that restored work (the link was opened on purpose).
+  const [stored] = useState(() => (hydrated ? openStored(storageKey, ws) : { offer: null, work: null }));
+  const [offer, setOffer] = useState<Offer | null>(stored.offer);
+  const [draft, setDraft] = useState<IntakeDraft>(() => (stored.work && !prefill ? stored.work : emptyDraft(ws, prefill)));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [checks, setChecks] = useState<Record<string, SerialCheckState>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -133,13 +135,12 @@ function IntakeFormInner({
   const dirty = useRef(false);
   const saved = useRef(false);
 
-  // Autosave on every user change (never before the first one, never after saving, and never
-  // while "Riprendi bozza" is on offer: the stored draft stays untouched until the user chooses).
+  // Autosave on every user change (never before the first one, never after saving). While
+  // "Riprendi bozza" is on offer the work goes to a key of its own, so neither draft is lost.
   useEffect(() => {
-    if (!dirty.current || saved.current || offer) return;
+    if (!dirty.current || saved.current) return;
     try {
-      if (isDraftEmpty(draft)) localStorage.removeItem(storageKey);
-      else localStorage.setItem(storageKey, serializeDraft(draft, new Date()));
+      autosaveDraft(localStorage, storageKey, draft, !!offer, new Date());
     } catch {
       // storage full or disabled: the form keeps working without a draft
     }
@@ -217,12 +218,10 @@ function IntakeFormInner({
       const r = await createJobAction(draftToPayload(draft), after, draft.intakeId);
       if (r.ok) {
         saved.current = true;
-        // a draft still on offer was never chosen: it isn't this intake, keep it for later
-        if (!offer) {
-          try {
-            localStorage.removeItem(storageKey);
-          } catch {}
-        }
+        // clears this intake's key; a draft still on offer is offered once more, then dropped
+        try {
+          afterSave(localStorage, storageKey, offer);
+        } catch {}
         toast.success(`Pratica ${r.code} creata`);
         router.push(r.url);
         return;
@@ -265,6 +264,9 @@ function IntakeFormInner({
         <DraftOffer
           offer={offer}
           onResume={() => {
+            try {
+              resumeOffered(localStorage, storageKey);
+            } catch {}
             setDraft(offer.draft);
             setChecks({});
             setErrors({});
@@ -272,7 +274,7 @@ function IntakeFormInner({
           }}
           onDiscard={() => {
             try {
-              localStorage.removeItem(storageKey);
+              discardOffered(localStorage, storageKey);
             } catch {}
             setOffer(null);
           }}
@@ -607,7 +609,11 @@ function DraftOffer({ offer, onResume, onDiscard }: { offer: Offer; onResume: ()
         <History className="mt-0.5 size-5 shrink-0 text-brand" aria-hidden />
         <div className="min-w-0">
           <p className="font-medium">Hai una bozza non salvata</p>
-          <p className="text-sm text-muted-foreground">Finché non scegli, le modifiche non sostituiscono la bozza.</p>
+          <p className="text-sm text-muted-foreground">
+            {offer.ignoredOnce
+              ? "Hai già salvato una pratica senza riprenderla: se ne salvi un'altra, questa bozza verrà scartata."
+              : "Quello che scrivi ora viene salvato a parte: la bozza resta qui finché non scegli."}
+          </p>
           <p className="truncate text-sm text-muted-foreground">
             {offer.savedAt.getTime() > 0 && `${formatDateTime(offer.savedAt)} · `}
             {summary || "Presa in carico iniziata"}
