@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Skeleton } from "@/components/ui/skeleton";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { formatDateTime } from "@/lib/format";
-import { resizePhoto } from "@/lib/image-resize";
+import { photoThumbnail, resizePhoto } from "@/lib/image-resize";
 import { uploadPhotoAction } from "@/app/(app)/pratiche/[id]/actions";
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -48,6 +48,9 @@ export function PhotosCard({ jobId, code, photos }: { jobId: string; code: strin
       } else {
         const fd = new FormData();
         fd.append("file", blob, f.name);
+        // the grid shows a ~360 px copy instead of the 1600 px photo (no server image library)
+        const thumb = await photoThumbnail(blob).catch(() => null);
+        if (thumb && thumb.type === blob.type) fd.append("thumb", thumb, `thumb-${f.name}`);
         try {
           const r = await uploadPhotoAction(jobId, fd);
           if (!r.ok) toast.error(`«${f.name}»: ${r.error}`);
@@ -129,9 +132,12 @@ export function PhotosCard({ jobId, code, photos }: { jobId: string; code: strin
               >
                 {/* eslint-disable-next-line @next/next/no-img-element -- authenticated stream, no optimizer */}
                 <img
-                  src={`/api/files/${p.id}`}
+                  src={`/api/files/${p.id}?v=thumb`}
                   alt={`Foto ${i + 1} del ${formatDateTime(p.createdAt)}`}
+                  width={360}
+                  height={360}
                   loading="lazy"
+                  decoding="async"
                   className="size-full object-cover"
                 />
               </button>
@@ -145,8 +151,8 @@ export function PhotosCard({ jobId, code, photos }: { jobId: string; code: strin
         </ul>
       )}
       <Dialog open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
-        {/* 44 px close button on phones (global touch-target constraint) */}
-        <DialogContent className="max-w-[calc(100vw-1rem)] p-2 pt-12 sm:max-w-3xl md:pt-2 [&>button]:size-11 md:[&>button]:size-7">
+        {/* pt-12: room for the 44 px close button on phones */}
+        <DialogContent className="max-w-[calc(100vw-1rem)] p-2 pt-12 sm:max-w-3xl md:pt-2">
           <DialogTitle className="sr-only">{open === null ? "Foto" : `Foto ${open + 1} della pratica ${code}`}</DialogTitle>
           <DialogDescription className="sr-only">{current ? formatDateTime(current.createdAt) : ""}</DialogDescription>
           {current && open !== null && (
