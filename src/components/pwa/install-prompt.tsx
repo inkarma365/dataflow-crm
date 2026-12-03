@@ -91,7 +91,7 @@ export function InstallPrompt() {
       {mode !== "none" && (
         <section
           aria-label="Installa Dataflow"
-          className="fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-40 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg md:inset-x-auto md:right-6 md:bottom-6 md:w-96"
+          className="fixed inset-x-3 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-40 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg md:inset-x-auto md:right-6 md:bottom-6 md:w-96"
         >
           <div className="flex items-start gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element -- static icon, images are unoptimized anyway */}

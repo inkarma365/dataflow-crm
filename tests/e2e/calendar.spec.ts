@@ -134,13 +134,10 @@ test("Ritiro created from the job shows in the calendar and links back to the jo
 
   await page.goto("/calendario?vista=agenda");
   await hydrated(page);
-  const row = page.getByTestId("agenda").getByRole("button", { name: new RegExp(`Ritiro, ${job.code}`) });
+  const row = page.getByTestId("agenda").getByRole("button", { name: new RegExp(`Ritiro.*${job.code}`) });
   await expect(row).toBeVisible();
   await expect(row).toContainText(job.code);
-  // keyboard activation: in WebKit iPhone emulation on this machine the fixed bottom nav can sit
-  // over the last rows of a short page (the pre-existing 79px emulation overflow), so a tap there
-  // would hit the nav
-  await row.press("Enter");
+  await row.click(); // a tap: nothing covers the last rows (layout.spec.ts checks the bottom bar)
   const edit = page.getByRole("dialog", { name: "Modifica appuntamento" });
   await edit.getByRole("link", { name: job.code }).click();
   await expect(page).toHaveURL(new RegExp(`${job.url}$`));
