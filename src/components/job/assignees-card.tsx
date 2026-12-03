@@ -2,7 +2,7 @@
 
 import { Loader2, UserPlus, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { addAssigneeAction, removeAssigneeAction } from "@/app/(app)/pratiche/[id]/edit-actions";
 import { Button } from "@/components/ui/button";
@@ -20,8 +20,9 @@ const initials = (name: string) =>
 
 /**
  * "Assegnatari": who works on the job. Add from the active users (only the new person is
- * notified), remove with the ×; the last assignee cannot be removed. `closed` (riconsegnata /
- * annullata): read-only, the server refuses changes too.
+ * notified), remove with the ×; the last assignee cannot be removed (its × stays focusable and
+ * says why). After a removal, focus moves to the next ×, or to "Aggiungi". `closed` (riconsegnata
+ * / annullata): read-only, the server refuses changes too.
  */
 export function AssigneesCard({ jobId, assignees, users, closed = false }: { jobId: string; assignees: Person[]; users: Person[]; closed?: boolean }) {
   const router = useRouter();
@@ -30,8 +31,30 @@ export function AssigneesCard({ jobId, assignees, users, closed = false }: { job
   const assigned = new Set(assignees.map((a) => a.id));
   const available = users.filter((u) => !assigned.has(u.id));
   const last = assignees.length <= 1;
+  const hintId = useId();
+  const [showHint, setShowHint] = useState(false);
+  const listRef = useRef<HTMLUListElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  /** The row just removed: once it is gone from the list, focus its successor. */
+  const [refocus, setRefocus] = useState<{ id: string; index: number } | null>(null);
 
-  function run(userId: string, fn: () => Promise<{ ok: true } | { ok: false; error: string }>, done: string) {
+  useEffect(() => {
+    // after the refresh has dropped the row and the buttons are enabled again
+    if (!refocus || pending || assignees.some((a) => a.id === refocus.id)) return;
+    const removers = [...(listRef.current?.querySelectorAll<HTMLButtonElement>("button[data-remove]") ?? [])].filter(
+      (b) => b.getAttribute("aria-disabled") !== "true",
+    );
+    (removers[Math.min(refocus.index, removers.length - 1)] ?? addRef.current)?.focus();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot: the focus move is done
+    setRefocus(null);
+  }, [assignees, refocus, pending]);
+
+  function run(
+    userId: string,
+    fn: () => Promise<{ ok: true } | { ok: false; error: string }>,
+    done: string,
+    onOk?: () => void,
+  ) {
     setBusy(userId);
     start(async () => {
       const r = await fn();
@@ -41,6 +64,7 @@ export function AssigneesCard({ jobId, assignees, users, closed = false }: { job
         router.refresh();
         return;
       }
+      onOk?.();
       toast.success(done); // the action's revalidatePath refreshes the page
     });
   }
@@ -50,8 +74,8 @@ export function AssigneesCard({ jobId, assignees, users, closed = false }: { job
       {assignees.length === 0 ? (
         <p className="text-sm text-muted-foreground">Nessuno</p>
       ) : (
-        <ul className="space-y-1" aria-label="Assegnatari">
-          {assignees.map((a) => (
+        <ul ref={listRef} className="space-y-1" aria-label="Assegnatari">
+          {assignees.map((a, index) => (
             <li key={a.id} className="flex min-h-7 items-center gap-2.5">
               <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[0.7rem] font-semibold text-muted-foreground" aria-hidden>
                 {initials(a.name)}
@@ -62,11 +86,19 @@ export function AssigneesCard({ jobId, assignees, users, closed = false }: { job
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  className="size-11 text-muted-foreground md:size-7"
+                  className="size-11 text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50 md:size-7"
+                  data-remove
                   aria-label={`Rimuovi ${a.name}`}
-                  title={last ? "Deve restare almeno un assegnatario" : `Rimuovi ${a.name}`}
-                  disabled={last || pending}
-                  onClick={() => run(a.id, () => removeAssigneeAction(jobId, a.id), `${a.name} rimosso dagli assegnatari`)}
+                  // the last one: focusable, with its reason read out (and shown on click)
+                  aria-disabled={last || undefined}
+                  aria-describedby={last ? hintId : undefined}
+                  disabled={pending && !last}
+                  onClick={() => {
+                    if (last) return setShowHint(true);
+                    run(a.id, () => removeAssigneeAction(jobId, a.id), `${a.name} rimosso dagli assegnatari`, () =>
+                      setRefocus({ id: a.id, index }),
+                    );
+                  }}
                 >
                   {busy === a.id ? <Loader2 className="animate-spin" aria-hidden /> : <X aria-hidden />}
                 </Button>
@@ -75,12 +107,17 @@ export function AssigneesCard({ jobId, assignees, users, closed = false }: { job
           ))}
         </ul>
       )}
+      {last && !closed && (
+        <p id={hintId} className={showHint ? "text-xs text-muted-foreground" : "sr-only"} aria-live="polite">
+          Deve restare almeno un assegnatario: aggiungi un&apos;altra persona prima di rimuoverlo.
+        </p>
+      )}
       {closed ? (
         <p className="text-xs text-muted-foreground">Pratica chiusa: gli assegnatari non si modificano.</p>
       ) : (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" className="h-11 w-full md:h-8 md:w-auto" disabled={pending || available.length === 0}>
+            <Button ref={addRef} variant="outline" size="sm" className="h-11 w-full md:h-8 md:w-auto" disabled={pending || available.length === 0}>
               {busy && !assigned.has(busy) ? <Loader2 className="animate-spin" aria-hidden /> : <UserPlus aria-hidden />}
               {available.length === 0 ? "Tutti già assegnati" : "Aggiungi"}
             </Button>
