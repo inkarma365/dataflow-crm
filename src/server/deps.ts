@@ -22,6 +22,8 @@ export type NotifyPayload = {
   url: string;
   /** Optional app icon badge count for the push (0 clears it). Computed by the caller. */
   badge?: number;
+  /** Push notification tag (a newer one with the same tag replaces it); default: the url. */
+  tag?: string;
 };
 
 export type Deps = {

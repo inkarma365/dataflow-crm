@@ -2,6 +2,7 @@
  * Home "Da fare" ordering (Task 15b): pure, shared by the server and tests. Days are Europe/Rome
  * calendar days (rome-time), never blocks of 24 hours.
  */
+import { shortDayLabel } from "./calendar";
 import type { Workspace } from "./catalog";
 import type { Urgency } from "./intake";
 import { daysBetweenKeys, romeDateKey } from "./rome-time";
@@ -53,8 +54,14 @@ export type Ranked<T extends TodoItem = TodoItem> = T & {
   reasons: string[];
   /** Own urgency, or the job's for a linked task. */
   urgency: Urgency;
-  /** Overdue, due today or emergency: counted by the app icon badge. */
+  /**
+   * Counted by the app icon badge, once per row: a job that is an emergency, overdue or due today;
+   * a task that is itself overdue or due today (a job's emergency is not inherited here, or one
+   * emergency job with three tasks would count four times).
+   */
   alert: boolean;
+  /** Task due date with no due reason (2+ days away): "ven 12 dic" / "12 dic 2027". */
+  dueLabel: string | null;
   /** The pin, when the user pinned it. */
   pinId: string | null;
 };
@@ -93,26 +100,31 @@ function since(item: TodoItem): Date {
   return item.kind === "job" ? item.statusChangedAt : item.createdAt;
 }
 
-function score(item: TodoItem, now: Date): Omit<Ranked, keyof TodoItem | "pinId"> {
+function score(item: TodoItem, now: Date): Omit<Ranked, keyof TodoItem | "pinId"> & { dueReason: string | null } {
   const today = romeDateKey(now);
   const urgency = item.kind === "job" ? item.urgency : (item.job?.urgency ?? "standard");
   const reasons: string[] = [];
   let points = URGENCY_POINTS[urgency];
-  let alert = urgency === "emergenza";
+  // tasks: only their own due date alerts (see Ranked.alert)
+  let alert = item.kind === "job" && urgency === "emergenza";
   if (URGENCY_REASON[urgency]) reasons.push(URGENCY_REASON[urgency]!);
 
   const dueDay = item.kind === "job" ? item.dueDay : item.dueDate;
+  let dueText: string | null = null;
+  let dueLabel: string | null = null;
   if (dueDay) {
     const due = dueReason(dueDay, today);
     points += due.points;
     alert ||= due.alert;
+    dueText = due.reason;
     if (due.reason) reasons.push(due.reason);
+    else if (item.kind === "task") dueLabel = shortDayLabel(dueDay, today);
   }
 
   const age = romeDaysSince(since(item), now);
   points += Math.min(AGE_POINTS_MAX, age * AGE_POINTS_PER_DAY);
   if (age >= 1) reasons.push(`${item.kind === "job" ? "Ferma" : "Aperta"} da ${daysLabel(age)}`);
-  return { score: points, reasons, urgency, alert };
+  return { score: points, reasons, urgency, alert, dueLabel, dueReason: dueText };
 }
 
 function waitingReason(item: TodoJob, now: Date): string {
@@ -139,9 +151,9 @@ export function rankTodo(items: TodoItem[], pins: Pin[], now: Date): RankedTodo 
   const waiting: Ranked[] = [];
   for (const item of items) {
     const pin = pinOf.get(`${item.kind}:${item.id}`);
-    const s = score(item, now);
-    // waiting on the customer: nothing to do now, so no badge (pinned or not)
-    if (isWaiting(item)) Object.assign(s, { reasons: [waitingReason(item, now)], alert: false });
+    const { dueReason: due, ...s } = score(item, now);
+    // waiting on the customer: nothing to do now, so no badge (pinned or not); the due date still shows
+    if (isWaiting(item)) Object.assign(s, { reasons: [waitingReason(item, now), ...(due ? [due] : [])], alert: false });
     const ranked = { ...item, ...s, pinId: pin?.id ?? null } as Ranked;
     if (pin) pinned.push({ item: ranked, position: pin.position });
     else if (isWaiting(item)) waiting.push(ranked);
@@ -153,7 +165,7 @@ export function rankTodo(items: TodoItem[], pins: Pin[], now: Date): RankedTodo 
   return { pinned: pinned.map((p) => p.item), todo, waiting };
 }
 
-/** App icon badge: pinned and to-do items that are overdue, due today or emergencies. */
+/** App icon badge: pinned and to-do rows flagged `alert` (each row counts once). */
 export function badgeCount(r: Pick<RankedTodo, "pinned" | "todo">): number {
   return [...r.pinned, ...r.todo].filter((x) => x.alert).length;
 }

@@ -18,12 +18,19 @@ const section = (page: Page, name: string | RegExp) =>
   typeof name === "string" ? page.getByRole("region", { name, exact: true }) : page.getByRole("region", { name });
 
 /** "+ Attività" on the home: fills the dialog and saves. */
-async function addTaskFromHome(page: Page, o: { title: string; due?: "Oggi" | "Domani"; job?: Created; assignee?: string }) {
+async function addTaskFromHome(
+  page: Page,
+  o: { title: string; due?: "Oggi" | "Domani"; date?: string; job?: Created; assignee?: string },
+) {
   await page.getByRole("button", { name: "Nuova attività" }).click();
   const dialog = page.getByRole("dialog", { name: "Nuova attività" });
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("Cosa c'è da fare").fill(o.title);
   if (o.due) await dialog.getByRole("radio", { name: o.due }).click();
+  if (o.date) {
+    await dialog.getByRole("radio", { name: "Data" }).click();
+    await dialog.getByLabel("Data di scadenza").fill(o.date);
+  }
   if (o.job) {
     await dialog.getByLabel("Pratica (facoltativa)").fill(o.job.code);
     await dialog.getByRole("button", { name: new RegExp(o.job.code) }).click();
@@ -72,6 +79,27 @@ test("the operator adds a task for today, finds it in Da fare and completes it; 
   await expect(timeline).toContainText(`Attività completata: ${title} (${OPERATOR_NAME})`);
   // the job's "Attività" card lists it among the completed ones
   await expect(section(page, "Attività").getByRole("checkbox", { name: title })).toBeChecked();
+});
+
+test("a reminder due in months shows its date; the whole 44×44 box around the checkbox completes it", async ({ page }) => {
+  await login(page, OPERATOR);
+  const title = `Rinnovo licenza ${uid()}`;
+  const year = new Date().getFullYear() + 1;
+  await openHome(page);
+  await addTaskFromHome(page, { title, date: `${year}-03-12` });
+
+  const todo = section(page, "Da fare");
+  const row = todo.getByRole("listitem").filter({ hasText: title });
+  await expect(row).toContainText("Promemoria", { timeout: 20_000 });
+  await expect(row).toContainText(`12 mar ${year}`);
+
+  // tap near the corner of the hit area, outside the 20 px circle
+  const box = todo.getByRole("checkbox", { name: title });
+  await box.scrollIntoViewIfNeeded(); // the box coordinates must be inside the viewport
+  const b = (await box.boundingBox())!;
+  await page.mouse.click(b.x + b.width / 2 - 19, b.y + b.height / 2 + 19);
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Attività completata" })).toBeVisible();
+  await expect(todo.getByRole("checkbox", { name: title })).toHaveCount(0, { timeout: 20_000 });
 });
 
 test("Annulla in the toast reopens the task", async ({ page }) => {

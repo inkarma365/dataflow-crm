@@ -74,7 +74,7 @@ export async function notify(db: Db, p: NotifyPayload, deps: NotifyDeps): Promis
       title: p.title,
       body: p.body,
       url,
-      tag: url, // a newer notification about the same job replaces the older one
+      tag: p.tag || url, // by default a newer notification about the same job replaces the older one
       ...(p.badge !== undefined ? { badge: p.badge } : {}),
     };
     const baseUrl = deps.baseUrl.replace(/\/+$/, "");

@@ -21,7 +21,7 @@ import { isTerminal, suggestedNext } from "@/domain/status";
 import { UserError } from "@/server/errors";
 import { jobDueByJob, listEvents, type CalendarEvent } from "@/server/events";
 import { listJobs } from "@/server/job-list";
-import { statusWhatsAppUrl } from "@/server/status";
+import { currentStatusWhatsAppUrls } from "@/server/status";
 
 export const PIN_NOT_FOUND = "Voce fissata non trovata";
 export const PIN_INVALID = "Questa voce non è più nella tua lista";
@@ -49,9 +49,14 @@ function shortCustomer(c: { kind: string; name: string; companyName: string | nu
 
 /** My list: open jobs assigned to me, my open tasks (tasks of closed jobs are frozen: left out). */
 function myItems(db: Db, userId: string, now: Date, baseUrl?: string): { items: TodoItem[]; jobs: TodoJob[] } {
-  const rows = listJobs(db, { assigneeId: userId, status: "aperte" });
+  // every open job of mine (no list cap: a dropped job would vanish from the home and the badge)
+  const rows = listJobs(db, { assigneeId: userId, status: "aperte" }, null);
   const jobIds = rows.map((r) => r.id);
-  const due = jobDueByJob(db, jobIds, now);
+  // a past consegna / ritiro / appuntamento is history: only a missed "scadenza" makes a job overdue
+  const due = jobDueByJob(db, jobIds, now, { overdueKinds: ["scadenza"] });
+  const waitingUrls = baseUrl
+    ? currentStatusWhatsAppUrls(db, rows.filter((r) => WAITING_STATUSES.includes(r.status)).map((r) => r.id), baseUrl)
+    : null;
   const openTasks = new Map(
     jobIds.length
       ? db
@@ -78,7 +83,7 @@ function myItems(db: Db, userId: string, now: Date, baseUrl?: string): { items: 
       devices: r.devices,
       next: suggestedNext(r.status),
       openTasks: openTasks.get(r.id) ?? 0,
-      ...(baseUrl && WAITING_STATUSES.includes(r.status) ? { whatsappUrl: statusWhatsAppUrl(db, r.id, r.status, baseUrl) } : {}),
+      ...(waitingUrls?.has(r.id) ? { whatsappUrl: waitingUrls.get(r.id) ?? null } : {}),
     };
   });
 

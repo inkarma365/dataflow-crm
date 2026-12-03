@@ -75,10 +75,10 @@ function statusCond(s: StatusFilter | undefined): SQL | undefined {
 const URGENCY_RANK = sql`case ${job.urgency} when 'emergenza' then 0 when 'priorita' then 1 else 2 end`;
 
 /**
- * Jobs for a list. Open work (default) is sorted as a queue: urgency first, then the
+ * Jobs for a list (at most `limit`; null = all of them). Open work (default) is sorted as a queue: urgency first, then the
  * longest-waiting status change; closed/all views show the most recent changes first.
  */
-export function listJobs(db: Db, f: JobListFilter, limit = LIST_LIMIT): JobListRow[] {
+export function listJobs(db: Db, f: JobListFilter, limit: number | null = LIST_LIMIT): JobListRow[] {
   const conds = [...baseConds(f), statusCond(f.status)].filter(Boolean) as SQL[];
   const s = f.status ?? "aperte";
   const queue = s === "aperte" || (s !== "tutte" && !TERMINAL.includes(s));
@@ -101,7 +101,7 @@ export function listJobs(db: Db, f: JobListFilter, limit = LIST_LIMIT): JobListR
     .innerJoin(customer, eq(customer.id, job.customerId))
     .where(conds.length ? and(...conds) : undefined)
     .orderBy(...order)
-    .limit(limit)
+    .limit(limit ?? -1) // SQLite: a negative LIMIT means no limit
     .all();
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);

@@ -341,6 +341,25 @@ describe("jobDueByJob", () => {
     expect(jobDueByJob(db, [], now).size).toBe(0);
   });
 
+  it("overdueKinds: only past events of those kinds make a job overdue", () => {
+    const { db, rd, re } = setup();
+    const { deps } = testDeps();
+    const mk = (o: Partial<EventInput>) => createEvent(db, input(o), "u1", deps);
+    mk({ jobId: rd.id, kind: "ritiro", date: "2026-12-01" });
+    mk({ jobId: rd.id, kind: "consegna", date: "2026-11-30" });
+    mk({ jobId: re.id, kind: "ritiro", date: "2026-12-01" });
+    const deadline = mk({ jobId: re.id, kind: "scadenza", date: "2026-11-28" });
+    const only = { overdueKinds: ["scadenza"] as const };
+    const m = jobDueByJob(db, [rd.id, re.id], now, only);
+    // past ritiro / consegna only: no due date at all
+    expect(m.has(rd.id)).toBe(false);
+    // the later past ritiro is skipped, the earlier missed deadline counts
+    expect(m.get(re.id)).toMatchObject({ kind: "scadenza", startsAt: deadline.startsAt, overdue: true });
+    // an upcoming event of any kind still wins
+    const next = mk({ jobId: rd.id, kind: "appuntamento", date: "2026-12-04" });
+    expect(jobDueByJob(db, [rd.id], now, only).get(rd.id)).toMatchObject({ kind: "appuntamento", startsAt: next.startsAt, overdue: false });
+  });
+
   it("an all-day event today is due, not overdue; yesterday's is overdue", () => {
     const { db, rd, re } = setup();
     const { deps } = testDeps();

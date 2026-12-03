@@ -335,8 +335,16 @@ export type JobDue = { jobId: string; kind: EventKind; startsAt: Date; allDay: b
  * whose start is on today's Rome day or later (one earlier today still counts, `overdue: false`);
  * when there is none, the most recent earlier event with `overdue: true`. Jobs without events are
  * absent from the map.
+ *
+ * `overdueKinds`: only past events of these kinds make a job overdue (the home list passes
+ * `["scadenza"]`: a past consegna / ritiro / appuntamento is history, not a missed deadline).
  */
-export function jobDueByJob(db: Db, jobIds: string[], now: Date): Map<string, JobDue> {
+export function jobDueByJob(
+  db: Db,
+  jobIds: string[],
+  now: Date,
+  opts: { overdueKinds?: readonly EventKind[] } = {},
+): Map<string, JobDue> {
   const out = new Map<string, JobDue>();
   if (jobIds.length === 0) return out;
   const todayStart = romeToUtc(romeDateKey(now));
@@ -349,6 +357,7 @@ export function jobDueByJob(db: Db, jobIds: string[], now: Date): Map<string, Jo
   for (const r of rows) {
     if (!r.jobId) continue;
     const overdue = r.startsAt < todayStart;
+    if (overdue && opts.overdueKinds && !opts.overdueKinds.includes(r.kind)) continue;
     const cur = out.get(r.jobId);
     // rows are by start: keep overwriting while overdue (→ latest past), stop at the first upcoming
     if (!cur || cur.overdue) {

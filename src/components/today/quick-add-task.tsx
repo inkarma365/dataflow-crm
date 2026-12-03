@@ -160,7 +160,7 @@ function JobPicker({ value, onChange, disabled }: { value: PickedJob | null; onC
     if (term.length < 2) return;
     const ctrl = new AbortController();
     const t = setTimeout(() => {
-      fetch(`/api/search?q=${encodeURIComponent(term)}`, { signal: ctrl.signal, cache: "no-store" })
+      fetch(`/api/search?open=1&q=${encodeURIComponent(term)}`, { signal: ctrl.signal, cache: "no-store" })
         .then((res): Promise<Pick<SearchResult, "jobs">> | Pick<SearchResult, "jobs"> => (res.ok ? res.json() : { jobs: [] }))
         .then((data) => setResult({ q: term, jobs: data.jobs.filter((j) => !isTerminal(j.status)).slice(0, 6) }))
         .catch((e: unknown) => {

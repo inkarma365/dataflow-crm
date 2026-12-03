@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
-import { user } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { job, user } from "@/db/schema";
 import { createCustomer, listCustomers } from "@/server/customers";
 import { createJob, intakeInput } from "@/server/jobs";
 import { searchAll } from "@/server/search";
@@ -132,6 +133,35 @@ describe("searchAll", () => {
     const r = searchAll(db, "many-");
     expect(r.jobs.length + r.customers.length).toBeLessThanOrEqual(20);
     expect(r.jobs.length).toBeGreaterThan(0);
+  });
+
+  it("openOnly filters closed jobs before the cap: an older open job behind 25 newer closed ones", () => {
+    const { db } = setup();
+    const { deps } = testDeps();
+    const many = createCustomer(db, { name: "Cliente Fedele", phone: "333 9998887" });
+    const mk = (i: number) =>
+      createJob(
+        db,
+        intakeInput.parse({
+          workspace: "rd",
+          customerId: many.id,
+          devices: [{ type: "hdd", serial: `FED-${i}` }],
+          symptoms: [],
+          description: "Lotto",
+          intakeMode: "banco",
+          urgency: "standard",
+        }),
+        "u1",
+        deps,
+      ).job;
+    const open = mk(0);
+    db.update(job).set({ createdAt: new Date("2026-01-01T10:00:00Z") }).where(eq(job.id, open.id)).run();
+    for (let i = 1; i <= 25; i++) db.update(job).set({ status: "riconsegnato" }).where(eq(job.id, mk(i).id)).run();
+    for (const q of ["Fedele", "FED-"]) {
+      expect(searchAll(db, q).jobs.map((j) => j.id)).not.toContain(open.id);
+      const r = searchAll(db, q, { openOnly: true });
+      expect(r.jobs.map((j) => j.id)).toEqual([open.id]);
+    }
   });
 });
 

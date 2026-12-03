@@ -195,6 +195,11 @@ export function dayLabel(key: string, pattern = "EEEE d MMMM"): string {
   return format(keyToLocalDate(key), pattern, { locale: it });
 }
 
+/** Short due date: "ven 12 dic" within the year of `today`, "12 dic 2027" otherwise. */
+export function shortDayLabel(key: string, today: string): string {
+  return dayLabel(key, key.slice(0, 4) === today.slice(0, 4) ? "EEE d MMM" : "d MMM yyyy");
+}
+
 /** "10:00–11:00", "10:00" or "Tutto il giorno". */
 export function eventTimeLabel(e: CalendarItem): string {
   if (e.allDay) return "Tutto il giorno";

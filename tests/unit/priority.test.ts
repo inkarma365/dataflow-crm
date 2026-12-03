@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rankTodo, type Pin, type TodoJob, type TodoTask } from "@/domain/priority";
+import { badgeCount, rankTodo, type Pin, type TodoJob, type TodoTask } from "@/domain/priority";
 
 const NOW = new Date("2026-12-02T09:00:00Z"); // Wed 2 Dec 2026, 10:00 in Rome
 
@@ -163,6 +163,47 @@ describe("rankTodo", () => {
     const r = rankTodo([j], [], NOW);
     expect(r.todo[0].reasons).toEqual(["Emergenza", "Scaduta da 2 gg", "Ferma da 5 gg"]);
     expect(r.todo[0].score).toBe(100 + 80 + 10);
+  });
+
+  it("a task alerts only for its own due date, never for its job's emergency (one count per row)", () => {
+    const emgJob = { id: "jx", code: "RD-2026-0099", workspace: "rd" as const, urgency: "emergenza" as const };
+    const r = rankTodo(
+      [
+        job({ id: "jx", urgency: "emergenza" }),
+        task({ id: "plain", job: emgJob }),
+        task({ id: "later", job: emgJob, dueDate: "2026-12-05" }),
+        task({ id: "today", job: emgJob, dueDate: "2026-12-02" }),
+      ],
+      [],
+      NOW,
+    );
+    // the order still uses the inherited urgency (+100); only the badge ignores it
+    expect(r.todo.find((x) => x.id === "today")).toMatchObject({ score: 160, alert: true });
+    expect(r.todo.find((x) => x.id === "jx")).toMatchObject({ score: 100, alert: true });
+    expect(r.todo.find((x) => x.id === "plain")).toMatchObject({ score: 100, alert: false, reasons: ["Emergenza"] });
+    expect(r.todo.find((x) => x.id === "later")).toMatchObject({ score: 100, alert: false });
+    expect(badgeCount(r)).toBe(2);
+  });
+
+  it("shows the date of tasks due 2+ days away: weekday in the current year, the year otherwise", () => {
+    const r = rankTodo(
+      [task({ id: "a", dueDate: "2026-12-11" }), task({ id: "b", dueDate: "2027-01-12" }), task({ id: "c", dueDate: "2026-12-03" })],
+      [],
+      NOW,
+    );
+    const by = (id: string) => r.todo.find((x) => x.id === id)!;
+    expect(by("a")).toMatchObject({ dueLabel: "ven 11 dic", reasons: [] });
+    expect(by("b")).toMatchObject({ dueLabel: "12 gen 2027", reasons: [] });
+    // a due reason already says it
+    expect(by("c")).toMatchObject({ dueLabel: null, reasons: ["Scade domani"] });
+  });
+
+  it("waiting rows keep their due reason after the waiting one, with no score effect on the badge", () => {
+    const ready = job({ status: "pronto", dueDay: "2026-12-02", urgency: "emergenza" });
+    const r = rankTodo([ready], [], NOW);
+    expect(r.waiting[0].reasons).toEqual(["Pronto da oggi", "Scade oggi"]);
+    expect(r.waiting[0].alert).toBe(false);
+    expect(badgeCount(r)).toBe(0);
   });
 
   it("flags overdue, due today and emergency items as alerts (app badge)", () => {

@@ -10,7 +10,8 @@ import { CHECK_HIT, useCompleteTask } from "@/components/today/todo-row-task";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { addDaysKey, splitKey } from "@/domain/rome-time";
+import { shortDayLabel } from "@/domain/calendar";
+import { addDaysKey } from "@/domain/rome-time";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils";
 import type { JobTask } from "@/server/tasks";
@@ -20,8 +21,7 @@ export type JobTaskView = JobTask & { canAct: boolean };
 function dueText(key: string, today: string): string {
   if (key === today) return "oggi";
   if (key === addDaysKey(today, 1)) return "domani";
-  const [y, m, d] = splitKey(key);
-  return `${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}${y !== splitKey(today)[0] ? `/${y}` : ""}`;
+  return shortDayLabel(key, today);
 }
 
 function OpenTask({ t, today, closed }: { t: JobTaskView; today: string; closed: boolean }) {
@@ -39,7 +39,7 @@ function OpenTask({ t, today, closed }: { t: JobTaskView; today: string; closed:
           checked={done}
           disabled={closed || !t.canAct || !hydrated || done || pending}
           onCheckedChange={(v) => v === true && complete()}
-          className="size-5 rounded-full"
+          className="size-5 rounded-full after:-inset-3"
         />
       </span>
       <div className="min-w-0 flex-1 py-2">
@@ -107,7 +107,7 @@ function DoneTask({ t, closed }: { t: JobTaskView; closed: boolean }) {
               else toast.error(r.error);
             })
           }
-          className="size-5 rounded-full"
+          className="size-5 rounded-full after:-inset-3"
           aria-describedby={`${id}-by`}
         />
       </span>

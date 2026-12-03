@@ -35,7 +35,8 @@ export default async function OggiPage() {
   const wsKeys = Object.keys(WORKSPACES) as Workspace[];
 
   return (
-    <>
+    // a reading column on wide screens: rows stretched to 1100 px are hard to scan
+    <div className="mx-auto w-full max-w-3xl">
       <PageHeader
         title="Oggi"
         description={`${greeting(now)}${firstName ? `, ${firstName}` : ""} · ${dayLabel(romeDateKey(now))}`}
@@ -56,6 +57,6 @@ export default async function OggiPage() {
         ))}
       </nav>
       <TodoList data={data} />
-    </>
+    </div>
   );
 }

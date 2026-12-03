@@ -16,6 +16,7 @@ import {
   reopenTask,
   TASK_FORBIDDEN,
   TASK_NOT_FOUND,
+  UNDO_WINDOW_MS,
   updateTask,
 } from "@/server/tasks";
 import { pinItem } from "@/server/todo";
@@ -82,10 +83,12 @@ describe("addTask", () => {
     addTask(db, { title: "Richiamare cliente", jobId: j.id, assigneeId: "u2" }, "u1", deps);
     await Promise.resolve();
     expect(notified).toHaveLength(1);
+    const t = db.select().from(task).get()!;
     expect(notified[0]).toMatchObject({
       userIds: ["u2"],
       title: `Nuova attività · ${j.code}`,
       url: `/pratiche/${j.id}`,
+      tag: `task-${t.id}`,
     });
     expect(notified[0].body).toContain("Richiamare cliente");
     expect(notified[0].body).toContain("Anna");
@@ -145,7 +148,7 @@ describe("completeTask / reopenTask", () => {
     expect(notes(db, j.id)).toEqual([]);
   });
 
-  it("reopen right after completing (Annulla) removes the note; later it records the reopening", () => {
+  it("reopening always notes it; the completer's own undo within 10 minutes also removes the completion note", () => {
     const { db, job: j } = setup();
     const { deps } = testDeps();
     const t = addTask(db, { title: "Ordinare testina", jobId: j.id, assigneeId: "u2" }, "u1", deps);
@@ -153,12 +156,29 @@ describe("completeTask / reopenTask", () => {
     const open = reopenTask(db, t.id, "u1", new Date(NOW.getTime() + 5_000));
     expect(open.doneAt).toBeNull();
     expect(open.doneById).toBeNull();
-    expect(notes(db, j.id)).toEqual([]);
+    expect(notes(db, j.id)).toEqual(["Attività riaperta: Ordinare testina (Anna)"]);
+  });
 
+  it("someone else reopening within 10 minutes keeps the completion note", () => {
+    const { db, job: j } = setup();
+    const { deps } = testDeps();
+    const t = addTask(db, { title: "Ordinare testina", jobId: j.id, assigneeId: "u2" }, "u1", deps);
     completeTask(db, t.id, "u2", NOW);
-    reopenTask(db, t.id, "u1", new Date(NOW.getTime() + 2 * 86_400_000));
+    reopenTask(db, t.id, "u1", new Date(NOW.getTime() + 5 * 60_000));
     expect(notes(db, j.id).sort()).toEqual([
       "Attività completata: Ordinare testina (Bruno)",
+      "Attività riaperta: Ordinare testina (Anna)",
+    ]);
+  });
+
+  it("the completer reopening after 10 minutes keeps both notes", () => {
+    const { db, job: j } = setup();
+    const { deps } = testDeps();
+    const t = addTask(db, { title: "Ordinare testina", jobId: j.id }, "u1", deps);
+    completeTask(db, t.id, "u1", NOW);
+    reopenTask(db, t.id, "u1", new Date(NOW.getTime() + UNDO_WINDOW_MS + 1));
+    expect(notes(db, j.id).sort()).toEqual([
+      "Attività completata: Ordinare testina (Anna)",
       "Attività riaperta: Ordinare testina (Anna)",
     ]);
   });

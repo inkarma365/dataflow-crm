@@ -99,6 +99,8 @@ function notifyAssignee(db: Db, t: Task, jobCode: string | null, byUserId: strin
     title: `Nuova attività · ${jobCode ?? "Promemoria"}`,
     body: [t.title, t.dueDate ? `entro il ${dayLabel(t.dueDate)}` : null, `da ${nameOf(db, byUserId)}`].filter(Boolean).join(" · "),
     url: t.jobId ? `/pratiche/${t.jobId}` : "/",
+    // one notification per task: two reminders (url "/") must not replace each other
+    tag: `task-${t.id}`,
     ...(badge !== undefined ? { badge } : {}),
   });
 }
@@ -146,8 +148,9 @@ export function completeTask(db: Db, taskId: string, byUserId: string, now: Date
 }
 
 /**
- * Opens it again. Within UNDO_WINDOW_MS of the completion it is an undo: the completion note is
- * removed. Later the timeline keeps the completion and gets "Attività riaperta: …".
+ * Opens it again, always noting "Attività riaperta: <titolo> (<nome>)" on a job task. When the
+ * person who completed it reopens within UNDO_WINDOW_MS (the toast "Annulla"), their completion note
+ * is removed too; otherwise both notes stay (someone else's work is never erased).
  */
 export function reopenTask(db: Db, taskId: string, byUserId: string, now: Date = new Date()): Task {
   return db.transaction((txn) => {
@@ -156,20 +159,20 @@ export function reopenTask(db: Db, taskId: string, byUserId: string, now: Date =
     assertJobOpen(tx, t.jobId);
     if (!t.doneAt) return t;
     if (t.jobId) {
-      if (now.getTime() - t.doneAt.getTime() <= UNDO_WINDOW_MS && t.doneById) {
+      const undo = t.doneById === byUserId && now.getTime() - t.doneAt.getTime() <= UNDO_WINDOW_MS;
+      if (undo) {
         tx.delete(note)
           .where(
             and(
               eq(note.jobId, t.jobId),
-              eq(note.authorId, t.doneById),
+              eq(note.authorId, byUserId),
               eq(note.createdAt, t.doneAt),
-              eq(note.body, completedNote(t, nameOf(tx, t.doneById))),
+              eq(note.body, completedNote(t, nameOf(tx, byUserId))),
             ),
           )
           .run();
-      } else {
-        addNote(tx, { jobId: t.jobId, authorId: byUserId, body: `Attività riaperta: ${t.title} (${nameOf(tx, byUserId)})` }, now);
       }
+      addNote(tx, { jobId: t.jobId, authorId: byUserId, body: `Attività riaperta: ${t.title} (${nameOf(tx, byUserId)})` }, now);
     }
     return tx.update(task).set({ doneAt: null, doneById: null }).where(eq(task.id, taskId)).returning().get()!;
   });

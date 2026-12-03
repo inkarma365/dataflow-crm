@@ -20,7 +20,9 @@ async function draw(page: Page, canvas: Locator) {
 
 async function openJob(page: Page, job: Created, query = "") {
   await page.goto(job.url + query);
-  await expect(page.getByRole("heading", { level: 1, name: job.code })).toBeVisible();
+  // not getByRole: with ?firma=1 the dialog may open (hydration) first, and a Radix modal hides the
+  // rest of the page from the accessibility tree (aria-hidden), so the h1 has no role match then
+  await expect(page.locator("h1", { hasText: job.code })).toBeVisible();
   await expect(page.locator("[data-hydrated=true]").first()).toBeAttached({ timeout: 30_000 });
 }
 

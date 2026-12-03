@@ -1,5 +1,6 @@
 "use client";
 
+import { CalendarDays } from "lucide-react";
 import Link from "next/link";
 import { useId, useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -13,8 +14,11 @@ import { cn } from "@/lib/utils";
 import { RowMenu, type PinPlace } from "./row-menu";
 import { Reasons } from "./todo-row-job";
 
-/** Checkbox wrapper: the box stays 16 px, the tap area is 44 px. */
-export const CHECK_HIT = "flex size-11 shrink-0 items-center justify-center md:size-9";
+/**
+ * Checkbox slot: the box stays 20 px; its `after:-inset-3` pseudo-element makes the button
+ * itself 44×44, filling this slot.
+ */
+export const CHECK_HIT = "flex size-11 shrink-0 items-center justify-center";
 
 /**
  * Completes a task with an "Annulla" toast. Returns the optimistic checked state and the toggle:
@@ -63,7 +67,7 @@ export function TodoRowTask({ item, pin }: { item: Ranked<TodoTask>; pin: PinPla
             checked={done}
             disabled={!hydrated || done || pending}
             onCheckedChange={(v) => v === true && complete()}
-            className="size-5 rounded-full"
+            className="size-5 rounded-full after:-inset-3"
           />
         </span>
         <div className="min-w-0 flex-1 space-y-1 py-2">
@@ -84,6 +88,13 @@ export function TodoRowTask({ item, pin }: { item: Ranked<TodoTask>; pin: PinPla
             )}
             <UrgencyBadge urgency={item.urgency} hideStandard />
             <Reasons reasons={item.reasons} />
+            {item.dueLabel && (
+              <span className="inline-flex h-5 items-center gap-1 rounded-full bg-muted px-2 font-medium whitespace-nowrap">
+                <CalendarDays className="size-3" aria-hidden />
+                <span className="sr-only">Scadenza: </span>
+                {item.dueLabel}
+              </span>
+            )}
             {item.assignedBy && <span>da {item.assignedBy}</span>}
           </div>
         </div>

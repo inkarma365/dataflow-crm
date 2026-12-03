@@ -9,6 +9,8 @@ import { createJob, intakeInput } from "@/server/jobs";
 import { addTask, completeTask, deleteTask } from "@/server/tasks";
 import { getTodo, movePin, PIN_NOT_FOUND, pinItem, unpinItem } from "@/server/todo";
 import { UserError } from "@/server/errors";
+import { LIST_LIMIT } from "@/server/job-list";
+import { statusWhatsAppUrl } from "@/server/status";
 
 const NOW = new Date("2026-12-02T09:00:00Z");
 
@@ -119,9 +121,18 @@ describe("getTodo", () => {
     const { db, mk, setStatus } = setup();
     const q = mk();
     setStatus(q.id, "preventivo_inviato");
+    const p = mk();
+    setStatus(p.id, "pronto");
     const r = getTodo(db, "u1", NOW, { baseUrl: "https://crm.example" });
-    const row = r.waiting[0];
-    expect(row.kind === "job" && row.whatsappUrl).toMatch(/^https:\/\/wa\.me\/39333/);
+    const url = (id: string) => {
+      const row = r.waiting.find((x) => x.id === id)!;
+      return row.kind === "job" ? row.whatsappUrl : undefined;
+    };
+    expect(url(q.id)).toMatch(/^https:\/\/wa\.me\/39333/);
+    // batched, but the same links the job page builds one by one
+    expect(url(q.id)).toBe(statusWhatsAppUrl(db, q.id, "preventivo_inviato", "https://crm.example"));
+    expect(url(p.id)).toBe(statusWhatsAppUrl(db, p.id, "pronto", "https://crm.example"));
+    expect(url(q.id)).not.toBe(url(p.id));
   });
 
   it("uses the job's linked events as its due date", () => {
@@ -129,12 +140,44 @@ describe("getTodo", () => {
     const j = mk();
     createEvent(
       db,
-      { title: "Consegna", kind: "consegna", allDay: true, date: "2026-12-01", workspace: null, jobId: j.id, assigneeIds: ["u2"] },
+      { title: "Scadenza", kind: "scadenza", allDay: true, date: "2026-12-01", workspace: null, jobId: j.id, assigneeIds: ["u2"] },
       "u2",
       deps,
     );
     const r = getTodo(db, "u1", NOW);
     expect(r.todo.find((x) => x.id === j.id)!.reasons).toEqual(["Scaduta da 1 giorno"]);
+  });
+
+  it("a past consegna, ritiro or appuntamento is history, not an overdue deadline", () => {
+    const { db, deps, mk } = setup();
+    const j = mk();
+    const base = { allDay: true, workspace: null, jobId: j.id, assigneeIds: ["u1"] };
+    for (const kind of ["consegna", "ritiro", "appuntamento"] as const) {
+      createEvent(db, { ...base, title: kind, kind, date: "2026-12-01" }, "u1", deps);
+    }
+    const r = getTodo(db, "u1", NOW);
+    const row = r.todo.find((x) => x.id === j.id)!;
+    expect(row.reasons).toEqual([]);
+    expect(row.alert).toBe(false);
+    expect(r.badgeCount).toBe(0);
+    // an upcoming one of any kind is still the due date
+    createEvent(db, { ...base, title: "Ritiro", kind: "ritiro", date: "2026-12-02" }, "u1", deps);
+    expect(getTodo(db, "u1", NOW).todo.find((x) => x.id === j.id)!.reasons).toEqual(["Scade oggi"]);
+  });
+
+  it("is not capped by the job list limit (more than 200 open jobs)", () => {
+    const { db, deps, mk } = setup();
+    const ids: string[] = [];
+    for (let i = 0; i < LIST_LIMIT + 5; i++) ids.push(mk().id);
+    // the newest standard job sorts last in listJobs: give it a deadline today
+    const last = ids.at(-1)!;
+    createEvent(db, { title: "Scadenza", kind: "scadenza", allDay: true, date: "2026-12-02", workspace: null, jobId: last, assigneeIds: ["u1"] }, "u1", deps);
+    pinItem(db, "u1", "job", ids[ids.length - 2]);
+    const r = getTodo(db, "u1", NOW);
+    expect(r.pinned.length + r.todo.length).toBe(LIST_LIMIT + 5);
+    expect(r.counts.rd).toBe(LIST_LIMIT + 5);
+    expect(r.todo[0].id).toBe(last);
+    expect(r.badgeCount).toBe(1);
   });
 
   it("returns my events of today (Rome) and the counts of my open jobs per workspace", () => {
