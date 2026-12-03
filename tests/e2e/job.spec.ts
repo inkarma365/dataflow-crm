@@ -185,4 +185,12 @@ test("status change focus: back to «Cambia stato» on cancel; from the keyboard
   await expect(whatsapp).toBeFocused();
   await page.waitForTimeout(13_000); // past the toast's 12 s: it stays while it has the focus
   await expect(whatsapp).toBeFocused();
+
+  // the action removes the toast: the focus goes back to «Cambia stato», not to <body> (review m6)
+  await page.context().route(/^https:\/\/(wa\.me|api\.whatsapp\.com)\//, (r) => r.fulfill({ body: "ok" }));
+  const popup = page.waitForEvent("popup");
+  await page.keyboard.press("Enter");
+  await (await popup).close();
+  await expect(toast).toHaveCount(0);
+  await expect(menu).toBeFocused();
 });

@@ -43,13 +43,25 @@ function ToastActions({ toastId, onKeep, children }: { toastId: string; onKeep: 
 /**
  * Success toast after a status change (or a quote): email outcome + "Avvisa su WhatsApp".
  * Returns its id, for `focusStatusToast` (keyboard users: see status-menu.tsx).
+ * `focusBack`: where the focus goes when one of the toast's actions removes it while focused
+ * (default: the page's main region), so a keyboard user does not restart from the top.
  */
 export function showStatusToast(
   r: { eventId: string; label: string; emailStatus: EmailStatus; whatsappUrl: string | null },
   title = `Stato: ${r.label}`,
   followUp?: StatusToastFollowUp,
+  focusBack?: () => HTMLElement | null,
 ): string {
   const id = `status-${r.eventId}`;
+  /** Dismisses the toast; if the focus was in it, hands it to `focusBack` first. */
+  const close = () => {
+    const inToast = !!document.activeElement?.closest(`[data-status-toast="${id}"]`);
+    if (inToast) {
+      const back = focusBack?.() ?? document.getElementById("contenuto");
+      back?.focus({ preventScroll: true });
+    }
+    toast.dismiss(id);
+  };
   const emailLine = EMAIL_RESULT[r.emailStatus];
   const description = r.whatsappUrl ? emailLine : `${emailLine} WhatsApp: ${WHATSAPP_UNAVAILABLE.toLowerCase()}.`;
   let kept = false;
@@ -67,7 +79,7 @@ export function showStatusToast(
             show(keep ? Infinity : AFTER_FOCUS_MS); // same id: updated in place, focus stays
           }}
         >
-          <WhatsAppButton url={r.whatsappUrl} eventId={r.eventId} size="sm" onDone={() => toast.dismiss(id)} />
+          <WhatsAppButton url={r.whatsappUrl} eventId={r.eventId} size="sm" onDone={close} />
           {followUp && (
             <Button
               type="button"
@@ -75,7 +87,7 @@ export function showStatusToast(
               variant="outline"
               className="h-11 md:h-7"
               onClick={() => {
-                toast.dismiss(id);
+                close(); // before the dialog opens: it returns the focus there when it closes
                 followUp.onClick();
               }}
             >

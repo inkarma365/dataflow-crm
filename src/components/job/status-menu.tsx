@@ -97,7 +97,10 @@ export function StatusActions({
       setTarget(null);
       // ready for pickup: offer to schedule it right away
       const followUp = to === "pronto" && jobEvents ? { label: "Fissa il ritiro", onClick: () => jobEvents.openNew("ritiro") } : undefined;
-      returnFocus.current.toastId = showStatusToast(r, undefined, followUp);
+      const { opener } = returnFocus.current;
+      returnFocus.current.toastId = showStatusToast(r, undefined, followUp, () =>
+        opener instanceof HTMLElement && opener.isConnected ? opener : menuTriggerRef.current,
+      );
     });
   }
 
