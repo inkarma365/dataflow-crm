@@ -1,87 +1,10 @@
 "use client";
 
 import { Loader2 } from "lucide-react";
-import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { UnsavedGuard } from "@/components/shell/unsaved-guard";
 import { Button } from "@/components/ui/button";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils";
-
-/**
- * While `dirty`: the browser asks before reload/close, and in-app link clicks open
- * "Modifiche non salvate" (Resta / Esci senza salvare) instead of navigating.
- */
-export function UnsavedGuard({ dirty }: { dirty: boolean }) {
-  const router = useRouter();
-  const [target, setTarget] = useState<string | null>(null);
-  const dirtyRef = useRef(dirty);
-  useEffect(() => {
-    dirtyRef.current = dirty;
-  }, [dirty]);
-
-  useEffect(() => {
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (!dirtyRef.current) return;
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    // capture phase on document: runs before Next's <Link> handler (React listens on the root)
-    const onClick = (e: MouseEvent) => {
-      if (!dirtyRef.current || e.defaultPrevented || e.button !== 0) return;
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const a = (e.target as Element | null)?.closest?.("a[href]");
-      if (!(a instanceof HTMLAnchorElement) || (a.target && a.target !== "_self") || a.hasAttribute("download")) return;
-      const url = new URL(a.href, window.location.href);
-      if (url.origin !== window.location.origin) return;
-      if (url.pathname === window.location.pathname && url.search === window.location.search) return;
-      e.preventDefault();
-      e.stopPropagation();
-      setTarget(url.pathname + url.search + url.hash);
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    document.addEventListener("click", onClick, true);
-    return () => {
-      window.removeEventListener("beforeunload", onBeforeUnload);
-      document.removeEventListener("click", onClick, true);
-    };
-  }, []);
-
-  return (
-    <AlertDialog open={target !== null} onOpenChange={(o) => !o && setTarget(null)}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Modifiche non salvate</AlertDialogTitle>
-          <AlertDialogDescription>Se esci ora, le modifiche di questa pagina andranno perse.</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel className="h-11 md:h-8">Resta</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            className="h-11 md:h-8"
-            onClick={() => {
-              const t = target;
-              dirtyRef.current = false;
-              setTarget(null);
-              if (t) router.push(t);
-            }}
-          >
-            Esci senza salvare
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
 
 /**
  * The page's single "Salva": a bar stuck to the bottom of the viewport (above the mobile
@@ -107,7 +30,7 @@ export function SaveBar({
       <UnsavedGuard dirty={dirty} />
       <div
         data-hydrated={hydrated}
-        className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 mt-6 md:bottom-4"
+        className="sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-20 mt-6 md:bottom-4"
       >
         <div
           className={cn(

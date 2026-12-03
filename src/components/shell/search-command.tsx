@@ -14,6 +14,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { useHydrated } from "@/hooks/use-hydrated";
+import { guardedNavigate } from "@/lib/nav-guard";
 import { cn } from "@/lib/utils";
 import type { SearchResult } from "@/server/search";
 import { WS_DOT } from "./nav-items";
@@ -79,7 +80,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
 
   const go = (href: string) => {
     onClose();
-    router.push(href);
+    guardedNavigate(() => router.push(href)); // a page with unsaved changes asks first
   };
   const data = term.length >= 2 && result.q === term ? result.data : EMPTY;
 
@@ -99,6 +100,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
           placeholder="Codice, seriale, nome, telefono…"
           autoCapitalize="off"
           autoCorrect="off"
+          enterKeyHint="go"
           spellCheck={false}
         />
         <CommandList className="max-h-[min(60dvh,26rem)]">
