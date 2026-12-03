@@ -24,6 +24,17 @@ const ics = (events: IcsEvent[]) => buildIcs(events, "Dataflow CRM", { baseUrl: 
 const lines = (s: string) => s.replace(/\r\n[ \t]/g, "").split("\r\n");
 
 describe("buildIcs", () => {
+  it("SEQUENCE and LAST-MODIFIED come from updatedAt, and grow with it; absent without it", () => {
+    const a = lines(ics([ev({ updatedAt: new Date("2026-12-01T10:00:00Z") })]));
+    const b = lines(ics([ev({ updatedAt: new Date("2026-12-01T10:05:00Z") })]));
+    const seq = (l: string[]) => Number(l.find((x) => x.startsWith("SEQUENCE:"))!.slice(9));
+    expect(a).toContain("LAST-MODIFIED:20261201T100000Z");
+    expect(Number.isInteger(seq(a))).toBe(true);
+    expect(seq(b)).toBeGreaterThan(seq(a));
+    expect(seq(a)).toBeLessThan(2 ** 31);
+    expect(lines(ics([ev()])).some((x) => x.startsWith("SEQUENCE:") || x.startsWith("LAST-MODIFIED:"))).toBe(false);
+  });
+
   it("is a VCALENDAR with CRLF line endings only", () => {
     const out = ics([ev()]);
     expect(out.startsWith("BEGIN:VCALENDAR\r\n")).toBe(true);

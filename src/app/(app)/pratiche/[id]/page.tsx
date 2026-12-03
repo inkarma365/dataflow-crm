@@ -165,7 +165,7 @@ export default async function PraticaPage({
           </Section>
 
           <Section title="Appuntamenti">
-            <JobEventsList events={data.events} today={romeDateKey(new Date())} />
+            <JobEventsList events={data.events} today={romeDateKey(new Date())} closed={closed} />
           </Section>
 
           <Section title="Documenti">

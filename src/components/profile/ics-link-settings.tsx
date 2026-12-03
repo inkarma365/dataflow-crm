@@ -14,16 +14,16 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useHydrated } from "@/hooks/use-hydrated";
 
 /**
- * Profile card: the personal calendar subscription link (ICS feed of the events assigned to me).
- * Mount on /profilo with `url = icsFeedUrl(getDeps().baseUrl, ensureIcalToken(getDb(), user.id))`.
+ * Body of the "Calendario sul telefono" profile section: the personal subscription link (ICS feed
+ * of the events assigned to me), Copia, short Google / Apple instructions, Rigenera. No card or
+ * heading of its own: /profilo wraps it in its `Section`.
  */
-export function IcsUrlCard({ url: initialUrl }: { url: string }) {
+export function IcsLinkSettings({ url: initialUrl }: { url: string }) {
   const hydrated = useHydrated();
   const inputId = useId();
   const [url, setUrl] = useState(initialUrl);
@@ -54,17 +54,7 @@ export function IcsUrlCard({ url: initialUrl }: { url: string }) {
   }
 
   return (
-    <Card data-hydrated={hydrated}>
-      <CardHeader>
-        <CardTitle className="font-semibold">
-          <h2>Calendario sul telefono</h2>
-        </CardTitle>
-        <CardDescription>
-          I tuoi appuntamenti (ultimi 30 giorni e prossimi 6 mesi) in Google Calendar o nel Calendario di Apple. Chi ha il
-          link li vede: non condividerlo.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
+    <div data-hydrated={hydrated} className="space-y-4">
         <div className="grid gap-2">
           <Label htmlFor={inputId}>Link di abbonamento</Label>
           <div className="flex gap-2">
@@ -103,7 +93,6 @@ export function IcsUrlCard({ url: initialUrl }: { url: string }) {
           <RefreshCw aria-hidden />
           Rigenera link
         </Button>
-      </CardContent>
 
       <AlertDialog open={confirm} onOpenChange={(o) => !pending && setConfirm(o)}>
         <AlertDialogContent>
@@ -128,6 +117,6 @@ export function IcsUrlCard({ url: initialUrl }: { url: string }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Card>
+    </div>
   );
 }

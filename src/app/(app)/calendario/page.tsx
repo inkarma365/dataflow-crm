@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "Calendario · Dataflow CRM" };
 
 /**
  * Unified calendar. `?vista=mese|settimana|agenda` (none: Agenda on phones, Month on desktop),
- * `?d=YYYY-MM-DD` (default today, Europe/Rome), `?filtro=tutti|miei|rd|re`.
+ * `?d=YYYY-MM-DD` (default today, Europe/Rome), `?filtro=miei` or `?persona=<user id>`, `?ws=rd|re`.
  */
 export default async function CalendarioPage({
   searchParams,
@@ -20,8 +20,12 @@ export default async function CalendarioPage({
 }) {
   const me = await requireUser();
   const today = romeDateKey(new Date());
-  const { view, date, filter } = parseCalendarParams(await searchParams, today);
+  const parsed = parseCalendarParams(await searchParams, today);
+  const { view, date, ws } = parsed;
   const db = getDb();
+  const users = listUsers(db);
+  // a person chip for myself is "Solo miei"; an unknown or deactivated id falls back to everyone
+  const who = parsed.who === me.id ? "miei" : parsed.who === "miei" || users.some((u) => u.id === parsed.who) ? parsed.who : "tutti";
 
   // automatic view: load what both the phone Agenda and the desktop Month show
   const ranges = view ? [viewRange(view, date)] : [viewRange("agenda", date), viewRange("mese", date)];
@@ -30,8 +34,8 @@ export default async function CalendarioPage({
   const events = listEvents(db, {
     from,
     to,
-    workspace: filter === "rd" || filter === "re" ? filter : undefined,
-    userId: filter === "miei" ? me.id : undefined,
+    workspace: ws ?? undefined,
+    userId: who === "miei" ? me.id : who === "tutti" ? undefined : who,
   });
 
   return (
@@ -39,9 +43,10 @@ export default async function CalendarioPage({
       view={view}
       date={date}
       today={today}
-      filter={filter}
+      who={who}
+      ws={ws}
       events={events}
-      users={listUsers(db)}
+      users={users}
       meId={me.id}
     />
   );

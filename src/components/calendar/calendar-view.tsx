@@ -4,15 +4,15 @@ import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { FilterChips } from "@/components/job/list-filters";
 import { Button } from "@/components/ui/button";
 import {
   dayLabel,
   groupByDay,
   shiftKey,
   viewRange,
-  type CalFilter,
   type CalView,
+  type CalWho,
+  type CalWs,
 } from "@/domain/calendar";
 import { addDaysKey, monthStartKey, romeTime } from "@/domain/rome-time";
 import { useHydrated } from "@/hooks/use-hydrated";
@@ -30,12 +30,38 @@ const NAV_LABEL: Record<CalView, [string, string]> = {
   settimana: ["Settimana precedente", "Settimana successiva"],
   agenda: ["Giorni precedenti", "Giorni successivi"],
 };
-const FILTERS: { key: CalFilter; label: string; dot?: string }[] = [
-  { key: "tutti", label: "Tutti" },
-  { key: "miei", label: "Solo miei" },
+const WS_CHIPS = [
   { key: "rd", label: "RD", dot: "bg-ws-rd" },
   { key: "re", label: "RE", dot: "bg-ws-re" },
-];
+] as const;
+
+type Chip = { href: string; label: string; active: boolean; dot?: string };
+
+/** One group of link chips (inside the shared horizontal scroller on phones). */
+function ChipGroup({ label, chips }: { label: string; chips: Chip[] }) {
+  return (
+    <nav aria-label={label}>
+      <ul className="flex gap-1.5">
+        {chips.map((c) => (
+          <li key={c.href}>
+            <Link
+              href={c.href}
+              scroll={false}
+              aria-current={c.active ? "page" : undefined}
+              className={cn(
+                "inline-flex h-11 items-center gap-1.5 rounded-full border px-3 text-sm whitespace-nowrap transition-colors md:h-8",
+                c.active ? "border-foreground bg-foreground text-background" : "hover:bg-muted",
+              )}
+            >
+              {c.dot && <span className={cn("size-2 rounded-full", c.dot)} aria-hidden />}
+              {c.label}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
 
 /** "30 nov – 6 dic 2026", "2 – 15 dic 2026", "dicembre 2026". */
 function periodTitle(view: CalView, date: string): string {
@@ -47,19 +73,21 @@ function periodTitle(view: CalView, date: string): string {
   return `${dayLabel(startKey, "d")} – ${dayLabel(last, "d MMM yyyy")}`;
 }
 
-type State = { view: CalView | null; date: string; filter: CalFilter };
+type State = { view: CalView | null; date: string; who: CalWho; ws: CalWs };
 
 function buildHref(s: State): string {
   const q = new URLSearchParams();
   if (s.view) q.set("vista", s.view);
   if (s.date) q.set("d", s.date);
-  if (s.filter !== "tutti") q.set("filtro", s.filter);
+  if (s.who === "miei") q.set("filtro", "miei");
+  else if (s.who !== "tutti") q.set("persona", s.who);
+  if (s.ws) q.set("ws", s.ws);
   const str = q.toString();
   return `/calendario${str ? `?${str}` : ""}`;
 }
 
 /**
- * The calendar page body. View, date and filter live in the URL (`?vista=&d=&filtro=`). Without
+ * The calendar page body. View, date and filters live in the URL (`?vista=&d=&filtro=miei|persona=&ws=`). Without
  * `vista` the view is automatic: Agenda below md, Month from md (both rendered, CSS picks one, so
  * there is no layout jump on load).
  */
@@ -67,7 +95,8 @@ export function CalendarView({
   view,
   date,
   today,
-  filter,
+  who,
+  ws,
   events,
   users,
   meId,
@@ -76,7 +105,7 @@ export function CalendarView({
   const hydrated = useHydrated();
   const isMobile = useIsMobile();
   const [dialog, setDialog] = useState<{ open: boolean; draft: EventDraft | null }>({ open: false, draft: null });
-  const state: State = { view, date, filter };
+  const state: State = { view, date, who, ws };
   const dateParam = date === today ? "" : date;
   const href = (patch: Partial<State>) => buildHref({ ...state, date: dateParam, ...patch });
 
@@ -130,7 +159,7 @@ export function CalendarView({
                     scroll={false}
                     aria-current={k === v ? "page" : undefined}
                     className={cn(
-                      "flex h-9 items-center justify-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground md:h-7",
+                      "flex h-11 items-center justify-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground md:h-7",
                       k === v && "bg-background text-foreground shadow-sm",
                     )}
                   >
@@ -154,13 +183,30 @@ export function CalendarView({
           />
         )}
         {v === "settimana" && (
-          <WeekView
-            days={Array.from({ length: 7 }, (_, i) => addDaysKey(r.startKey, i))}
-            today={today}
-            events={events}
-            onCreate={openCreate}
-            onOpen={openEdit}
-          />
+          <>
+            {/* phones: the 7 days as a list (a 7-column time grid is unreadable at 375px) */}
+            <div className="md:hidden">
+              <AgendaView
+                startKey={r.startKey}
+                endKey={r.endKey}
+                today={today}
+                byDay={byDay}
+                onCreate={openCreate}
+                onOpen={openEdit}
+                allDays
+                testId="week-list"
+              />
+            </div>
+            <div className="hidden md:block">
+              <WeekView
+                days={Array.from({ length: 7 }, (_, i) => addDaysKey(r.startKey, i))}
+                today={today}
+                events={events}
+                onCreate={openCreate}
+                onOpen={openEdit}
+              />
+            </div>
+          </>
         )}
         {v === "agenda" && (
           <AgendaView startKey={r.startKey} endKey={r.endKey} today={today} byDay={byDay} onCreate={openCreate} onOpen={openEdit} />
@@ -185,11 +231,30 @@ export function CalendarView({
           <span className="-ml-0.5 hidden md:inline">appuntamento</span>
         </Button>
       </div>
-      <div className="mb-5">
-        <FilterChips
-          label="Filtro"
-          options={FILTERS.map((f) => ({ href: href({ filter: f.key }), label: f.label, active: f.key === filter, dot: f.dot }))}
-        />
+      <div className="-mx-4 mb-5 overflow-x-auto px-4 [scrollbar-width:none] md:mx-0 md:overflow-visible md:px-0">
+        <div className="flex w-max items-center gap-3 md:w-auto md:flex-wrap">
+          <ChipGroup
+            label="Persone"
+            chips={[
+              { href: href({ who: "tutti" }), label: "Tutti", active: who === "tutti" },
+              { href: href({ who: "miei" }), label: "Solo miei", active: who === "miei" },
+              ...users
+                .filter((u) => u.id !== meId)
+                .map((u) => ({ href: href({ who: u.id }), label: u.name, active: who === u.id })),
+            ]}
+          />
+          <span aria-hidden className="h-6 w-px bg-border" />
+          <ChipGroup
+            label="Workspace"
+            chips={WS_CHIPS.map((c) => ({
+              // a second click on the active workspace clears it
+              href: href({ ws: ws === c.key ? null : c.key }),
+              label: c.label,
+              dot: c.dot,
+              active: ws === c.key,
+            }))}
+          />
+        </div>
       </div>
       {view ? (
         body(view, false)

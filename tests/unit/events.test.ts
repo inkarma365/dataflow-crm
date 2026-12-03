@@ -3,15 +3,19 @@ import { eq } from "drizzle-orm";
 import { ZodError } from "zod";
 import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
-import { event, eventAssignee, user } from "@/db/schema";
+import { event, eventAssignee, note, user } from "@/db/schema";
 import { romeToUtc } from "@/domain/rome-time";
 import { createCustomer } from "@/server/customers";
+import { JOB_CLOSED } from "@/server/job-edit";
 import { createJob, intakeInput } from "@/server/jobs";
+import { changeStatus } from "@/server/status";
 import {
   calendarFeedResponse,
   createEvent,
   deleteEvent,
   ensureIcalToken,
+  icsFeedUrl,
+  jobDueByJob,
   listEvents,
   listJobEvents,
   nextEventByJob,
@@ -161,16 +165,85 @@ describe("updateEvent / deleteEvent", () => {
     expect(u.job?.id).toBe(rd.id);
     expect(u.workspace).toBe("rd");
     expect(() => updateEvent(db, "nope", input(), "u1", deps)).toThrow("Appuntamento non trovato");
-    expect(() => deleteEvent(db, "nope")).toThrow("Appuntamento non trovato");
+    expect(() => deleteEvent(db, "nope", "u1", deps)).toThrow("Appuntamento non trovato");
   });
 
-  it("deleteEvent removes the event and its assignees", () => {
+  it("deleteEvent removes the event and its assignees, and tells them (not the deleter)", () => {
     const { db, rd } = setup();
-    const { deps } = testDeps();
-    const e = createEvent(db, input({ jobId: rd.id, assigneeIds: ["u1", "u2"] }), "u1", deps);
-    expect(deleteEvent(db, e.id)).toEqual({ jobId: rd.id, date: "2026-12-02" });
+    const { deps, notified } = testDeps();
+    const e = createEvent(db, input({ title: "Ritiro", jobId: rd.id, assigneeIds: ["u1", "u2"] }), "u1", deps);
+    notified.length = 0;
+    expect(deleteEvent(db, e.id, "u2", deps)).toEqual({ jobId: rd.id, date: "2026-12-02" });
     expect(db.select().from(event).all()).toHaveLength(0);
     expect(db.select().from(eventAssignee).all()).toHaveLength(0);
+    expect(notified).toEqual([
+      expect.objectContaining({ userIds: ["u1"], title: "Appuntamento annullato · Ritiro", url: `/pratiche/${rd.id}` }),
+    ]);
+    expect(notified[0].body).toContain("10:00");
+  });
+
+  it("deleting your own event notifies nobody", () => {
+    const { db } = setup();
+    const { deps, notified } = testDeps();
+    const e = createEvent(db, input({ assigneeIds: ["u1"] }), "u1", deps);
+    deleteEvent(db, e.id, "u1", deps);
+    expect(notified).toHaveLength(0);
+  });
+});
+
+describe("closed jobs", () => {
+  const close = (db: ReturnType<typeof setup>["db"], jobId: string, to: "annullato" | "riconsegnato" = "annullato") =>
+    changeStatus(db, { jobId, to, byUserId: "u2", sendEmail: false }, testDeps().deps);
+
+  it("entering a terminal state removes the future events (start >= now) and notes it", async () => {
+    const { db, rd, re } = setup();
+    const { deps } = testDeps(); // now = 2026-12-02 10:00 Rome
+    const mk = (title: string, o: Partial<EventInput>) => createEvent(db, input({ title, jobId: rd.id, ...o }), "u1", deps);
+    mk("ieri", { date: "2026-12-01" });
+    mk("stamattina", { startTime: "08:00", endTime: "09:00" });
+    mk("adesso", {}); // 10:00 = now: counts as future
+    mk("venerdì", { kind: "ritiro", date: "2026-12-04" });
+    mk("other job", { jobId: re.id, date: "2026-12-04" });
+    await close(db, rd.id);
+    expect(listJobEvents(db, rd.id).map((e) => e.title)).toEqual(["ieri", "stamattina"]);
+    expect(listJobEvents(db, re.id)).toHaveLength(1);
+    expect(db.select().from(eventAssignee).all()).toHaveLength(3); // no orphan assignees
+    const notes = db.select().from(note).where(eq(note.jobId, rd.id)).all();
+    expect(notes.map((n) => n.body)).toEqual(["2 appuntamenti futuri rimossi"]);
+    expect(notes[0].authorId).toBe("u2");
+  });
+
+  it("one future event: singular note; none: no note", async () => {
+    const { db, rd, re } = setup();
+    const { deps } = testDeps();
+    createEvent(db, input({ jobId: rd.id, date: "2026-12-04" }), "u1", deps);
+    createEvent(db, input({ jobId: re.id, date: "2026-12-01" }), "u1", deps);
+    await close(db, rd.id, "riconsegnato");
+    await close(db, re.id);
+    expect(db.select().from(note).where(eq(note.jobId, rd.id)).all().map((n) => n.body)).toEqual(["1 appuntamento futuro rimosso"]);
+    expect(db.select().from(note).where(eq(note.jobId, re.id)).all()).toHaveLength(0);
+  });
+
+  it("non-terminal changes keep the events", async () => {
+    const { db, rd } = setup();
+    const { deps } = testDeps();
+    createEvent(db, input({ jobId: rd.id, date: "2026-12-04" }), "u1", deps);
+    await changeStatus(db, { jobId: rd.id, to: "pronto", byUserId: "u1", sendEmail: false }, deps);
+    expect(listJobEvents(db, rd.id)).toHaveLength(1);
+  });
+
+  it("refuses new events and moves on a closed job; title edits and deletes stay allowed", async () => {
+    const { db, rd } = setup();
+    const { deps } = testDeps();
+    const past = createEvent(db, input({ title: "Diagnosi", jobId: rd.id, date: "2026-12-01" }), "u1", deps);
+    await close(db, rd.id);
+    expect(() => createEvent(db, input({ jobId: rd.id, date: "2026-12-05" }), "u1", deps)).toThrow(JOB_CLOSED);
+    expect(() => updateEvent(db, past.id, input({ date: "2026-12-05" }), "u1", deps)).toThrow(JOB_CLOSED);
+    expect(() => updateEvent(db, past.id, input({ date: "2026-12-01", allDay: true }), "u1", deps)).toThrow(JOB_CLOSED);
+    const u = updateEvent(db, past.id, input({ title: "Diagnosi fatta", date: "2026-12-01", assigneeIds: ["u1", "u2"] }), "u1", deps);
+    expect(u.title).toBe("Diagnosi fatta");
+    deleteEvent(db, past.id, "u1", deps);
+    expect(listJobEvents(db, rd.id)).toHaveLength(0);
   });
 });
 
@@ -248,17 +321,84 @@ describe("nextEventByJob", () => {
   });
 });
 
+describe("jobDueByJob", () => {
+  // 2026-12-03 00:30 Rome: just after Rome midnight, still 2 Dec in UTC
+  const now = new Date("2026-12-02T23:30:00Z");
+
+  it("earliest event from today's Rome day, any kind, else the latest past one as overdue", () => {
+    const { db, rd, re } = setup();
+    const { deps } = testDeps();
+    const mk = (o: Partial<EventInput>) => createEvent(db, input(o), "u1", deps);
+    mk({ jobId: rd.id, kind: "consegna", date: "2026-12-01" });
+    const lateYesterday = mk({ jobId: re.id, kind: "scadenza", date: "2026-12-02", startTime: "23:00", endTime: "23:30" });
+    mk({ jobId: re.id, kind: "ritiro", date: "2026-11-20" });
+    const afterMidnight = mk({ jobId: rd.id, kind: "promemoria", date: "2026-12-03", startTime: "00:15", endTime: "00:20" }); // already over
+    mk({ jobId: rd.id, kind: "ritiro", date: "2026-12-05" });
+    const m = jobDueByJob(db, [rd.id, re.id, "none"], now);
+    expect(m.get(rd.id)).toEqual({ jobId: rd.id, kind: "promemoria", startsAt: afterMidnight.startsAt, allDay: false, overdue: false });
+    expect(m.get(re.id)).toEqual({ jobId: re.id, kind: "scadenza", startsAt: lateYesterday.startsAt, allDay: false, overdue: true });
+    expect(m.has("none")).toBe(false);
+    expect(jobDueByJob(db, [], now).size).toBe(0);
+  });
+
+  it("an all-day event today is due, not overdue; yesterday's is overdue", () => {
+    const { db, rd, re } = setup();
+    const { deps } = testDeps();
+    const allDay = { allDay: true, startTime: undefined, endTime: undefined };
+    createEvent(db, input({ jobId: rd.id, kind: "scadenza", date: "2026-12-03", ...allDay }), "u1", deps);
+    createEvent(db, input({ jobId: re.id, kind: "scadenza", date: "2026-12-02", ...allDay }), "u1", deps);
+    expect(jobDueByJob(db, [rd.id], now).get(rd.id)).toMatchObject({ allDay: true, overdue: false });
+    expect(jobDueByJob(db, [re.id], now).get(re.id)).toMatchObject({ allDay: true, overdue: true });
+    // one minute before Rome midnight, yesterday's all-day deadline is still today
+    expect(jobDueByJob(db, [re.id], new Date("2026-12-02T22:59:00Z")).get(re.id)).toMatchObject({ overdue: false });
+  });
+});
+
 describe("ICS token and feed", () => {
+  const SECRET = "test-secret-test-secret-test-secret-00";
+
   it("ensureIcalToken is stable, regenerate replaces it", () => {
     const { db } = setup();
-    const t = ensureIcalToken(db, "u1");
-    expect(t).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(ensureIcalToken(db, "u1")).toBe(t);
-    const t2 = regenerateIcalToken(db, "u1");
+    const t = ensureIcalToken(db, "u1", SECRET);
+    expect(t).toMatch(/^[A-Za-z0-9_-]{64}$/);
+    expect(ensureIcalToken(db, "u1", SECRET)).toBe(t);
+    const t2 = regenerateIcalToken(db, "u1", SECRET);
     expect(t2).not.toBe(t);
-    expect(ensureIcalToken(db, "u1")).toBe(t2);
-    expect(ensureIcalToken(db, "u2")).not.toBe(t2);
-    expect(() => ensureIcalToken(db, "nope")).toThrow("Utente non trovato");
+    expect(ensureIcalToken(db, "u1", SECRET)).toBe(t2);
+    expect(ensureIcalToken(db, "u2", SECRET)).not.toBe(t2);
+    expect(() => ensureIcalToken(db, "nope", SECRET)).toThrow("Utente non trovato");
+  });
+
+  it("the database holds only a nonce: without the server secret it yields no working link", () => {
+    const { db } = setup();
+    const { deps } = testDeps();
+    const t = ensureIcalToken(db, "u1", SECRET);
+    const stored = db.select({ v: user.icalToken }).from(user).where(eq(user.id, "u1")).get()!.v!;
+    expect(stored).not.toBe(t);
+    expect(t).not.toContain(stored);
+    expect(calendarFeedResponse(db, stored, deps, SECRET).status).toBe(404);
+    // someone with a copy of the DB but another secret builds a well-formed link: 404
+    const forged = ensureIcalToken(db, "u1", "another-secret-another-secret-0000");
+    expect(forged).toMatch(/^[A-Za-z0-9_-]{64}$/);
+    expect(calendarFeedResponse(db, forged, deps, SECRET).status).toBe(404);
+    expect(calendarFeedResponse(db, t, deps, SECRET).status).toBe(200);
+  });
+
+  it("after Rigenera the old link is 404; a tampered MAC is 404", () => {
+    const { db } = setup();
+    const { deps } = testDeps();
+    const old = ensureIcalToken(db, "u1", SECRET);
+    const fresh = regenerateIcalToken(db, "u1", SECRET);
+    expect(calendarFeedResponse(db, old, deps, SECRET).status).toBe(404);
+    expect(calendarFeedResponse(db, fresh, deps, SECRET).status).toBe(200);
+    const last = fresh.at(-1) === "A" ? "B" : "A";
+    expect(calendarFeedResponse(db, fresh.slice(0, -1) + last, deps, SECRET).status).toBe(404);
+    const mid = fresh[30] === "A" ? "B" : "A";
+    expect(calendarFeedResponse(db, fresh.slice(0, 30) + mid + fresh.slice(31), deps, SECRET).status).toBe(404);
+  });
+
+  it("the feed URL ends in .ics", () => {
+    expect(icsFeedUrl("https://crm.example.it/", "abc")).toBe("https://crm.example.it/api/calendar/abc.ics");
   });
 
   it("serves the user's events from -30 to +180 days, without customer contacts", async () => {
@@ -270,8 +410,8 @@ describe("ICS token and feed", () => {
     mk("Vecchio", { date: "2026-10-01" });
     mk("Lontano", { date: "2027-07-01" });
     mk("Recente", { date: "2026-11-05" });
-    const token = ensureIcalToken(db, "u1");
-    const res = calendarFeedResponse(db, token, deps);
+    const token = ensureIcalToken(db, "u1", SECRET);
+    const res = calendarFeedResponse(db, token, deps, SECRET);
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("text/calendar; charset=utf-8");
     expect(res.headers.get("Cache-Control")).toMatch(/no-store/);
@@ -289,13 +429,14 @@ describe("ICS token and feed", () => {
   it("unknown, malformed or banned tokens are 404", async () => {
     const { db } = setup();
     const { deps } = testDeps();
-    expect(calendarFeedResponse(db, "x".repeat(43), deps).status).toBe(404);
-    expect(calendarFeedResponse(db, "", deps).status).toBe(404);
-    expect(calendarFeedResponse(db, "%", deps).status).toBe(404);
-    const t = ensureIcalToken(db, "u3"); // u3 is banned
-    expect(calendarFeedResponse(db, t, deps).status).toBe(404);
-    const ok = ensureIcalToken(db, "u1");
-    expect(calendarFeedResponse(db, `${ok}.ics`, deps).status).toBe(200);
-    expect(calendarFeedResponse(db, ok.slice(0, 40), deps).status).toBe(404);
+    expect(calendarFeedResponse(db, "x".repeat(64), deps, SECRET).status).toBe(404);
+    expect(calendarFeedResponse(db, "", deps, SECRET).status).toBe(404);
+    expect(calendarFeedResponse(db, "%", deps, SECRET).status).toBe(404);
+    const t = ensureIcalToken(db, "u3", SECRET); // u3 is banned
+    expect(calendarFeedResponse(db, t, deps, SECRET).status).toBe(404);
+    const ok = ensureIcalToken(db, "u1", SECRET);
+    expect(calendarFeedResponse(db, `${ok}.ics`, deps, SECRET).status).toBe(200);
+    expect(calendarFeedResponse(db, ok, deps, SECRET).status).toBe(200);
+    expect(calendarFeedResponse(db, ok.slice(0, 60), deps, SECRET).status).toBe(404);
   });
 });

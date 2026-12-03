@@ -36,25 +36,34 @@ export const KIND_DURATION: Record<EventKind, number | "allDay"> = {
 
 export const CAL_VIEWS = ["mese", "settimana", "agenda"] as const;
 export type CalView = (typeof CAL_VIEWS)[number];
-export const CAL_FILTERS = ["tutti", "miei", "rd", "re"] as const;
-export type CalFilter = (typeof CAL_FILTERS)[number];
+/** Whose events: everyone, mine, or one person's (user id). */
+export type CalWho = "tutti" | "miei" | (string & {});
+export type CalWs = "rd" | "re" | null;
 
 /** Agenda length in days. */
 export const AGENDA_DAYS = 14;
 
-/** `?vista=&d=&filtro=` → validated state. `view: null` = automatic (Agenda on phones, Month on desktop). */
+/**
+ * `?vista=&d=&filtro=miei&persona=<id>&ws=rd|re` → validated state. `view: null` = automatic
+ * (Agenda on phones, Month on desktop). `who`: "tutti", "miei" or a user id (the page checks it
+ * against the active users). Legacy `?filtro=rd|re` maps to the workspace.
+ */
 export function parseCalendarParams(
   sp: Record<string, string | string[] | undefined>,
   today: string,
-): { view: CalView | null; date: string; filter: CalFilter } {
+): { view: CalView | null; date: string; who: CalWho; ws: CalWs } {
   const one = (v: string | string[] | undefined) => (typeof v === "string" ? v : undefined);
   const v = one(sp.vista);
   const d = one(sp.d);
   const f = one(sp.filtro);
+  const p = one(sp.persona);
+  const w = one(sp.ws) ?? f;
+  const person = p && p !== "tutti" && p !== "miei" && /^[A-Za-z0-9_-]{1,100}$/.test(p) ? p : null;
   return {
     view: CAL_VIEWS.includes(v as CalView) ? (v as CalView) : null,
     date: isDateKey(d) ? d : today,
-    filter: CAL_FILTERS.includes(f as CalFilter) ? (f as CalFilter) : "tutti",
+    who: f === "miei" ? "miei" : (person ?? "tutti"),
+    ws: w === "rd" || w === "re" ? w : null,
   };
 }
 

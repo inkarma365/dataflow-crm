@@ -146,6 +146,7 @@ type Field = "title" | "date" | "startTime" | "endTime" | "assigneeIds";
 function EventForm({ draft, users, onDone }: { draft: EventDraft; users: CalendarUser[]; onDone: (date: string | null) => void }) {
   const ids = {
     title: useId(),
+    titleHint: useId(),
     date: useId(),
     start: useId(),
     end: useId(),
@@ -277,10 +278,13 @@ function EventForm({ draft, users, onDone }: { draft: EventDraft; users: Calenda
           placeholder="Es. Ritiro disco, chiamata fornitore…"
           onChange={(e) => set("title", e.target.value)}
           aria-invalid={invalid("title")}
-          aria-describedby={describedBy("title")}
+          aria-describedby={[ids.titleHint, describedBy("title")].filter(Boolean).join(" ")}
           className="h-11 md:h-9"
           disabled={pending}
         />
+        <p id={ids.titleHint} className="text-xs text-muted-foreground">
+          Compare nei calendari dei telefoni: non scrivere dati del cliente (il codice pratica basta).
+        </p>
       </div>
 
       <div className="grid gap-2">

@@ -16,6 +16,7 @@ export function AgendaDay({
   onCreate,
   onOpen,
   headingLevel = 3,
+  idPrefix = "agenda",
 }: {
   dayKey: string;
   today: string;
@@ -23,13 +24,15 @@ export function AgendaDay({
   onCreate: (date: string) => void;
   onOpen: (e: CalendarEvent) => void;
   headingLevel?: 2 | 3;
+  /** Heading id prefix: unique when two lists of the same day are in the DOM (auto view). */
+  idPrefix?: string;
 }) {
   const H = headingLevel === 2 ? "h2" : "h3";
   const rel = dayKey === today ? "Oggi" : dayKey === addDaysKey(today, 1) ? "Domani" : null;
   return (
-    <section aria-labelledby={`agenda-${dayKey}`} data-day={dayKey} className="space-y-2">
+    <section aria-labelledby={`${idPrefix}-${dayKey}`} data-day={dayKey} className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <H id={`agenda-${dayKey}`} className="flex min-w-0 items-baseline gap-2 text-sm">
+        <H id={`${idPrefix}-${dayKey}`} className="flex min-w-0 items-baseline gap-2 text-sm">
           {rel && (
             <span className={cn("font-semibold", rel === "Oggi" ? "text-brand" : "text-foreground")}>{rel}</span>
           )}
@@ -63,7 +66,10 @@ export function AgendaDay({
   );
 }
 
-/** Agenda: the days of the range that have events (today always), as a list. */
+/**
+ * Agenda: the days of the range that have events (today always), as a list. `allDays`: every day
+ * of the range (the week on phones), each with its "+".
+ */
 export function AgendaView({
   startKey,
   endKey,
@@ -71,6 +77,8 @@ export function AgendaView({
   byDay,
   onCreate,
   onOpen,
+  allDays = false,
+  testId = "agenda",
 }: {
   startKey: string;
   endKey: string;
@@ -78,10 +86,16 @@ export function AgendaView({
   byDay: Map<string, CalendarEvent[]>;
   onCreate: (date: string) => void;
   onOpen: (e: CalendarEvent) => void;
+  allDays?: boolean;
+  testId?: string;
 }) {
-  const keys = [...byDay.keys()];
-  if (today >= startKey && today < endKey && !byDay.has(today)) keys.push(today);
-  keys.sort();
+  const keys: string[] = [];
+  if (allDays) for (let k = startKey; k < endKey; k = addDaysKey(k, 1)) keys.push(k);
+  else {
+    keys.push(...byDay.keys());
+    if (today >= startKey && today < endKey && !byDay.has(today)) keys.push(today);
+    keys.sort();
+  }
   if (keys.length === 0) {
     return (
       <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-4 py-12 text-center">
@@ -97,9 +111,17 @@ export function AgendaView({
     );
   }
   return (
-    <div className="space-y-6" data-testid="agenda">
+    <div className={allDays ? "space-y-4" : "space-y-6"} data-testid={testId}>
       {keys.map((k) => (
-        <AgendaDay key={k} dayKey={k} today={today} events={byDay.get(k) ?? []} onCreate={onCreate} onOpen={onOpen} />
+        <AgendaDay
+          key={k}
+          dayKey={k}
+          today={today}
+          events={byDay.get(k) ?? []}
+          onCreate={onCreate}
+          onOpen={onOpen}
+          idPrefix={testId}
+        />
       ))}
     </div>
   );

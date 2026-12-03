@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { useHydrated } from "@/hooks/use-hydrated";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { dayLabel, monthWeeks } from "@/domain/calendar";
 import { addDaysKey, monthStartKey } from "@/domain/rome-time";
@@ -45,7 +46,12 @@ export function MonthView({
   onOpen: (e: CalendarEvent) => void;
   moreHref: (date: string) => string;
 }) {
-  const isMobile = useIsMobile();
+  // phone vs desktop behaviour is known only on the client: until then the day buttons are inert
+  // and neutral (no "nuovo appuntamento" label, no selection), so SSR never promises the wrong one
+  const hydrated = useHydrated();
+  const phone = useIsMobile();
+  const mode = !hydrated ? null : phone ? "mobile" : "desktop";
+  const isMobile = mode === "mobile";
   const weeks = monthWeeks(date);
   const month = date.slice(0, 7);
   const inMonth = (k: string) => k.startsWith(month);
@@ -78,6 +84,7 @@ export function MonthView({
   }
 
   function activate(k: string) {
+    if (!mode) return;
     setFocusKey(k);
     if (isMobile) setSelected(k);
     else onCreate(k);
@@ -130,7 +137,8 @@ export function MonthView({
                     data-day={k}
                     tabIndex={k === focusKey ? 0 : -1}
                     aria-current={isToday ? "date" : undefined}
-                    aria-label={isMobile ? `${label}${count}` : `${label}: nuovo appuntamento`}
+                    aria-label={mode === "desktop" ? `${label}: nuovo appuntamento` : `${label}${count}`}
+                    aria-disabled={mode ? undefined : true}
                     onClick={() => activate(k)}
                     className={cn(
                       "absolute inset-0 flex flex-col items-center pt-1.5 transition-colors outline-none hover:bg-accent/50 focus-visible:z-20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset md:items-start md:px-2",
@@ -192,6 +200,7 @@ export function MonthView({
           onCreate={onCreate}
           onOpen={onOpen}
           headingLevel={2}
+          idPrefix="month-day"
         />
       </div>
     </div>

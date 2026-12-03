@@ -60,10 +60,10 @@ export async function updateEventAction(id: string, input: EventInput): Promise<
 }
 
 export async function deleteEventAction(id: string): Promise<{ ok: true } | Fail> {
-  await requireUser();
+  const user = await requireUser();
   if (!isId(id)) return { ok: false, error: "Richiesta non valida" };
   try {
-    const r = deleteEvent(getDb(), id);
+    const r = deleteEvent(getDb(), id, user.id, getDeps());
     revalidate(r.jobId);
     return { ok: true };
   } catch (e) {
@@ -76,6 +76,7 @@ export async function regenerateIcsLinkAction(): Promise<{ ok: true; url: string
   const user = await requireUser();
   try {
     const token = regenerateIcalToken(getDb(), user.id);
+    revalidatePath("/profilo");
     return { ok: true, url: icsFeedUrl(getDeps().baseUrl, token) };
   } catch (e) {
     return fail(e, "regenerateIcalToken");

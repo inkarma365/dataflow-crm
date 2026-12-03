@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, asc, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "@/lib/zod-it";
 import type { Db } from "@/db/client";
@@ -7,8 +7,10 @@ import type { Workspace } from "@/domain/catalog";
 import { EVENT_KINDS, eventWhenLabel, type EventKind } from "@/domain/calendar";
 import { buildIcs } from "@/domain/ics";
 import { addDaysKey, isDateKey, isTime, romeDateKey, romeToUtc } from "@/domain/rome-time";
+import { isTerminal } from "@/domain/status";
 import type { Deps } from "@/server/deps";
 import { UserError } from "@/server/errors";
+import { JOB_CLOSED } from "@/server/job-edit";
 import { fireNotify } from "@/server/jobs";
 
 /** Calendar event as the views, the job page and the ICS feed use it. */
@@ -89,10 +91,10 @@ function assertAssignees(tx: Db, ids: string[]) {
   if (ok.length !== ids.length) throw new UserError("Persona non trovata o disattivata");
 }
 
-function jobWorkspace(tx: Db, jobId: string): Workspace {
-  const j = tx.select({ workspace: job.workspace }).from(job).where(eq(job.id, jobId)).get();
+function jobOf(tx: Db, jobId: string): { workspace: Workspace; closed: boolean } {
+  const j = tx.select({ workspace: job.workspace, status: job.status }).from(job).where(eq(job.id, jobId)).get();
   if (!j) throw new UserError("Pratica non trovata");
-  return j.workspace;
+  return { workspace: j.workspace, closed: isTerminal(j.status) };
 }
 
 const baseSelect = (db: Db) =>
@@ -158,7 +160,13 @@ export function createEvent(db: Db, raw: EventInput, byUserId: string, deps: Dep
   const id = crypto.randomUUID();
   db.transaction((txn) => {
     const tx = asDb(txn);
-    const workspace = v.jobId ? jobWorkspace(tx, v.jobId) : v.workspace;
+    let workspace = v.workspace;
+    if (v.jobId) {
+      const j = jobOf(tx, v.jobId);
+      // closed jobs are frozen (Task 12b): no new appointments
+      if (j.closed) throw new UserError(JOB_CLOSED);
+      workspace = j.workspace;
+    }
     assertAssignees(tx, assigneeIds);
     tx.insert(event)
       .values({ id, title: v.title, kind: v.kind, ...instants(v), allDay: v.allDay, workspace, jobId: v.jobId, createdById: byUserId })
@@ -176,7 +184,8 @@ export function createEvent(db: Db, raw: EventInput, byUserId: string, deps: Dep
 }
 
 /**
- * Updates an event. The job link never changes (a job event keeps the job's workspace). Notifies,
+ * Updates an event. The job link never changes (a job event keeps the job's workspace). On a
+ * closed job only title and people may change (moving it: JOB_CLOSED). Notifies,
  * never the editor: newly assigned people ("Nuovo appuntamento"), and on a time change the people
  * who were already assigned ("Appuntamento spostato").
  */
@@ -195,9 +204,19 @@ export function updateEvent(db: Db, id: string, raw: EventInput, byUserId: strin
       .map((r) => r.userId);
     const added = assigneeIds.filter((u) => !prevIds.includes(u));
     if (added.length) assertAssignees(tx, added);
-    const workspace = prev.jobId ? jobWorkspace(tx, prev.jobId) : v.workspace;
+    let workspace = v.workspace;
+    const when = instants(v);
+    if (prev.jobId) {
+      const j = jobOf(tx, prev.jobId);
+      const moves =
+        prev.allDay !== v.allDay ||
+        prev.startsAt.getTime() !== when.startsAt.getTime() ||
+        (prev.endsAt?.getTime() ?? null) !== when.endsAt.getTime();
+      if (j.closed && moves) throw new UserError(JOB_CLOSED);
+      workspace = j.workspace;
+    }
     tx.update(event)
-      .set({ title: v.title, kind: v.kind, ...instants(v), allDay: v.allDay, workspace })
+      .set({ title: v.title, kind: v.kind, ...when, allDay: v.allDay, workspace })
       .where(eq(event.id, id))
       .run();
     tx.delete(eventAssignee).where(eq(eventAssignee.eventId, id)).run();
@@ -227,16 +246,25 @@ export function updateEvent(db: Db, id: string, raw: EventInput, byUserId: strin
   return updated;
 }
 
-/** Deletes the event; returns what to revalidate. */
-export function deleteEvent(db: Db, id: string): { jobId: string | null; date: string } {
-  return db.transaction((txn) => {
+/**
+ * Deletes the event (allowed on closed jobs too, to tidy up). The assignees other than the
+ * deleter get "Appuntamento annullato · <titolo>". Returns what to revalidate.
+ */
+export function deleteEvent(db: Db, id: string, byUserId: string, deps: Deps): { jobId: string | null; date: string } {
+  const prev = getEvent(db, id);
+  if (!prev) throw new UserError(EVENT_NOT_FOUND);
+  db.transaction((txn) => {
     const tx = asDb(txn);
-    const prev = tx.select().from(event).where(eq(event.id, id)).get();
-    if (!prev) throw new UserError(EVENT_NOT_FOUND);
     tx.delete(eventAssignee).where(eq(eventAssignee.eventId, id)).run();
     tx.delete(event).where(eq(event.id, id)).run();
-    return { jobId: prev.jobId, date: romeDateKey(prev.startsAt) };
   });
+  fireNotify(deps, {
+    userIds: prev.assignees.map((a) => a.id).filter((u) => u !== byUserId),
+    title: `Appuntamento annullato · ${prev.title}`,
+    body: notifyBody(prev),
+    url: prev.job ? `/pratiche/${prev.job.id}` : `/calendario?d=${romeDateKey(prev.startsAt)}`,
+  });
+  return { jobId: prev.job?.id ?? null, date: romeDateKey(prev.startsAt) };
 }
 
 /**
@@ -300,30 +328,96 @@ export function nextEventByJob(db: Db, jobIds: string[], now: Date): Map<string,
   return out;
 }
 
+export type JobDue = { jobId: string; kind: EventKind; startsAt: Date; allDay: boolean; overdue: boolean };
+
+/**
+ * Task 15b "scadenza della pratica" = its next linked event, any kind. Per job: the earliest event
+ * whose start is on today's Rome day or later (one earlier today still counts, `overdue: false`);
+ * when there is none, the most recent earlier event with `overdue: true`. Jobs without events are
+ * absent from the map.
+ */
+export function jobDueByJob(db: Db, jobIds: string[], now: Date): Map<string, JobDue> {
+  const out = new Map<string, JobDue>();
+  if (jobIds.length === 0) return out;
+  const todayStart = romeToUtc(romeDateKey(now));
+  const rows = db
+    .select({ jobId: event.jobId, kind: event.kind, startsAt: event.startsAt, allDay: event.allDay })
+    .from(event)
+    .where(inArray(event.jobId, [...new Set(jobIds)]))
+    .orderBy(asc(event.startsAt), asc(event.id))
+    .all();
+  for (const r of rows) {
+    if (!r.jobId) continue;
+    const overdue = r.startsAt < todayStart;
+    const cur = out.get(r.jobId);
+    // rows are by start: keep overwriting while overdue (→ latest past), stop at the first upcoming
+    if (!cur || cur.overdue) {
+      out.set(r.jobId, { jobId: r.jobId, kind: r.kind, startsAt: r.startsAt, allDay: r.allDay, overdue });
+    }
+  }
+  return out;
+}
+
 // --- ICS feed ---
 
-const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
-const newToken = () => randomBytes(32).toString("base64url");
+/*
+ * Token = base64url(nonce ‖ HMAC-SHA256(secret, "dataflow-ics-v1:" ‖ nonce)), 16 + 32 bytes → 64
+ * chars. `user.ical_token` holds only the nonce, so a copy of the database without the server
+ * secret (BETTER_AUTH_SECRET) cannot produce a working link; the feed recomputes the MAC and
+ * compares it in constant time. "Rigenera" replaces the nonce: the old link stops working.
+ */
+const NONCE_BYTES = 16;
+const MAC_BYTES = 32;
+const TOKEN_RE = /^[A-Za-z0-9_-]{64}$/;
+const DEV_ICS_SECRET = "dataflow-dev-only-ics-secret";
 
-/** The user's ICS token, created on first use (profile page). */
-export function ensureIcalToken(db: Db, userId: string): string {
-  const u = db.select({ token: user.icalToken }).from(user).where(eq(user.id, userId)).get();
+/** HMAC key for the feed links: BETTER_AUTH_SECRET (required in production by env-check). */
+export function icsSecret(env: Record<string, string | undefined> = process.env): string {
+  const s = env.BETTER_AUTH_SECRET?.trim();
+  if (s) return s;
+  if (env.NODE_ENV === "production") throw new Error("BETTER_AUTH_SECRET non impostata: link del calendario non disponibile");
+  return DEV_ICS_SECRET;
+}
+
+function icsMac(nonce: Buffer, secret: string): Buffer {
+  return createHmac("sha256", secret).update("dataflow-ics-v1:").update(nonce).digest();
+}
+
+function tokenFor(nonce: Buffer, secret: string): string {
+  return Buffer.concat([nonce, icsMac(nonce, secret)]).toString("base64url");
+}
+
+/** Stored nonce, or null for none / a legacy value (a pre-HMAC plaintext token is replaced). */
+function storedNonce(v: string | null): Buffer | null {
+  if (!v) return null;
+  const b = Buffer.from(v, "base64url");
+  return b.length === NONCE_BYTES && b.toString("base64url") === v ? b : null;
+}
+
+/** The user's feed token (URL part), creating the nonce on first use (profile page). */
+export function ensureIcalToken(db: Db, userId: string, secret: string = icsSecret()): string {
+  const u = db.select({ nonce: user.icalToken }).from(user).where(eq(user.id, userId)).get();
   if (!u) throw new UserError("Utente non trovato");
-  if (u.token) return u.token;
-  return regenerateIcalToken(db, userId);
+  const nonce = storedNonce(u.nonce);
+  return nonce ? tokenFor(nonce, secret) : regenerateIcalToken(db, userId, secret);
 }
 
-/** New token: subscriptions with the old link stop working. */
-export function regenerateIcalToken(db: Db, userId: string): string {
-  const token = newToken();
-  const r = db.update(user).set({ icalToken: token }).where(eq(user.id, userId)).returning({ id: user.id }).get();
+/** New nonce, new link: subscriptions with the old link stop working. */
+export function regenerateIcalToken(db: Db, userId: string, secret: string = icsSecret()): string {
+  const nonce = randomBytes(NONCE_BYTES);
+  const r = db
+    .update(user)
+    .set({ icalToken: nonce.toString("base64url") })
+    .where(eq(user.id, userId))
+    .returning({ id: user.id })
+    .get();
   if (!r) throw new UserError("Utente non trovato");
-  return token;
+  return tokenFor(nonce, secret);
 }
 
-/** Subscription URL for a token. */
+/** Subscription URL for a token (`.ics` suffix: some clients want it). */
 export function icsFeedUrl(baseUrl: string, token: string): string {
-  return `${baseUrl.replace(/\/+$/, "")}/api/calendar/${token}`;
+  return `${baseUrl.replace(/\/+$/, "")}/api/calendar/${token}.ics`;
 }
 
 export const FEED_PAST_DAYS = 30;
@@ -336,20 +430,30 @@ const FEED_HEADERS = {
 };
 
 /**
- * GET /api/calendar/<token>[.ics]: the token is the only authorization (exact match on
- * `user.icalToken`; unknown or banned → 404). Events assigned to the user from −30 to +180 days.
+ * GET /api/calendar/<token>[.ics]: the token is the only authorization (nonce lookup, then the
+ * HMAC compared with timingSafeEqual; unknown, forged or banned → 404). Events assigned to the
+ * user from −30 to +180 days.
  */
-export function calendarFeedResponse(db: Db, rawToken: string, deps: Pick<Deps, "now" | "baseUrl">): Response {
+export function calendarFeedResponse(
+  db: Db,
+  rawToken: string,
+  deps: Pick<Deps, "now" | "baseUrl">,
+  secret: string = icsSecret(),
+): Response {
   const token = rawToken.endsWith(".ics") ? rawToken.slice(0, -4) : rawToken;
   const notFound = () =>
     new Response("Calendario non trovato", { status: 404, headers: { ...FEED_HEADERS, "Content-Type": "text/plain; charset=utf-8" } });
   if (!TOKEN_RE.test(token)) return notFound();
+  const raw = Buffer.from(token, "base64url");
+  if (raw.length !== NONCE_BYTES + MAC_BYTES) return notFound();
+  const nonce = raw.subarray(0, NONCE_BYTES);
   const u = db
     .select({ id: user.id, name: user.name, banned: user.banned })
     .from(user)
-    .where(eq(user.icalToken, token))
+    .where(eq(user.icalToken, nonce.toString("base64url")))
     .get();
   if (!u || u.banned) return notFound();
+  if (!timingSafeEqual(raw.subarray(NONCE_BYTES), icsMac(nonce, secret))) return notFound();
   const now = deps.now();
   const today = romeDateKey(now);
   const events = listEvents(db, {

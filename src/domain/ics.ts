@@ -15,7 +15,12 @@ export type IcsEvent = {
   allDay: boolean;
   workspace: Workspace | null;
   job: { id: string; code: string } | null;
+  /** Last edit, when known: emitted as LAST-MODIFIED and a growing SEQUENCE (Outlook/Thunderbird). */
+  updatedAt?: Date | null;
 };
+
+/** SEQUENCE epoch: seconds since 2020-01-01Z stay below 2^31 until 2088. */
+const SEQUENCE_EPOCH = Date.UTC(2020, 0, 1);
 
 const CRLF = "\r\n";
 const MAX_OCTETS = 75;
@@ -89,6 +94,12 @@ export function buildIcs(events: IcsEvent[], calName: string, opts: { baseUrl?: 
   for (const e of events) {
     const startKey = romeDateKey(e.startsAt);
     lines.push("BEGIN:VEVENT", `UID:${e.id}@dataflow-crm`, `DTSTAMP:${stamp}`);
+    if (e.updatedAt) {
+      lines.push(
+        `LAST-MODIFIED:${utcStamp(e.updatedAt)}`,
+        `SEQUENCE:${Math.max(0, Math.floor((e.updatedAt.getTime() - SEQUENCE_EPOCH) / 1000))}`,
+      );
+    }
     if (e.allDay) {
       const endKey = e.endsAt && e.endsAt > e.startsAt ? romeDateKey(e.endsAt) : addDaysKey(startKey, 1);
       lines.push(`DTSTART;VALUE=DATE:${dateValue(startKey)}`, `DTEND;VALUE=DATE:${dateValue(endKey)}`);
