@@ -423,7 +423,8 @@ describe("ICS token and feed", () => {
     expect(body).not.toContain("Di Bruno");
     expect(body).not.toContain("Vecchio");
     expect(body).not.toContain("Lontano");
-    for (const secret of ["333", "1234567", "mario@example.com", "Mario Rossi"]) expect(body).not.toContain(secret);
+    // not "333" alone: random UUIDs in the URLs can contain it
+    for (const secret of ["1234567", "mario@example.com", "Mario Rossi"]) expect(body).not.toContain(secret);
   });
 
   it("unknown, malformed or banned tokens are 404", async () => {
