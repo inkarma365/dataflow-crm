@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
@@ -14,9 +14,66 @@ import {
 } from "@/components/ui/alert-dialog";
 import { HISTORY_SENTINEL, setNavGuard } from "@/lib/nav-guard";
 
-type Ask = { leave: () => void; fromBack: boolean };
+/*
+ * Back sentinel bookkeeping, shared by every guard instance (it describes the window's history,
+ * which outlives a component: React StrictMode, "Fatto" unmounting the guard, a re-mount).
+ *
+ * - `sentinelHref`: URL of the extra entry we pushed, while it is the current entry. Tracked here,
+ *   not only in history.state, because Next rewrites the current entry's state (replaceState after
+ *   a server action revalidates) and drops our key.
+ * - `pending`: our own history.back() calls not landed yet, oldest first, each with what to run
+ *   once it lands. A popstate while one is pending is ours, never the user's Back: no dialog.
+ */
+let sentinelHref: string | null = null;
+const pending: Array<(() => void) | null> = [];
+let current: { onUserPop: () => void; onSettled: () => void } | null = null;
+let listening = false;
 
-const onSentinel = () => !!(window.history.state as Record<string, unknown> | null)?.[HISTORY_SENTINEL];
+const onSentinel = () => sentinelHref !== null && window.location.href === sentinelHref;
+
+function pushSentinel() {
+  window.history.pushState({ ...window.history.state, [HISTORY_SENTINEL]: true }, "", window.location.href);
+  sentinelHref = window.location.href;
+}
+
+/** Steps back off the sentinel; `then` runs once the traversal has landed. */
+function popSentinel(then: (() => void) | null) {
+  pending.push(then);
+  window.history.back();
+}
+
+/** Runs `go` after the pending self-traversals (if any), else now. */
+function afterPending(go: () => void) {
+  if (pending.length === 0) return go();
+  const i = pending.length - 1;
+  const prev = pending[i];
+  pending[i] = () => {
+    prev?.();
+    go();
+  };
+}
+
+function listen() {
+  if (listening) return;
+  listening = true;
+  window.addEventListener("popstate", () => {
+    sentinelHref = (window.history.state as Record<string, unknown> | null)?.[HISTORY_SENTINEL] ? window.location.href : null;
+    if (pending.length > 0) {
+      pending.shift()?.();
+      current?.onSettled();
+    } else {
+      current?.onUserPop();
+    }
+  });
+}
+
+/** "/impostazioni/condizioni" → "/impostazioni"; "/clienti" → "/". */
+function parentOf(pathname: string): string {
+  const parts = pathname.split("/").filter(Boolean);
+  return parts.length > 1 ? `/${parts.slice(0, -1).join("/")}` : "/";
+}
+
+type Ask = { leave: () => void; fromBack: boolean };
 
 /**
  * While `dirty`, leaving the page asks first ("Resta" / "Esci senza salvare"):
@@ -25,38 +82,79 @@ const onSentinel = () => !!(window.history.state as Record<string, unknown> | nu
  * - the ⌘K palette and "Esci": through `guardedNavigate` (src/lib/nav-guard.ts);
  * - browser Back, Android Back, the iOS swipe: an extra history entry for this same URL sits on
  *   top while dirty, so Back only pops it (no navigation) and the dialog opens; "Resta" puts it back,
- *   "Esci senza salvare" goes back for real. It is removed again when the page is saved or reset.
+ *   "Esci senza salvare" goes back for real (or to the parent page when this is the tab's first
+ *   page). It is removed again when the page is saved or reset.
  */
 export function UnsavedGuard({
   dirty,
   title = "Modifiche non salvate",
   description = "Se esci ora, le modifiche di questa pagina andranno perse.",
+  fallbackHref,
 }: {
   dirty: boolean;
   title?: string;
   description?: string;
+  /** Where "Esci senza salvare" goes when there is no previous page (default: the parent path). */
+  fallbackHref?: string;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [ask, setAsk] = useState<Ask | null>(null);
   const dirtyRef = useRef(dirty);
-  /** Set while we move through history ourselves: those popstate events are not the user's Back. */
+  /** Set once the user chose to leave: nothing may re-arm the sentinel after that. */
   const leavingRef = useRef(false);
+  const mountedRef = useRef(false);
+  /** URL of the guarded page (the entry under the sentinel). */
+  const pageHrefRef = useRef<string | null>(null);
+  const fallbackRef = useRef(fallbackHref ?? parentOf(pathname));
   useEffect(() => {
     dirtyRef.current = dirty;
   }, [dirty]);
+  useEffect(() => {
+    fallbackRef.current = fallbackHref ?? parentOf(pathname);
+  }, [fallbackHref, pathname]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    listen();
+    const rearm = () => {
+      if (!dirtyRef.current || leavingRef.current || pending.length > 0 || onSentinel()) return;
+      if (window.location.href !== pageHrefRef.current) return;
+      pushSentinel();
+    };
+    /** Leave by "Esci senza salvare" after a Back (the sentinel is already gone). */
+    const backForReal = () => {
+      dirtyRef.current = false;
+      leavingRef.current = true;
+      const canGoBack = (window as { navigation?: { canGoBack?: boolean } }).navigation?.canGoBack;
+      if (canGoBack === false) return router.push(fallbackRef.current);
+      const before = window.location.href;
+      window.history.back(); // its popstate finds the page clean: no dialog
+      // no Navigation API (WebKit): if nothing happened, this was the tab's first page
+      if (canGoBack === undefined) {
+        window.setTimeout(() => {
+          if (mountedRef.current && window.location.href === before) router.push(fallbackRef.current);
+        }, 400);
+      }
+    };
+    const me = {
+      onUserPop: () => {
+        // the Back popped the sentinel: still on this page, with its state; ask
+        if (!dirtyRef.current || leavingRef.current || window.location.href !== pageHrefRef.current) return;
+        setAsk({ leave: backForReal, fromBack: true });
+      },
+      // one of our own traversals landed: put the sentinel back if the page got dirty again meanwhile
+      onSettled: rearm,
+    };
+    current = me;
+
     /** Drops the Back sentinel (if it is on top), then runs `go`. */
     const leaveThen = (go: () => void) => {
       dirtyRef.current = false;
       leavingRef.current = true;
-      if (!onSentinel()) return go();
-      const after = () => {
-        window.removeEventListener("popstate", after);
-        go();
-      };
-      window.addEventListener("popstate", after);
-      window.history.back();
+      if (pending.length > 0) return afterPending(go);
+      if (onSentinel()) return popSentinel(go);
+      go();
     };
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!dirtyRef.current) return;
@@ -85,43 +183,30 @@ export function UnsavedGuard({
     window.addEventListener("beforeunload", onBeforeUnload);
     document.addEventListener("click", onClick, true);
     return () => {
+      mountedRef.current = false;
+      if (current === me) current = null;
       uninstall();
       window.removeEventListener("beforeunload", onBeforeUnload);
       document.removeEventListener("click", onClick, true);
+      // unmounted while the sentinel is on top (e.g. "Fatto"): one Back must leave the page again
+      if (!leavingRef.current && pending.length === 0 && onSentinel()) popSentinel(null);
     };
   }, [router]);
 
   useEffect(() => {
-    if (!dirty) return;
-    leavingRef.current = false;
-    if (!onSentinel()) window.history.pushState({ ...window.history.state, [HISTORY_SENTINEL]: true }, "", window.location.href);
-    const onPop = () => {
-      if (leavingRef.current || onSentinel()) return;
-      // the Back popped the sentinel: still on this page, with its state; ask
-      setAsk({
-        leave: () => {
-          dirtyRef.current = false;
-          leavingRef.current = true;
-          window.history.back();
-        },
-        fromBack: true,
-      });
-    };
-    window.addEventListener("popstate", onPop);
-    return () => {
-      window.removeEventListener("popstate", onPop);
-      // saved, reset or unmounted (e.g. "Fatto"): one Back must leave the page again
-      if (!leavingRef.current && onSentinel()) {
-        leavingRef.current = true;
-        window.history.back();
-      }
-    };
+    if (dirty) {
+      leavingRef.current = false;
+      pageHrefRef.current = window.location.href; // same URL on the page entry and on the sentinel
+      // a traversal of ours still landing (fast change + undo + change): onSettled re-arms then
+      if (pending.length === 0 && !onSentinel()) pushSentinel();
+    } else if (!leavingRef.current && pending.length === 0 && onSentinel()) {
+      // saved or reset: one Back must leave the page again
+      popSentinel(null);
+    }
   }, [dirty]);
 
   function stay() {
-    if (ask?.fromBack && dirtyRef.current && !onSentinel()) {
-      window.history.pushState({ ...window.history.state, [HISTORY_SENTINEL]: true }, "", window.location.href);
-    }
+    if (ask?.fromBack && dirtyRef.current && pending.length === 0 && !onSentinel()) pushSentinel();
     setAsk(null);
   }
 
