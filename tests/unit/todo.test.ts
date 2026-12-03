@@ -1,0 +1,290 @@
+import { describe, expect, it } from "vitest";
+import { and, eq } from "drizzle-orm";
+import { createTestDb } from "../helpers/db";
+import { testDeps } from "../helpers/deps";
+import { job, jobAssignee, todoPin, user } from "@/db/schema";
+import { createCustomer } from "@/server/customers";
+import { createEvent } from "@/server/events";
+import { createJob, intakeInput } from "@/server/jobs";
+import { addTask, completeTask, deleteTask } from "@/server/tasks";
+import { getTodo, movePin, PIN_NOT_FOUND, pinItem, unpinItem } from "@/server/todo";
+import { UserError } from "@/server/errors";
+import { LIST_LIMIT } from "@/server/job-list";
+import { statusWhatsAppUrl } from "@/server/status";
+
+const NOW = new Date("2026-12-02T09:00:00Z");
+
+type Opts = { ws?: "rd" | "re"; urgency?: "standard" | "priorita" | "emergenza"; assignees?: string[]; customerName?: string };
+
+function setup() {
+  const db = createTestDb();
+  for (const [id, name, role] of [
+    ["u1", "Anna", "user"],
+    ["u2", "Bruno", "user"],
+    ["ad", "Admin", "admin"],
+  ] as const) {
+    db.insert(user).values({ id, name, email: `${id}@x.it`, role }).run();
+  }
+  const { deps } = testDeps();
+  let n = 0;
+  const mk = (o: Opts = {}) => {
+    n++;
+    const c = createCustomer(db, { name: o.customerName ?? "Mario Rossi", phone: "333 1234567" });
+    const ws = o.ws ?? "rd";
+    const j = createJob(
+      db,
+      intakeInput.parse({
+        workspace: ws,
+        customerId: c.id,
+        devices: [{ type: ws === "rd" ? "hdd" : "console", serial: `S-${n}`, brand: "WD", model: "Blue" }],
+        symptoms: [],
+        description: "Disco non rilevato",
+        intakeMode: "banco",
+        urgency: o.urgency ?? "standard",
+      }),
+      "u1",
+      deps,
+    ).job;
+    // no rules → every active user is assigned; narrow it down
+    db.delete(jobAssignee).where(eq(jobAssignee.jobId, j.id)).run();
+    for (const userId of o.assignees ?? ["u1"]) db.insert(jobAssignee).values({ jobId: j.id, userId }).run();
+    return j;
+  };
+  const setStatus = (id: string, status: typeof job.$inferSelect.status, changedAt = NOW) =>
+    db.update(job).set({ status, statusChangedAt: changedAt }).where(eq(job.id, id)).run();
+  return { db, deps, mk, setStatus };
+}
+
+const ids = (xs: { id: string }[]) => xs.map((x) => x.id);
+
+describe("getTodo", () => {
+  it("lists only the open jobs assigned to me, plus my open tasks", () => {
+    const { db, deps, mk, setStatus } = setup();
+    const mine = mk();
+    const theirs = mk({ assignees: ["u2"] });
+    const closed = mk();
+    setStatus(closed.id, "riconsegnato");
+    const t1 = addTask(db, { title: "Ordinare testina", jobId: mine.id }, "u1", deps);
+    const t2 = addTask(db, { title: "Promemoria mio" }, "u1", deps);
+    addTask(db, { title: "Di Bruno", assigneeId: "u2" }, "u1", deps);
+    const done = addTask(db, { title: "Fatta" }, "u1", deps);
+    completeTask(db, done.id, "u1", NOW);
+    // a task of someone else's job assigned to me is mine
+    const onTheirs = addTask(db, { title: "Sul lavoro di Bruno", jobId: theirs.id }, "u1", deps);
+
+    const r = getTodo(db, "u1", NOW);
+    const all = [...r.pinned, ...r.todo, ...r.waiting];
+    expect(ids(all).sort()).toEqual([mine.id, t1.id, t2.id, onTheirs.id].sort());
+    expect(all.find((x) => x.id === theirs.id)).toBeUndefined();
+    expect(all.find((x) => x.id === closed.id)).toBeUndefined();
+  });
+
+  it("describes job rows: short customer, devices, next step, open tasks", () => {
+    const { db, deps, mk } = setup();
+    const j = mk({ customerName: "Maria\tDe Luca" });
+    addTask(db, { title: "A", jobId: j.id }, "u1", deps);
+    addTask(db, { title: "B", jobId: j.id, assigneeId: "u2" }, "u1", deps);
+    const r = getTodo(db, "u1", NOW);
+    const row = r.todo.find((x) => x.id === j.id)!;
+    expect(row).toMatchObject({
+      kind: "job",
+      code: j.code,
+      customer: "Maria D.",
+      devices: "HDD WD Blue",
+      status: "preso_in_carico",
+      next: "in_diagnosi",
+      openTasks: 2,
+    });
+  });
+
+  it("drops tasks of closed jobs (they are frozen, not completed)", () => {
+    const { db, deps, mk, setStatus } = setup();
+    const j = mk();
+    const t = addTask(db, { title: "Ordinare testina", jobId: j.id }, "u1", deps);
+    setStatus(j.id, "annullato");
+    const r = getTodo(db, "u1", NOW);
+    expect([...r.todo, ...r.pinned].find((x) => x.id === t.id)).toBeUndefined();
+  });
+
+  it("puts preventivo inviato and pronto in waiting", () => {
+    const { db, mk, setStatus } = setup();
+    const q = mk();
+    const p = mk();
+    setStatus(q.id, "preventivo_inviato", new Date("2026-11-28T10:00:00Z"));
+    setStatus(p.id, "pronto");
+    const r = getTodo(db, "u1", NOW);
+    expect(ids(r.waiting)).toEqual([q.id, p.id]);
+    expect(r.waiting[0].reasons).toEqual(["Preventivo inviato da 4 gg"]);
+  });
+
+  it("adds the WhatsApp reminder link to waiting jobs when a base url is given", () => {
+    const { db, mk, setStatus } = setup();
+    const q = mk();
+    setStatus(q.id, "preventivo_inviato");
+    const p = mk();
+    setStatus(p.id, "pronto");
+    const r = getTodo(db, "u1", NOW, { baseUrl: "https://crm.example" });
+    const url = (id: string) => {
+      const row = r.waiting.find((x) => x.id === id)!;
+      return row.kind === "job" ? row.whatsappUrl : undefined;
+    };
+    expect(url(q.id)).toMatch(/^https:\/\/wa\.me\/39333/);
+    // batched, but the same links the job page builds one by one
+    expect(url(q.id)).toBe(statusWhatsAppUrl(db, q.id, "preventivo_inviato", "https://crm.example"));
+    expect(url(p.id)).toBe(statusWhatsAppUrl(db, p.id, "pronto", "https://crm.example"));
+    expect(url(q.id)).not.toBe(url(p.id));
+  });
+
+  it("uses the job's linked events as its due date", () => {
+    const { db, deps, mk } = setup();
+    const j = mk();
+    createEvent(
+      db,
+      { title: "Scadenza", kind: "scadenza", allDay: true, date: "2026-12-01", workspace: null, jobId: j.id, assigneeIds: ["u2"] },
+      "u2",
+      deps,
+    );
+    const r = getTodo(db, "u1", NOW);
+    expect(r.todo.find((x) => x.id === j.id)!.reasons).toEqual(["Scaduta da 1 giorno"]);
+  });
+
+  it("a past consegna, ritiro or appuntamento is history, not an overdue deadline", () => {
+    const { db, deps, mk } = setup();
+    const j = mk();
+    const base = { allDay: true, workspace: null, jobId: j.id, assigneeIds: ["u1"] };
+    for (const kind of ["consegna", "ritiro", "appuntamento"] as const) {
+      createEvent(db, { ...base, title: kind, kind, date: "2026-12-01" }, "u1", deps);
+    }
+    const r = getTodo(db, "u1", NOW);
+    const row = r.todo.find((x) => x.id === j.id)!;
+    expect(row.reasons).toEqual([]);
+    expect(row.alert).toBe(false);
+    expect(r.badgeCount).toBe(0);
+    // an upcoming one of any kind is still the due date
+    createEvent(db, { ...base, title: "Ritiro", kind: "ritiro", date: "2026-12-02" }, "u1", deps);
+    expect(getTodo(db, "u1", NOW).todo.find((x) => x.id === j.id)!.reasons).toEqual(["Scade oggi"]);
+  });
+
+  it("is not capped by the job list limit (more than 200 open jobs)", () => {
+    const { db, deps, mk } = setup();
+    const ids: string[] = [];
+    for (let i = 0; i < LIST_LIMIT + 5; i++) ids.push(mk().id);
+    // the newest standard job sorts last in listJobs: give it a deadline today
+    const last = ids.at(-1)!;
+    createEvent(db, { title: "Scadenza", kind: "scadenza", allDay: true, date: "2026-12-02", workspace: null, jobId: last, assigneeIds: ["u1"] }, "u1", deps);
+    pinItem(db, "u1", "job", ids[ids.length - 2]);
+    const r = getTodo(db, "u1", NOW);
+    expect(r.pinned.length + r.todo.length).toBe(LIST_LIMIT + 5);
+    expect(r.counts.rd).toBe(LIST_LIMIT + 5);
+    expect(r.todo[0].id).toBe(last);
+    expect(r.badgeCount).toBe(1);
+  });
+
+  it("returns my events of today (Rome) and the counts of my open jobs per workspace", () => {
+    const { db, deps, mk, setStatus } = setup();
+    mk();
+    mk();
+    mk({ ws: "re" });
+    const q = mk({ ws: "re" });
+    setStatus(q.id, "pronto");
+    setStatus(mk({ ws: "re" }).id, "riconsegnato");
+    mk({ assignees: ["u2"] });
+    const base = { kind: "appuntamento" as const, allDay: false, workspace: null, jobId: null };
+    createEvent(db, { ...base, title: "Oggi mio", date: "2026-12-02", startTime: "15:00", endTime: "16:00", assigneeIds: ["u1"] }, "u1", deps);
+    createEvent(db, { ...base, title: "Domani", date: "2026-12-03", startTime: "09:00", endTime: "10:00", assigneeIds: ["u1"] }, "u1", deps);
+    createEvent(db, { ...base, title: "Oggi di Bruno", date: "2026-12-02", startTime: "11:00", endTime: "12:00", assigneeIds: ["u2"] }, "u1", deps);
+    const r = getTodo(db, "u1", NOW);
+    expect(r.todayEvents.map((e) => e.title)).toEqual(["Oggi mio"]);
+    expect(r.counts).toEqual({ rd: 2, re: 2 });
+  });
+
+  it("counts the badge: overdue, due today or emergency items in pinned + todo", () => {
+    const { db, deps, mk, setStatus } = setup();
+    const emg = mk({ urgency: "emergenza" });
+    mk({ urgency: "priorita" });
+    addTask(db, { title: "Oggi", dueDate: "2026-12-02" }, "u1", deps);
+    addTask(db, { title: "Ieri", dueDate: "2026-12-01" }, "u1", deps);
+    addTask(db, { title: "Domani", dueDate: "2026-12-03" }, "u1", deps);
+    // waiting items never count, even emergencies
+    const w = mk({ urgency: "emergenza" });
+    setStatus(w.id, "pronto");
+    pinItem(db, "u1", "job", emg.id);
+    const r = getTodo(db, "u1", NOW);
+    expect(ids(r.pinned)).toEqual([emg.id]);
+    expect(r.badgeCount).toBe(3);
+  });
+});
+
+describe("pins", () => {
+  it("pinning appends at the end; pins survive in order; unpin removes", () => {
+    const { db, deps, mk } = setup();
+    const a = mk();
+    const b = mk({ urgency: "emergenza" });
+    const t = addTask(db, { title: "Ordinare testina" }, "u1", deps);
+    pinItem(db, "u1", "job", a.id);
+    pinItem(db, "u1", "task", t.id);
+    pinItem(db, "u1", "job", b.id);
+    pinItem(db, "u1", "job", a.id); // already pinned: no-op
+    expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([a.id, t.id, b.id]);
+    unpinItem(db, "u1", "task", t.id);
+    const r = getTodo(db, "u1", NOW);
+    expect(ids(r.pinned)).toEqual([a.id, b.id]);
+    expect(ids(r.todo)).toEqual([t.id]);
+  });
+
+  it("only items in my list can be pinned", () => {
+    const { db, deps, mk, setStatus } = setup();
+    const theirs = mk({ assignees: ["u2"] });
+    const closed = mk();
+    setStatus(closed.id, "annullato");
+    const t = addTask(db, { title: "Di Bruno", assigneeId: "u2" }, "u1", deps);
+    expect(() => pinItem(db, "u1", "job", theirs.id)).toThrow(UserError);
+    expect(() => pinItem(db, "u1", "job", closed.id)).toThrow(UserError);
+    expect(() => pinItem(db, "u1", "task", t.id)).toThrow(UserError);
+    expect(db.select().from(todoPin).all()).toHaveLength(0);
+  });
+
+  it("moves a pin up and down among the visible pins only", () => {
+    const { db, deps, mk, setStatus } = setup();
+    const a = mk();
+    const gone = mk();
+    const b = mk();
+    const c = addTask(db, { title: "C" }, "u1", deps);
+    for (const [k, id] of [["job", a.id], ["job", gone.id], ["job", b.id], ["task", c.id]] as const) pinItem(db, "u1", k, id);
+    setStatus(gone.id, "riconsegnato"); // orphan between a and b
+    const pinOf = (refId: string) =>
+      db.select().from(todoPin).where(and(eq(todoPin.userId, "u1"), eq(todoPin.refId, refId))).get()!.id;
+
+    movePin(db, "u1", pinOf(b.id), "up");
+    expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([b.id, a.id, c.id]);
+    movePin(db, "u1", pinOf(b.id), "up"); // already first: no-op
+    expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([b.id, a.id, c.id]);
+    movePin(db, "u1", pinOf(a.id), "down");
+    expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([b.id, c.id, a.id]);
+    movePin(db, "u1", pinOf(a.id), "down"); // already last
+    expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([b.id, c.id, a.id]);
+    // pins belong to their owner
+    expect(() => movePin(db, "u2", pinOf(a.id), "up")).toThrow(PIN_NOT_FOUND);
+  });
+
+  it("ignores orphan pins: closed or unassigned job, completed or deleted task", () => {
+    const { db, deps, mk, setStatus } = setup();
+    const closed = mk();
+    const unassigned = mk({ assignees: ["u1", "u2"] });
+    const done = addTask(db, { title: "Fatta" }, "u1", deps);
+    const deleted = addTask(db, { title: "Cancellata" }, "u1", deps);
+    const kept = mk();
+    pinItem(db, "u1", "job", closed.id);
+    pinItem(db, "u1", "job", unassigned.id);
+    pinItem(db, "u1", "task", done.id);
+    pinItem(db, "u1", "task", deleted.id);
+    pinItem(db, "u1", "job", kept.id);
+    setStatus(closed.id, "riconsegnato");
+    db.delete(jobAssignee).where(and(eq(jobAssignee.jobId, unassigned.id), eq(jobAssignee.userId, "u1"))).run();
+    completeTask(db, done.id, "u1", NOW);
+    deleteTask(db, deleted.id, "u1");
+    const r = getTodo(db, "u1", NOW);
+    expect(ids(r.pinned)).toEqual([kept.id]);
+    expect(r.todo).toEqual([]);
+  });
+});

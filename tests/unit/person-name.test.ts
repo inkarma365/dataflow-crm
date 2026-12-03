@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanPersonName, NAME_ERROR, personNameError } from "@/domain/person-name";
+import { cleanPersonName, displayPersonName, NAME_ERROR, personNameError } from "@/domain/person-name";
 
 describe("cleanPersonName", () => {
   it.each([
@@ -21,4 +21,11 @@ describe("personNameError", () => {
     ["one letter padded with fillers", "A\u3164\u3164"],
   ])("rejects %s", (_label, raw) => expect(personNameError(raw)).toBe(NAME_ERROR));
   it("still accepts real Hangul names", () => expect(personNameError("김민수")).toBeNull());
+});
+
+describe("displayPersonName", () => {
+  it("keeps one line and treats Hangul fillers as spaces", () => {
+    expect(displayPersonName("Mario\n\tRossi")).toBe("Mario Rossi");
+    expect(displayPersonName("\u3164Mario\u3164Rossi\u200B")).toBe("Mario Rossi");
+  });
 });

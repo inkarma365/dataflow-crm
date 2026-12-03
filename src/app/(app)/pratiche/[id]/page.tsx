@@ -13,6 +13,7 @@ import { PhotosCard } from "@/components/job/photos";
 import { QuoteCard } from "@/components/job/quote-card";
 import { SecretReveal } from "@/components/job/secret-reveal";
 import { SignatureCard } from "@/components/job/signature-card";
+import { TasksCard } from "@/components/job/tasks-card";
 import { Timeline } from "@/components/job/timeline";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getDb } from "@/db/client";
@@ -26,12 +27,13 @@ import { loadJobPage, type JobPageData } from "@/server/job-page";
 
 export const metadata: Metadata = { title: "Pratica · Dataflow CRM" };
 
-function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
+/** A card with an h2. `regionId`: also a landmark region named by the title. */
+function Section({ title, children, action, regionId }: { title: string; children: ReactNode; action?: ReactNode; regionId?: string }) {
   return (
-    <Card>
+    <Card {...(regionId ? { role: "region", "aria-labelledby": regionId } : {})}>
       <CardHeader className="flex flex-row items-center justify-between gap-2">
         <CardTitle className="font-semibold">
-          <h2>{title}</h2>
+          <h2 id={regionId}>{title}</h2>
         </CardTitle>
         {action}
       </CardHeader>
@@ -162,6 +164,21 @@ export default async function PraticaPage({
         <aside className="min-w-0 space-y-4">
           <Section title="Assegnatari">
             <AssigneesCard jobId={job.id} assignees={data.assignees} users={closed ? [] : assignableUsers(db)} closed={closed} />
+          </Section>
+
+          <Section title="Attività" regionId="attivita">
+            <TasksCard
+              jobId={job.id}
+              tasks={data.tasks.map((t) => ({
+                ...t,
+                // author, assignee or admin (the server checks again)
+                canAct: me.role === "admin" || t.createdById === me.id || t.assigneeId === me.id,
+              }))}
+              users={data.users}
+              meId={me.id}
+              today={romeDateKey(new Date())}
+              closed={closed}
+            />
           </Section>
 
           <Section title="Appuntamenti">

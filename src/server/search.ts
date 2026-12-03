@@ -1,4 +1,4 @@
-import { asc, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer, device, job, jobDevice } from "@/db/schema";
 import type { Workspace } from "@/domain/catalog";
@@ -30,7 +30,14 @@ const like = (col: SQL | typeof job.code, term: string) => sql`${col} like ${`%$
  * email and phone digits (only for phone-like queries with at least 4 digits).
  * Jobs matched directly come first, then the jobs of matching customers. At most 20 results.
  */
-export function searchAll(db: Db, rawQ: string): SearchResult {
+const CLOSED: Status[] = ["riconsegnato", "annullato"];
+
+/**
+ * `openOnly`: only non-terminal jobs, filtered in SQL before the cap (a customer with many closed
+ * jobs must not hide the open one), e.g. the job picker of "+ Attività".
+ */
+export function searchAll(db: Db, rawQ: string, opts: { openOnly?: boolean } = {}): SearchResult {
+  const open = opts.openOnly ? notInArray(job.status, CLOSED) : undefined;
   const q = (rawQ ?? "").trim().slice(0, 100);
   if (q.length < 2) return { jobs: [], customers: [] };
 
@@ -59,7 +66,7 @@ export function searchAll(db: Db, rawQ: string): SearchResult {
     .from(job)
     .leftJoin(jobDevice, eq(jobDevice.jobId, job.id))
     .leftJoin(device, eq(device.id, jobDevice.deviceId))
-    .where(or(like(job.code, q), like(sql`${device.serial}`, serial), like(sql`${device.printedSerial}`, serial)))
+    .where(and(or(like(job.code, q), like(sql`${device.serial}`, serial), like(sql`${device.printedSerial}`, serial)), open))
     .orderBy(desc(job.createdAt))
     .limit(SEARCH_MAX)
     .all()
@@ -69,9 +76,12 @@ export function searchAll(db: Db, rawQ: string): SearchResult {
         .select({ id: job.id })
         .from(job)
         .where(
-          inArray(
-            job.customerId,
-            custRows.map((c) => c.id),
+          and(
+            inArray(
+              job.customerId,
+              custRows.map((c) => c.id),
+            ),
+            open,
           ),
         )
         .orderBy(desc(job.createdAt))

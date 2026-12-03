@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import { z } from "@/lib/zod-it";
 import type { Db } from "@/db/client";
 import { customer, device, EMAIL_STATUSES, job, jobDevice, statusEvent } from "@/db/schema";
@@ -111,31 +111,69 @@ export function jobMessageContext(db: Db, jobId: string, baseUrl: string): JobMe
     .where(eq(jobDevice.jobId, jobId))
     .orderBy(asc(jobDevice.position))
     .all();
-  const settings = getSettings(db);
-  const c = row.customer;
+  return buildContext(row.job, row.customer, devs, getSettings(db), baseUrl);
+}
+
+type Settings = ReturnType<typeof getSettings>;
+
+function buildContext(
+  j: typeof job.$inferSelect,
+  c: typeof customer.$inferSelect,
+  devs: DeviceLike[],
+  settings: Settings,
+  baseUrl: string,
+): JobMessageContext {
   return {
-    job: row.job,
+    job: j,
     customer: c,
     vars: {
       cliente: c.kind === "azienda" && c.companyName ? c.companyName : c.name,
-      codice: row.job.code,
+      codice: j.code,
       dispositivo: describeDevices(devs),
-      link: `${baseUrl.replace(/\/+$/, "")}/s/${row.job.publicToken}`,
+      link: `${baseUrl.replace(/\/+$/, "")}/s/${j.publicToken}`,
       azienda: settings.company.name,
-      importo: row.job.quoteAmountCents == null ? "" : formatEuro(row.job.quoteAmountCents),
+      importo: j.quoteAmountCents == null ? "" : formatEuro(j.quoteAmountCents),
       /** The quote description (what the amount covers). */
-      preventivo: row.job.quoteDescription ?? "",
-      stato: STATUS_LABELS[row.job.status],
+      preventivo: j.quoteDescription ?? "",
+      stato: STATUS_LABELS[j.status],
     },
   };
+}
+
+function whatsAppUrlFor(ctx: JobMessageContext, status: Status, settings: Settings): string | null {
+  const tpl = settings.templates[status];
+  return buildWhatsAppUrl(ctx.customer.phone, renderTemplate(tpl.whatsapp, { ...ctx.vars, stato: STATUS_LABELS[status] }));
 }
 
 /** wa.me link with the WhatsApp template of `status`, or null when the phone is missing/invalid. */
 export function statusWhatsAppUrl(db: Db, jobId: string, status: Status, baseUrl: string): string | null {
   const ctx = jobMessageContext(db, jobId, baseUrl);
   if (!ctx) return null;
-  const tpl = getSettings(db).templates[status];
-  return buildWhatsAppUrl(ctx.customer.phone, renderTemplate(tpl.whatsapp, { ...ctx.vars, stato: STATUS_LABELS[status] }));
+  return whatsAppUrlFor(ctx, status, getSettings(db));
+}
+
+/**
+ * `statusWhatsAppUrl` for many jobs, each with its current status, in three queries (jobs with
+ * customers, devices, settings once): the home list's "Sollecita su WhatsApp".
+ */
+export function currentStatusWhatsAppUrls(db: Db, jobIds: string[], baseUrl: string): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  if (jobIds.length === 0) return out;
+  const ids = [...new Set(jobIds)];
+  const rows = db.select({ job, customer }).from(job).innerJoin(customer, eq(customer.id, job.customerId)).where(inArray(job.id, ids)).all();
+  const devs = db
+    .select({ jobId: jobDevice.jobId, type: device.type, brand: device.brand, model: device.model })
+    .from(jobDevice)
+    .innerJoin(device, eq(device.id, jobDevice.deviceId))
+    .where(inArray(jobDevice.jobId, ids))
+    .orderBy(asc(jobDevice.position))
+    .all();
+  const settings = getSettings(db);
+  for (const r of rows) {
+    const ctx = buildContext(r.job, r.customer, devs.filter((d) => d.jobId === r.job.id), settings, baseUrl);
+    out.set(r.job.id, whatsAppUrlFor(ctx, r.job.status, settings));
+  }
+  return out;
 }
 
 /**

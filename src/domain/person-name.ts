@@ -18,6 +18,14 @@ export function cleanPersonName(raw: string): string {
   return raw.replace(BREAKS, " ").replace(/\p{C}/gu, "").replace(/\s+/gu, " ").trim();
 }
 
+/**
+ * A stored name made safe to show in one line: as `cleanPersonName`, with Hangul fillers (invisible
+ * "letters") treated as spaces.
+ */
+export function displayPersonName(raw: string): string {
+  return cleanPersonName(raw.replace(HANGUL_FILLERS, " "));
+}
+
 /** Italian error message, or null when the cleaned name has at least 2 letters and fits. */
 export function personNameError(raw: string): string | null {
   const s = cleanPersonName(raw);

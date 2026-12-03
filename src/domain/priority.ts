@@ -1,0 +1,171 @@
+/**
+ * Home "Da fare" ordering (Task 15b): pure, shared by the server and tests. Days are Europe/Rome
+ * calendar days (rome-time), never blocks of 24 hours.
+ */
+import { shortDayLabel } from "./calendar";
+import type { Workspace } from "./catalog";
+import type { Urgency } from "./intake";
+import { daysBetweenKeys, romeDateKey } from "./rome-time";
+import { STATUS_LABELS, type Status } from "./status";
+
+export type TodoJob = {
+  kind: "job";
+  id: string;
+  code: string;
+  workspace: Workspace;
+  status: Status;
+  urgency: Urgency;
+  statusChangedAt: Date;
+  /** Rome day of the job's due event (its next linked event, or the latest past one), or null. */
+  dueDay: string | null;
+  /** Short customer name ("Mario R.", or the company). */
+  customer: string;
+  /** Short device description ("HDD WD Blue"). */
+  devices: string;
+  next: Status | null;
+  /** Open tasks on the job, whoever they are assigned to. */
+  openTasks: number;
+  /** wa.me reminder for jobs waiting on the customer (null: no valid phone). */
+  whatsappUrl?: string | null;
+};
+
+export type TodoTask = {
+  kind: "task";
+  id: string;
+  title: string;
+  /** Rome day `YYYY-MM-DD`. */
+  dueDate: string | null;
+  createdAt: Date;
+  createdById: string;
+  assigneeId: string;
+  /** Name of the person who assigned it, when it was not the assignee. */
+  assignedBy: string | null;
+  job: { id: string; code: string; workspace: Workspace; urgency: Urgency } | null;
+};
+
+export type TodoItem = TodoJob | TodoTask;
+export type PinKind = TodoItem["kind"];
+export type Pin = { id: string; kind: PinKind; refId: string; position: number };
+export type PinDirection = "up" | "down";
+
+export type Ranked<T extends TodoItem = TodoItem> = T & {
+  score: number;
+  /** Why it sits where it does, in Italian: "Emergenza", "Scade oggi", "Ferma da 5 gg"… */
+  reasons: string[];
+  /** Own urgency, or the job's for a linked task. */
+  urgency: Urgency;
+  /**
+   * Counted by the app icon badge, once per row: a job that is an emergency, overdue or due today;
+   * a task that is itself overdue or due today (a job's emergency is not inherited here, or one
+   * emergency job with three tasks would count four times).
+   */
+  alert: boolean;
+  /** Task due date with no due reason (2+ days away): "ven 12 dic" / "12 dic 2027". */
+  dueLabel: string | null;
+  /** The pin, when the user pinned it. */
+  pinId: string | null;
+};
+
+export type RankedTodo = { pinned: Ranked[]; todo: Ranked[]; waiting: Ranked[] };
+
+export const URGENCY_POINTS: Record<Urgency, number> = { emergenza: 100, priorita: 50, standard: 0 };
+export const DUE_POINTS = { overdue: 80, today: 60, tomorrow: 30 } as const;
+export const AGE_POINTS_PER_DAY = 2;
+export const AGE_POINTS_MAX = 30;
+
+/** Jobs waiting on the customer: listed apart, never scored. */
+export const WAITING_STATUSES: readonly Status[] = ["preventivo_inviato", "pronto"];
+
+const URGENCY_REASON: Partial<Record<Urgency, string>> = { emergenza: "Emergenza", priorita: "Priorità" };
+
+/** "1 giorno", "4 gg". */
+export function daysLabel(n: number): string {
+  return n === 1 ? "1 giorno" : `${n} gg`;
+}
+
+/** Calendar days in Europe/Rome from `from` to `now` (never negative). */
+export function romeDaysSince(from: Date, now: Date): number {
+  return Math.max(0, daysBetweenKeys(romeDateKey(from), romeDateKey(now)));
+}
+
+function dueReason(dueDay: string, today: string): { points: number; reason: string | null; alert: boolean } {
+  const d = daysBetweenKeys(today, dueDay);
+  if (d < 0) return { points: DUE_POINTS.overdue, reason: `Scaduta da ${daysLabel(-d)}`, alert: true };
+  if (d === 0) return { points: DUE_POINTS.today, reason: "Scade oggi", alert: true };
+  if (d === 1) return { points: DUE_POINTS.tomorrow, reason: "Scade domani", alert: false };
+  return { points: 0, reason: null, alert: false };
+}
+
+function since(item: TodoItem): Date {
+  return item.kind === "job" ? item.statusChangedAt : item.createdAt;
+}
+
+function score(item: TodoItem, now: Date): Omit<Ranked, keyof TodoItem | "pinId"> & { dueReason: string | null } {
+  const today = romeDateKey(now);
+  const urgency = item.kind === "job" ? item.urgency : (item.job?.urgency ?? "standard");
+  const reasons: string[] = [];
+  let points = URGENCY_POINTS[urgency];
+  // tasks: only their own due date alerts (see Ranked.alert)
+  let alert = item.kind === "job" && urgency === "emergenza";
+  if (URGENCY_REASON[urgency]) reasons.push(URGENCY_REASON[urgency]!);
+
+  const dueDay = item.kind === "job" ? item.dueDay : item.dueDate;
+  let dueText: string | null = null;
+  let dueLabel: string | null = null;
+  if (dueDay) {
+    const due = dueReason(dueDay, today);
+    points += due.points;
+    alert ||= due.alert;
+    dueText = due.reason;
+    if (due.reason) reasons.push(due.reason);
+    else if (item.kind === "task") dueLabel = shortDayLabel(dueDay, today);
+  }
+
+  const age = romeDaysSince(since(item), now);
+  points += Math.min(AGE_POINTS_MAX, age * AGE_POINTS_PER_DAY);
+  if (age >= 1) reasons.push(`${item.kind === "job" ? "Ferma" : "Aperta"} da ${daysLabel(age)}`);
+  return { score: points, reasons, urgency, alert, dueLabel, dueReason: dueText };
+}
+
+function waitingReason(item: TodoJob, now: Date): string {
+  const d = romeDaysSince(item.statusChangedAt, now);
+  return `${STATUS_LABELS[item.status]} ${d === 0 ? "da oggi" : `da ${daysLabel(d)}`}`;
+}
+
+const isWaiting = (item: TodoItem): item is TodoJob => item.kind === "job" && WAITING_STATUSES.includes(item.status);
+
+/** Older first; then a stable id order. */
+function byAge(a: TodoItem, b: TodoItem): number {
+  return since(a).getTime() - since(b).getTime() || a.id.localeCompare(b.id);
+}
+
+/**
+ * Splits the list: `pinned` in the user's order (pins without a matching item are ignored),
+ * `waiting` (jobs in preventivo inviato / pronto, longest wait first) and `todo` by score
+ * (urgency, due day, age), ties to the item waiting longest.
+ */
+export function rankTodo(items: TodoItem[], pins: Pin[], now: Date): RankedTodo {
+  const pinOf = new Map(pins.map((p) => [`${p.kind}:${p.refId}`, p]));
+  const pinned: { item: Ranked; position: number }[] = [];
+  const todo: Ranked[] = [];
+  const waiting: Ranked[] = [];
+  for (const item of items) {
+    const pin = pinOf.get(`${item.kind}:${item.id}`);
+    const { dueReason: due, ...s } = score(item, now);
+    // waiting on the customer: nothing to do now, so no badge (pinned or not); the due date still shows
+    if (isWaiting(item)) Object.assign(s, { reasons: [waitingReason(item, now), ...(due ? [due] : [])], alert: false });
+    const ranked = { ...item, ...s, pinId: pin?.id ?? null } as Ranked;
+    if (pin) pinned.push({ item: ranked, position: pin.position });
+    else if (isWaiting(item)) waiting.push(ranked);
+    else todo.push(ranked);
+  }
+  pinned.sort((a, b) => a.position - b.position || a.item.id.localeCompare(b.item.id));
+  todo.sort((a, b) => b.score - a.score || byAge(a, b));
+  waiting.sort(byAge);
+  return { pinned: pinned.map((p) => p.item), todo, waiting };
+}
+
+/** App icon badge: pinned and to-do rows flagged `alert` (each row counts once). */
+export function badgeCount(r: Pick<RankedTodo, "pinned" | "todo">): number {
+  return [...r.pinned, ...r.todo].filter((x) => x.alert).length;
+}

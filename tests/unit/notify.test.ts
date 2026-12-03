@@ -65,6 +65,14 @@ describe("notify", () => {
     expect(mails[0].text).toContain("https://crm.example.it/pratiche/j1");
   });
 
+  it("an explicit tag replaces the url as push tag", async () => {
+    addUser("u1");
+    addSub("u1", "https://push.example/a");
+    const { deps, pushes } = fakeDeps();
+    await notify(db, { ...payload, url: "/", tag: "task-t1" }, deps);
+    expect(pushes[0].payload).toMatchObject({ url: "/", tag: "task-t1" });
+  });
+
   it("notifyPush=false → no push (email still sent)", async () => {
     addUser("u1", { notifyPush: false });
     addSub("u1", "https://push.example/a");

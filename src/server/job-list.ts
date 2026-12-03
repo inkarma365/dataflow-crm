@@ -26,6 +26,8 @@ export type JobListRow = {
   workspace: Workspace;
   customerId: string;
   customerName: string;
+  /** The customer's raw fields (short forms such as "Mario R." on the home list). */
+  customer: { kind: "privato" | "azienda"; name: string; companyName: string | null };
   devices: string;
   status: Status;
   urgency: Urgency;
@@ -73,10 +75,10 @@ function statusCond(s: StatusFilter | undefined): SQL | undefined {
 const URGENCY_RANK = sql`case ${job.urgency} when 'emergenza' then 0 when 'priorita' then 1 else 2 end`;
 
 /**
- * Jobs for a list. Open work (default) is sorted as a queue: urgency first, then the
+ * Jobs for a list (at most `limit`; null = all of them). Open work (default) is sorted as a queue: urgency first, then the
  * longest-waiting status change; closed/all views show the most recent changes first.
  */
-export function listJobs(db: Db, f: JobListFilter, limit = LIST_LIMIT): JobListRow[] {
+export function listJobs(db: Db, f: JobListFilter, limit: number | null = LIST_LIMIT): JobListRow[] {
   const conds = [...baseConds(f), statusCond(f.status)].filter(Boolean) as SQL[];
   const s = f.status ?? "aperte";
   const queue = s === "aperte" || (s !== "tutte" && !TERMINAL.includes(s));
@@ -89,6 +91,7 @@ export function listJobs(db: Db, f: JobListFilter, limit = LIST_LIMIT): JobListR
       customerId: job.customerId,
       customerName: customer.name,
       companyName: customer.companyName,
+      customerKind: customer.kind,
       status: job.status,
       urgency: job.urgency,
       createdAt: job.createdAt,
@@ -98,7 +101,7 @@ export function listJobs(db: Db, f: JobListFilter, limit = LIST_LIMIT): JobListR
     .innerJoin(customer, eq(customer.id, job.customerId))
     .where(conds.length ? and(...conds) : undefined)
     .orderBy(...order)
-    .limit(limit)
+    .limit(limit ?? -1) // SQLite: a negative LIMIT means no limit
     .all();
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
@@ -116,9 +119,10 @@ export function listJobs(db: Db, f: JobListFilter, limit = LIST_LIMIT): JobListR
     .where(inArray(jobAssignee.jobId, ids))
     .orderBy(asc(user.name))
     .all();
-  return rows.map(({ companyName, ...r }) => ({
+  return rows.map(({ companyName, customerKind, ...r }) => ({
     ...r,
     customerName: companyName ? `${companyName} · ${r.customerName}` : r.customerName,
+    customer: { kind: customerKind, name: r.customerName, companyName },
     devices: describeDevices(devs.filter((d) => d.jobId === r.id)),
     assignees: assignees.filter((a) => a.jobId === r.id).map(({ id, name }) => ({ id, name })),
   }));

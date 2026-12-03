@@ -9,6 +9,7 @@ import { listUsers } from "@/server/job-list";
 import { getSettings } from "@/server/settings";
 import { CUSTOMER_ACTOR, signatureAttachment } from "@/server/signature";
 import { statusWhatsAppUrl, type EmailStatus } from "@/server/status";
+import { listJobTasks } from "@/server/tasks";
 
 export type LinkedJob = { id: string; code: string; workspace: Workspace; status: Status; createdAt: Date };
 
@@ -235,8 +236,10 @@ export function loadJobPage(db: Db, id: string, baseUrl: string, now: Date = new
     signLink,
     /** Calendar events of the job ("Appuntamenti" card). */
     events: listJobEvents(db, id),
-    /** Active users, for the event dialog's "Per chi". */
+    /** Active users, for the event dialog's and the task form's "Per chi". */
     users: listUsers(db),
+    /** "Attività" card: open tasks by due date, then the completed ones. */
+    tasks: listJobTasks(db, id),
   };
 }
 
