@@ -2,7 +2,7 @@
 
 import { ArrowRight, ChevronDown, Loader2, Send, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -30,7 +30,7 @@ import { changeStatusAction } from "@/app/(app)/pratiche/[id]/actions";
 import type { JobQuote } from "@/server/job-page";
 import { QuoteDialog, RecordResponseDialog } from "./quote-card";
 import { StatusDot } from "./status-badge";
-import { showStatusToast } from "./status-toast";
+import { focusStatusToast, showStatusToast } from "./status-toast";
 import { useJobEvents } from "@/components/calendar/job-events";
 
 /**
@@ -65,6 +65,9 @@ export function StatusActions({
   const [recordDecision, setRecordDecision] = useState<"approve" | "reject" | null>(null);
   const next = suggestedNext(status);
   const jobEvents = useJobEvents();
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  /** Where the focus goes when the confirm dialog closes (see onCloseAutoFocus). */
+  const returnFocus = useRef<{ opener: Element | null; toastId: string | null; keyboard: boolean }>({ opener: null, toastId: null, keyboard: false });
 
   function open(to: Status) {
     if (to === "preventivo_inviato") return setQuoteOpen(true);
@@ -73,6 +76,7 @@ export function StatusActions({
       if (!quote) return setQuoteOpen(true); // legacy job without quote data: send one first
       return setRecordDecision(to === "approvato" ? "approve" : "reject");
     }
+    returnFocus.current = { opener: document.activeElement, toastId: null, keyboard: false };
     setTarget(to);
     setSendEmail(emailEnabled[to] && !!customerEmail);
   }
@@ -80,6 +84,8 @@ export function StatusActions({
   function confirm() {
     if (!target) return;
     const to = target;
+    // confirmed from the keyboard: the toast's "Avvisa su WhatsApp" takes the focus afterwards
+    returnFocus.current.keyboard = !!document.activeElement?.matches(":focus-visible");
     start(async () => {
       const r = await changeStatusAction(jobId, to, sendEmail, status);
       if (!r.ok) {
@@ -91,7 +97,7 @@ export function StatusActions({
       setTarget(null);
       // ready for pickup: offer to schedule it right away
       const followUp = to === "pronto" && jobEvents ? { label: "Fissa il ritiro", onClick: () => jobEvents.openNew("ritiro") } : undefined;
-      showStatusToast(r, undefined, followUp);
+      returnFocus.current.toastId = showStatusToast(r, undefined, followUp);
     });
   }
 
@@ -119,6 +125,7 @@ export function StatusActions({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
+            ref={menuTriggerRef}
             type="button"
             variant="outline"
             className={next ? "h-11 md:h-9" : "h-11 flex-1 sm:flex-none md:h-9"}
@@ -160,7 +167,16 @@ export function StatusActions({
       )}
 
       <AlertDialog open={target !== null} onOpenChange={(o) => !o && !pending && setTarget(null)}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={(e) => {
+            // a menu item opened it and is gone: never drop the focus on <body>
+            e.preventDefault();
+            const { opener, toastId, keyboard } = returnFocus.current;
+            const back = opener instanceof HTMLElement && opener.isConnected ? opener : menuTriggerRef.current;
+            if (toastId && keyboard) focusStatusToast(toastId, back);
+            else back?.focus();
+          }}
+        >
           {target && (
             <>
               <AlertDialogHeader>
