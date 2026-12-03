@@ -5,7 +5,7 @@ import { dayLabel, eventDayKeys, eventTimeLabel, hourBounds, timedLayout } from 
 import { minutesOfRomeDay, romeDateKey } from "@/domain/rome-time";
 import { cn } from "@/lib/utils";
 import type { CalendarEvent } from "@/server/events";
-import { EventChip, eventLabel } from "./event-item";
+import { EventChip, EventDetails } from "./event-item";
 import { EVENT_BAR, EVENT_TINT, toneOf } from "./event-style";
 
 const HOUR_PX = 48;
@@ -57,27 +57,29 @@ export function WeekView({
         {days.map((k) => {
           const isToday = k === today;
           return (
-            <button
+            // the weekday sits outside the button (its visible text is the day number, which its
+            // full name contains: WCAG 2.5.3); the button's ::after still covers the whole cell
+            <div
               key={k}
-              type="button"
-              onClick={() => onCreate(k)}
-              aria-current={isToday ? "date" : undefined}
-              aria-label={`${dayLabel(k)}${isToday ? ", oggi" : ""}: nuovo appuntamento`}
-              className="flex min-h-12 flex-col items-center justify-center gap-0.5 border-l py-1 text-xs transition-colors outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset md:flex-row md:gap-1.5"
+              className="relative flex min-h-12 flex-col items-center justify-center gap-0.5 border-l py-1 text-xs transition-colors has-[button:hover]:bg-accent/60 has-[button:focus-visible]:ring-2 has-[button:focus-visible]:ring-ring has-[button:focus-visible]:ring-inset md:flex-row md:gap-1.5"
             >
-              <span className="text-muted-foreground">
+              <span className="text-muted-foreground" aria-hidden>
                 <span className="md:hidden">{dayLabel(k, "EEEEE")}</span>
                 <span className="hidden md:inline">{dayLabel(k, "EEE")}</span>
               </span>
-              <span
+              <button
+                type="button"
+                onClick={() => onCreate(k)}
+                aria-current={isToday ? "date" : undefined}
+                aria-label={`${dayLabel(k)}${isToday ? ", oggi" : ""}: nuovo appuntamento`}
                 className={cn(
-                  "flex size-7 items-center justify-center rounded-full text-sm tabular-nums",
+                  "flex size-7 items-center justify-center rounded-full text-sm tabular-nums outline-none after:absolute after:inset-0",
                   isToday && "bg-brand font-semibold text-brand-foreground",
                 )}
               >
                 {Number(k.slice(8))}
-              </span>
-            </button>
+              </button>
+            </div>
           );
         })}
       </div>
@@ -153,7 +155,6 @@ export function WeekView({
                   key={b.item.id}
                   type="button"
                   onClick={() => onOpen(b.item)}
-                  aria-label={eventLabel(b.item)}
                   className={cn(
                     "group absolute z-10 isolate overflow-hidden rounded-sm border-l-[3px] bg-card px-1 py-0.5 text-left text-[10px] leading-tight shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring md:px-1.5 md:text-xs",
                     EVENT_BAR[toneOf(b.item.workspace)],
@@ -167,9 +168,12 @@ export function WeekView({
                 >
                   <span className={cn("absolute inset-0 -z-10 transition-colors", EVENT_TINT[toneOf(b.item.workspace)])} aria-hidden />
                   <span className="block truncate font-medium">{b.item.title}</span>
-                  {height >= 34 && (
-                    <span className="hidden truncate text-muted-foreground tabular-nums md:block">{eventTimeLabel(b.item)}</span>
-                  )}
+                  <span className="sr-only">, </span>
+                  {/* the time: on screen in tall blocks from md up, otherwise for screen readers only */}
+                  <span className={cn(height >= 34 ? "sr-only md:not-sr-only md:block md:truncate" : "sr-only", "text-muted-foreground tabular-nums")}>
+                    {eventTimeLabel(b.item)}
+                  </span>
+                  <EventDetails event={b.item} time={false} />
                 </button>
               );
             })}

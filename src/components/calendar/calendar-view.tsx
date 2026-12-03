@@ -222,13 +222,13 @@ export function CalendarView({
         <Button
           type="button"
           className="h-11 md:h-9"
-          aria-label="Nuovo appuntamento"
           onClick={() => openCreate(date)}
           disabled={!hydrated}
         >
           <Plus aria-hidden />
           Nuovo
-          <span className="-ml-0.5 hidden md:inline">appuntamento</span>
+          {/* phones show "Nuovo", the name is always "Nuovo appuntamento" */}
+          <span className="sr-only -ml-0.5 md:not-sr-only"> appuntamento</span>
         </Button>
       </div>
       <div className="-mx-4 mb-5 overflow-x-auto px-4 [scrollbar-width:none] md:mx-0 md:overflow-visible md:px-0">

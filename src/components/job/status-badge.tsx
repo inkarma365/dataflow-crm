@@ -38,7 +38,7 @@ export function StatusBadge({ status, className, ...props }: { status: Status; c
 const URGENCY_TONE: Record<Urgency, string> = {
   standard: "text-muted-foreground",
   priorita: "bg-orange-500/15 text-orange-700 dark:text-orange-300",
-  emergenza: "bg-red-600 text-white dark:bg-red-500/90",
+  emergenza: "bg-red-600 text-white", // white on red-600: 4.6:1 in both themes
 };
 const URGENCY_LABEL = Object.fromEntries(URGENCY_OPTIONS.map((o) => [o.key, o.label])) as Record<Urgency, string>;
 

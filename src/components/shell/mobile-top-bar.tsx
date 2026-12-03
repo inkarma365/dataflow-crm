@@ -22,7 +22,9 @@ export function MobileTopBar({ user }: { user: ShellUser }) {
           user={user}
           withNav
           trigger={
-            <button type="button" aria-label="Menu utente" className="flex size-11 items-center justify-center rounded-full">
+            // name from content, "Menu utente AT": it contains the visible initials (WCAG 2.5.3)
+            <button type="button" className="flex size-11 items-center justify-center rounded-full">
+              <span className="sr-only">Menu utente</span>
               <UserAvatar name={user.name} className="size-9" />
             </button>
           }

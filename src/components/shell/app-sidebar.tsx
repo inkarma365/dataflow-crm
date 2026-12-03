@@ -100,8 +100,10 @@ export function AppSidebar({ user }: { user: ShellUser }) {
               side="right"
               align="end"
               trigger={
-                <SidebarMenuButton size="lg" aria-label="Menu utente">
-                  <UserAvatar name={user.name} className="size-8" />
+                <SidebarMenuButton size="lg">
+                  {/* name from content: "Menu utente <nome> <ruolo>" contains the visible text (WCAG 2.5.3) */}
+                  <span className="sr-only">Menu utente</span>
+                  <UserAvatar name={user.name} className="size-8" decorative />
                   <span className="grid flex-1 text-left leading-tight">
                     <span className="truncate text-sm font-medium">{user.name}</span>
                     <span className="truncate text-xs text-muted-foreground">{ROLE_LABEL[user.role]}</span>
