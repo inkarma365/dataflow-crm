@@ -1,36 +1,101 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Dataflow CRM
 
-## Getting Started
+CRM interno per il recupero dati (workspace **RD**) e le riparazioni (workspace **RE**): presa in
+carico con ricevuta e QR, stati della pratica, preventivi con risposta del cliente, firma remota,
+calendario con feed ICS, notifiche push e app installabile (PWA). Interfaccia in italiano.
 
-First, run the development server:
+Stack: Next.js 16 (App Router, output `standalone`), React 19, TypeScript, Tailwind v4 e
+shadcn/ui, SQLite con `node:sqlite` e Drizzle, Better Auth, Serwist, web-push, nodemailer,
+@react-pdf/renderer. Nessuna dipendenza nativa: la build fatta su Windows gira sul server Linux.
+
+## Requisiti
+
+- Node **22** (>= 22.18; il server usa 22.x) e npm.
+- Su Windows: Git Bash per gli script `.sh` (deploy).
+
+## Avvio in sviluppo
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm ci
+cp .env.example .env
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Nel `.env` compila almeno i due segreti, con valori di sviluppo diversi da quelli di produzione:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"   # BETTER_AUTH_SECRET
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"   # SECRETS_KEY
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Le altre voci hanno già valori adatti allo sviluppo (`DATA_DIR=./data`, URL su
+`http://localhost:3000`). Senza `SMTP_HOST`, in sviluppo le email finiscono in `data/outbox/`. Le
+notifiche push richiedono le chiavi VAPID: `npm run vapid`, poi copiale in `VAPID_PUBLIC_KEY` e
+`VAPID_PRIVATE_KEY`.
 
-## Learn More
+```bash
+npm run user:create -- --email admin@example.it --name "Admin" --password "password-lunga" --role admin
+npm run dev                                   # http://localhost:3000
+```
 
-To learn more about Next.js, take a look at the following resources:
+Il database (`data/crm.sqlite`) si crea e si migra da solo all'avvio.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Utenti
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- In sviluppo: `npm run user:create -- --email <email> --name "<Nome>" --password "<almeno 8 caratteri>" --role admin|user`
+  (`user` = Operatore). Lo script è TypeScript eseguito direttamente da Node (>= 22.18), legge
+  `DATA_DIR`, esegue le migrazioni e rifiuta un'email già presente.
+- Nell'app: **Impostazioni → Utenti** (solo amministratori).
+- In produzione: `node --env-file=.env scripts/create-user.mjs …` nella cartella dell'app (versione
+  JavaScript inclusa nella release), vedi [docs/deploy.md](docs/deploy.md#8-primo-deploy-e-amministratore).
 
-## Deploy on Vercel
+## Test
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```bash
+npx next typegen          # PRIMA di tsc su un checkout nuovo: genera i tipi delle route (LayoutProps, PageProps)
+npx tsc --noEmit
+npm run lint
+npm test                  # unit (Vitest), tests/unit/
+npx playwright install chromium webkit   # la prima volta
+npm run test:e2e          # E2E (Playwright, progetti desktop e mobile): build + server su :3100 con dati in .e2e-data/
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Gli E2E creano gli utenti di prova (`tests/e2e/global-setup.ts`), usano l'outbox per le email e
+chiavi VAPID usa e getta. `npx playwright test --project=desktop` ne esegue uno solo.
+
+Dopo una modifica a `src/db/schema.ts`: `npm run db:generate` e committa la nuova cartella in `drizzle/`.
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) su ogni push e pull request:
+
+- **Typecheck, lint, unit tests**: `npm ci`, `next typegen`, `tsc`, ESLint, Vitest;
+- **E2E (desktop, mobile)**: Playwright con Chromium e WebKit (iPhone 13); in caso di errore il
+  report si scarica dagli artifact del run;
+- **Release Linux**: `scripts/deploy.sh --local` su Ubuntu con Node 22, verifica che la release
+  non contenga file `*.node`, avvia `node server.js` con un ambiente di produzione fittizio e
+  controlla healthz, login e PDF (`scripts/release-smoke.mjs`), poi simula un deploy completo
+  con pm2 (`tests/deploy/simulate-deploy.sh`): deploy, backup, secondo deploy, rollback e ripristino.
+
+## Deploy
+
+Build in locale e invio della release al sito Node di CloudPanel con pm2:
+
+```bash
+DEPLOY_HOST=<alias-ssh> DEPLOY_DIR=htdocs/<dominio> bash scripts/deploy.sh
+```
+
+Il runbook completo è in [docs/deploy.md](docs/deploy.md): prima installazione, `.env`, nginx,
+backup e ripristino, rollback, SMTP, rotazione delle chiavi e checklist dopo il deploy.
+
+## Struttura
+
+```
+src/app/          pagine e route (App Router); src/proxy.ts per i redirect al login
+src/domain/       logica pura (codici, stati, regole, ICS, ...)
+src/server/       servizi: fn(db, input, deps)
+src/db/           schema Drizzle, client node:sqlite, migrazioni (cartella drizzle/)
+src/pdf/          ricevuta, etichette, anteprima condizioni (react-pdf, font in assets/fonts)
+scripts/          create-user.ts, deploy.sh, backup.mjs, check-env.ts, release-smoke.mjs
+tests/            unit/, e2e/, deploy/
+docs/             deploy.md, specifiche e piano (docs/superpowers/)
+```

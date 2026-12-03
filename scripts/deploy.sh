@@ -52,6 +52,7 @@ fi
 
 q() { printf '%q' "$1"; }
 # Non-interactive SSH sessions do not load nvm: Node and pm2 of the CloudPanel site user live there.
+# shellcheck disable=SC2016  # $HOME expands on the server, not here
 REMOTE_NODE='if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh" >/dev/null; fi'
 
 # esbuild bundles of the TypeScript helpers, plain JS for the server (no src/, no tsx there).
