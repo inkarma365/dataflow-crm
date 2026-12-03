@@ -6,6 +6,7 @@ import {
   primaryKey,
   sqliteTable,
   text,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 export const STATUSES = [
@@ -277,6 +278,41 @@ export const eventAssignee = sqliteTable(
     userId: text("userId").notNull(),
   },
   (t) => [primaryKey({ columns: [t.eventId, t.userId] })],
+);
+
+/**
+ * To-do item (Task 15b): linked to a job or a free reminder (`jobId` null). `dueDate` is a Rome
+ * calendar day `YYYY-MM-DD`. Open while `doneAt` is null.
+ */
+export const task = sqliteTable(
+  "task",
+  {
+    id: text("id").primaryKey(),
+    title: text("title").notNull(),
+    jobId: text("jobId").references(() => job.id, { onDelete: "cascade" }),
+    assigneeId: text("assigneeId").notNull(),
+    createdById: text("createdById").notNull(),
+    dueDate: text("dueDate"),
+    doneAt: ts("doneAt"),
+    doneById: text("doneById"),
+    createdAt: ts("createdAt").notNull(),
+  },
+  (t) => [index("task_assignee_done_idx").on(t.assigneeId, t.doneAt), index("task_jobId_idx").on(t.jobId)],
+);
+
+export const TODO_PIN_KINDS = ["job", "task"] as const;
+
+/** Items a user pinned to the top of their home list, in `position` order. */
+export const todoPin = sqliteTable(
+  "todo_pin",
+  {
+    id: text("id").primaryKey(),
+    userId: text("userId").notNull(),
+    kind: text("kind", { enum: TODO_PIN_KINDS }).notNull(),
+    refId: text("refId").notNull(),
+    position: integer("position").notNull(),
+  },
+  (t) => [uniqueIndex("todo_pin_user_kind_ref_uq").on(t.userId, t.kind, t.refId)],
 );
 
 export const assignmentRule = sqliteTable("assignment_rule", {

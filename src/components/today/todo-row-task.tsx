@@ -1,0 +1,94 @@
+"use client";
+
+import Link from "next/link";
+import { useId, useState, useTransition } from "react";
+import { toast } from "sonner";
+import { completeTaskAction, reopenTaskAction } from "@/app/(app)/todo/actions";
+import { UrgencyBadge } from "@/components/job/status-badge";
+import { WS_DOT } from "@/components/shell/nav-items";
+import { Checkbox } from "@/components/ui/checkbox";
+import type { Ranked, TodoTask } from "@/domain/priority";
+import { useHydrated } from "@/hooks/use-hydrated";
+import { cn } from "@/lib/utils";
+import { RowMenu, type PinPlace } from "./row-menu";
+import { Reasons } from "./todo-row-job";
+
+/** Checkbox wrapper: the box stays 16 px, the tap area is 44 px. */
+export const CHECK_HIT = "flex size-11 shrink-0 items-center justify-center md:size-9";
+
+/**
+ * Completes a task with an "Annulla" toast. Returns the optimistic checked state and the toggle:
+ * the row shows as done at once; the server refresh then removes it (or brings it back on undo).
+ */
+export function useCompleteTask(id: string, title: string) {
+  const [done, setDone] = useState(false);
+  const [pending, start] = useTransition();
+  function complete() {
+    setDone(true);
+    start(async () => {
+      const r = await completeTaskAction(id);
+      if (!r.ok) {
+        setDone(false);
+        toast.error(r.error);
+        return;
+      }
+      toast.success("Attività completata", {
+        description: title,
+        duration: 8000, // time to reach "Annulla"
+        action: {
+          label: "Annulla",
+          onClick: async () => {
+            setDone(false);
+            const u = await reopenTaskAction(id);
+            if (!u.ok) toast.error(u.error);
+          },
+        },
+      });
+    });
+  }
+  return { done, pending, complete };
+}
+
+/** One of my tasks in the home list: checkbox (labelled by the title), job, due date, "⋯". */
+export function TodoRowTask({ item, pin }: { item: Ranked<TodoTask>; pin: PinPlace | null }) {
+  const id = useId();
+  const hydrated = useHydrated();
+  const { done, pending, complete } = useCompleteTask(item.id, item.title);
+  return (
+    <li className={cn("transition-opacity", done && "opacity-60")}>
+      <div className="flex items-start gap-1 py-1.5 pr-1 pl-1 md:pl-2">
+        <span className={CHECK_HIT}>
+          <Checkbox
+            id={id}
+            checked={done}
+            disabled={!hydrated || done || pending}
+            onCheckedChange={(v) => v === true && complete()}
+            className="size-5 rounded-full"
+          />
+        </span>
+        <div className="min-w-0 flex-1 space-y-1 py-2">
+          <label htmlFor={id} className={cn("block text-sm leading-snug font-medium break-words", done && "text-muted-foreground line-through")}>
+            {item.title}
+          </label>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            {item.job ? (
+              <Link
+                href={`/pratiche/${item.job.id}`}
+                className="-my-3 inline-flex min-h-11 items-center gap-1.5 font-mono font-medium text-foreground/80 underline-offset-4 hover:underline md:my-0 md:min-h-0"
+              >
+                <span className={cn("size-2 rounded-full", WS_DOT[item.job.workspace])} aria-hidden />
+                {item.job.code}
+              </Link>
+            ) : (
+              <span>Promemoria</span>
+            )}
+            <UrgencyBadge urgency={item.urgency} hideStandard />
+            <Reasons reasons={item.reasons} />
+            {item.assignedBy && <span>da {item.assignedBy}</span>}
+          </div>
+        </div>
+        <RowMenu label={item.title} kind="task" refId={item.id} pin={pin} canDelete disabled={done} />
+      </div>
+    </li>
+  );
+}

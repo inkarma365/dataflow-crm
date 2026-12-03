@@ -1,0 +1,194 @@
+import { expect, test, type Browser, type Page } from "@playwright/test";
+import { ADMIN, OPERATOR, createJobViaIntake, login, uid, type Created } from "./helpers";
+
+const OPERATOR_NAME = "Operatore Test";
+const ADMIN_NAME = "Admin Test";
+
+async function hydrated(page: Page) {
+  await expect(page.locator("[data-hydrated=true]").first()).toBeAttached({ timeout: 30_000 });
+}
+
+async function openHome(page: Page) {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "Oggi" })).toBeVisible();
+  await hydrated(page);
+}
+
+const section = (page: Page, name: string | RegExp) =>
+  typeof name === "string" ? page.getByRole("region", { name, exact: true }) : page.getByRole("region", { name });
+
+/** "+ Attività" on the home: fills the dialog and saves. */
+async function addTaskFromHome(page: Page, o: { title: string; due?: "Oggi" | "Domani"; job?: Created; assignee?: string }) {
+  await page.getByRole("button", { name: "Nuova attività" }).click();
+  const dialog = page.getByRole("dialog", { name: "Nuova attività" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Cosa c'è da fare").fill(o.title);
+  if (o.due) await dialog.getByRole("radio", { name: o.due }).click();
+  if (o.job) {
+    await dialog.getByLabel("Pratica (facoltativa)").fill(o.job.code);
+    await dialog.getByRole("button", { name: new RegExp(o.job.code) }).click();
+    await expect(dialog.getByTestId("task-job")).toContainText(o.job.code);
+  }
+  if (o.assignee) {
+    await dialog.getByRole("combobox", { name: "Per chi" }).click();
+    await page.getByRole("option", { name: o.assignee }).click();
+  }
+  await dialog.getByRole("button", { name: "Aggiungi" }).click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+}
+
+/** The "⋯" menu of a home row. */
+async function rowMenu(page: Page, label: string, item: string) {
+  await page.getByRole("button", { name: `Azioni per ${label}` }).click();
+  await page.getByRole("menuitem", { name: item }).click();
+}
+
+test.beforeEach(() => {
+  test.slow(); // intake + server actions + RSC refresh; WebKit emulation on this machine is slow
+});
+
+test("the operator adds a task for today, finds it in Da fare and completes it; the job timeline records it", async ({ page }) => {
+  await login(page, OPERATOR);
+  const job = await createJobViaIntake(page);
+  const title = `Ordinare testina ${uid()}`;
+  await openHome(page);
+  await addTaskFromHome(page, { title, due: "Oggi", job });
+
+  const todo = section(page, "Da fare");
+  const box = todo.getByRole("checkbox", { name: title });
+  await expect(box).toBeVisible({ timeout: 20_000 });
+  const row = todo.getByRole("listitem").filter({ hasText: title });
+  await expect(row).toContainText("Scade oggi");
+  await expect(row).toContainText(job.code);
+
+  await box.click();
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Attività completata" });
+  await expect(toast).toBeVisible();
+  await expect(toast.getByRole("button", { name: "Annulla" })).toBeVisible();
+  await expect(todo.getByRole("checkbox", { name: title })).toHaveCount(0, { timeout: 20_000 });
+
+  await page.goto(job.url);
+  const timeline = page.getByRole("list", { name: "Cronologia" });
+  await expect(timeline).toContainText(`Attività completata: ${title} (${OPERATOR_NAME})`);
+  // the job's "Attività" card lists it among the completed ones
+  await expect(section(page, "Attività").getByRole("checkbox", { name: title })).toBeChecked();
+});
+
+test("Annulla in the toast reopens the task", async ({ page }) => {
+  await login(page, OPERATOR);
+  const title = `Richiamare fornitore ${uid()}`;
+  await openHome(page);
+  await addTaskFromHome(page, { title, due: "Domani" });
+  const todo = section(page, "Da fare");
+  await expect(todo.getByRole("listitem").filter({ hasText: title })).toContainText("Scade domani", { timeout: 20_000 });
+  // one toast at a time: the stacked "aggiunta" one can push the next out of reach on small screens
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 15_000 });
+  await todo.getByRole("checkbox", { name: title }).click();
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Attività completata" });
+  await toast.getByRole("button", { name: "Annulla" }).click();
+  await expect(todo.getByRole("checkbox", { name: title })).not.toBeChecked({ timeout: 20_000 });
+  await page.reload();
+  await expect(section(page, "Da fare").getByRole("checkbox", { name: title })).toBeVisible();
+  // tidy up
+  await hydrated(page);
+  await rowMenu(page, title, "Elimina");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Elimina" }).click();
+  await expect(section(page, "Da fare").getByRole("checkbox", { name: title })).toHaveCount(0, { timeout: 20_000 });
+});
+
+test("Fissa in cima moves jobs to In cima; the order survives a reload", async ({ page }) => {
+  await login(page, OPERATOR);
+  const a = await createJobViaIntake(page);
+  const b = await createJobViaIntake(page);
+  await openHome(page);
+  const pinned = section(page, "In cima");
+  for (const j of [a, b]) {
+    await expect(section(page, "Da fare").getByRole("link", { name: new RegExp(j.code) })).toBeVisible();
+    await rowMenu(page, j.code, "Fissa in cima");
+    await expect(pinned.getByRole("link", { name: new RegExp(j.code) })).toBeVisible({ timeout: 20_000 });
+  }
+  await expect(section(page, "Da fare").getByRole("link", { name: new RegExp(a.code) })).toHaveCount(0);
+  const order = async () =>
+    (await pinned.getByRole("link").allTextContents()).map((t) => t.match(/R[DE]-\d{4}-\d+/)?.[0]).filter((c) => c === a.code || c === b.code);
+  await expect.poll(order).toEqual([a.code, b.code]);
+
+  await rowMenu(page, b.code, "Sposta su");
+  await expect.poll(order, { timeout: 20_000 }).toEqual([b.code, a.code]);
+  await page.reload();
+  await hydrated(page);
+  await expect.poll(order).toEqual([b.code, a.code]);
+
+  // unpin: back to Da fare
+  for (const j of [a, b]) {
+    await rowMenu(page, j.code, "Togli dalla cima");
+    await expect(section(page, "Da fare").getByRole("link", { name: new RegExp(j.code) })).toBeVisible({ timeout: 20_000 });
+  }
+});
+
+test("a job in Preventivo inviato shows under In attesa del cliente", async ({ page }) => {
+  await login(page, ADMIN);
+  const job = await createJobViaIntake(page);
+  await hydrated(page);
+  const card = page.getByRole("region", { name: "Preventivo" });
+  await card.getByRole("button", { name: "Invia preventivo" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Importo").fill("180");
+  await dialog.getByLabel("Descrizione").fill("Sostituzione testine e recupero");
+  await dialog.getByRole("button", { name: "Invia preventivo" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId("job-status")).toHaveText("Preventivo inviato");
+
+  await openHome(page);
+  await expect(section(page, "Da fare").getByRole("link", { name: new RegExp(job.code) })).toHaveCount(0);
+  const waiting = section(page, /^In attesa del cliente/);
+  const toggle = waiting.getByRole("button", { name: /^In attesa del cliente \(\d+\)/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false"); // closed by default
+  await toggle.click();
+  const row = waiting.getByRole("listitem").filter({ hasText: job.code });
+  await expect(row).toContainText("Preventivo inviato da oggi");
+  await expect(row.getByRole("link", { name: "Sollecita su WhatsApp" })).toHaveAttribute("href", /^https:\/\/wa\.me\//);
+});
+
+test("the admin assigns a task to the operator, who sees it on their home", async ({ page, browser }: { page: Page; browser: Browser }) => {
+  await login(page, ADMIN);
+  const title = `Preparare preventivo RAID ${uid()}`;
+  await openHome(page);
+  await addTaskFromHome(page, { title, assignee: OPERATOR_NAME });
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: `Attività assegnata a ${OPERATOR_NAME}` })).toBeVisible();
+  // not in the admin's own list
+  await expect(section(page, "Da fare").getByRole("checkbox", { name: title })).toHaveCount(0);
+
+  const ctx = await browser.newContext();
+  const op = await ctx.newPage();
+  await login(op, OPERATOR);
+  const row = section(op, "Da fare").getByRole("listitem").filter({ hasText: title });
+  await expect(row).toBeVisible();
+  await expect(row).toContainText(`da ${ADMIN_NAME}`);
+  await ctx.close();
+});
+
+test("the job page Attività card adds a task for someone, read-only once the job is closed", async ({ page }) => {
+  await login(page, ADMIN);
+  await createJobViaIntake(page);
+  await hydrated(page);
+  const card = section(page, "Attività");
+  const title = `Ordinare PCB donatrice ${uid()}`;
+  await card.getByLabel("Nuova attività").fill(title);
+  await card.getByRole("radio", { name: "Domani" }).click();
+  await card.getByRole("combobox", { name: "Per chi" }).click();
+  await page.getByRole("option", { name: OPERATOR_NAME }).click();
+  await card.getByRole("button", { name: "Aggiungi attività" }).click();
+  const box = card.getByRole("checkbox", { name: title });
+  await expect(box).toBeVisible({ timeout: 20_000 });
+  await expect(card.getByRole("listitem").filter({ hasText: title })).toContainText(OPERATOR_NAME);
+
+  // close the job: the card turns read-only
+  const header = page.getByRole("region", { name: "Intestazione pratica" });
+  await header.getByRole("button", { name: "Cambia stato" }).click();
+  await page.getByRole("menuitem", { name: "Annullato" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Conferma" }).click();
+  await expect(page.getByTestId("job-status")).toHaveText("Annullato");
+  await expect(card.getByRole("checkbox", { name: title })).toBeDisabled({ timeout: 20_000 });
+  await expect(card.getByLabel("Nuova attività")).toHaveCount(0);
+  await expect(card).toContainText("Pratica chiusa");
+});

@@ -1,0 +1,182 @@
+import { describe, expect, it } from "vitest";
+import { rankTodo, type Pin, type TodoJob, type TodoTask } from "@/domain/priority";
+
+const NOW = new Date("2026-12-02T09:00:00Z"); // Wed 2 Dec 2026, 10:00 in Rome
+
+let seq = 0;
+function job(o: Partial<TodoJob> = {}): TodoJob {
+  seq++;
+  return {
+    kind: "job",
+    id: `j${seq}`,
+    code: `RD-2026-${String(seq).padStart(4, "0")}`,
+    workspace: "rd",
+    status: "in_diagnosi",
+    urgency: "standard",
+    statusChangedAt: NOW,
+    dueDay: null,
+    customer: "Mario R.",
+    devices: "HDD WD Blue",
+    next: "preventivo_inviato",
+    openTasks: 0,
+    ...o,
+  };
+}
+
+function task(o: Partial<TodoTask> = {}): TodoTask {
+  seq++;
+  return {
+    kind: "task",
+    id: `t${seq}`,
+    title: `Attività ${seq}`,
+    dueDate: null,
+    createdAt: NOW,
+    createdById: "u1",
+    assigneeId: "u1",
+    assignedBy: null,
+    job: null,
+    ...o,
+  };
+}
+
+const ids = (xs: { id: string }[]) => xs.map((x) => x.id);
+const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000);
+
+describe("rankTodo", () => {
+  it("puts an emergency before a standard job", () => {
+    const std = job({ statusChangedAt: daysAgo(10) });
+    const emg = job({ urgency: "emergenza" });
+    const r = rankTodo([std, emg], [], NOW);
+    expect(ids(r.todo)).toEqual([emg.id, std.id]);
+    expect(r.todo[0].score).toBe(100);
+    expect(r.todo[0].reasons).toEqual(["Emergenza"]);
+  });
+
+  it("scores priorità +50", () => {
+    const r = rankTodo([job({ urgency: "priorita" })], [], NOW);
+    expect(r.todo[0].score).toBe(50);
+    expect(r.todo[0].reasons).toEqual(["Priorità"]);
+  });
+
+  it("puts an overdue item before one due today, and today before tomorrow", () => {
+    const tomorrow = task({ dueDate: "2026-12-03" });
+    const today = task({ dueDate: "2026-12-02" });
+    const overdue = task({ dueDate: "2026-11-30" });
+    const none = task();
+    const r = rankTodo([none, tomorrow, today, overdue], [], NOW);
+    expect(ids(r.todo)).toEqual([overdue.id, today.id, tomorrow.id, none.id]);
+    expect(r.todo.map((x) => x.score)).toEqual([80, 60, 30, 0]);
+    expect(r.todo.map((x) => x.reasons)).toEqual([["Scaduta da 2 gg"], ["Scade oggi"], ["Scade domani"], []]);
+  });
+
+  it("uses the job due day (its linked event) the same way", () => {
+    const j = job({ dueDay: "2026-12-01" });
+    const r = rankTodo([j], [], NOW);
+    expect(r.todo[0].score).toBe(80);
+    expect(r.todo[0].reasons).toEqual(["Scaduta da 1 giorno"]);
+  });
+
+  it("adds +2 per Rome calendar day since the last status change, at most +30", () => {
+    // 2026-11-27T23:30Z is 28 Nov in Rome: 4 calendar days before 2 Dec, not 4.4 × 24h
+    const four = job({ statusChangedAt: new Date("2026-11-27T23:30:00Z") });
+    const old = job({ statusChangedAt: daysAgo(40) });
+    const r = rankTodo([four, old], [], NOW);
+    expect(r.todo.find((x) => x.id === four.id)!.score).toBe(8);
+    expect(r.todo.find((x) => x.id === four.id)!.reasons).toEqual(["Ferma da 4 gg"]);
+    expect(r.todo.find((x) => x.id === old.id)!.score).toBe(30);
+    expect(r.todo.find((x) => x.id === old.id)!.reasons).toEqual(["Ferma da 40 gg"]);
+  });
+
+  it("ages tasks from their creation", () => {
+    const t = task({ createdAt: daysAgo(3) });
+    const r = rankTodo([t], [], NOW);
+    expect(r.todo[0].score).toBe(6);
+    expect(r.todo[0].reasons).toEqual(["Aperta da 3 gg"]);
+  });
+
+  it("breaks ties with the item waiting longest", () => {
+    // same score: both emergencies, no due date, age capped at +30
+    const newer = job({ urgency: "emergenza", statusChangedAt: daysAgo(20) });
+    const older = job({ urgency: "emergenza", statusChangedAt: daysAgo(25) });
+    const r = rankTodo([newer, older], [], NOW);
+    expect(r.todo[0].score).toBe(r.todo[1].score);
+    expect(ids(r.todo)).toEqual([older.id, newer.id]);
+  });
+
+  it("keeps pinned items on top in the order of position, ignoring pins without an item", () => {
+    const a = job({ urgency: "emergenza" });
+    const b = job();
+    const c = task();
+    const pins: Pin[] = [
+      { id: "p1", kind: "task", refId: c.id, position: 2 },
+      { id: "p2", kind: "job", refId: b.id, position: 1 },
+      { id: "p3", kind: "job", refId: "gone", position: 0 },
+      // same id, other kind: not a match
+      { id: "p4", kind: "task", refId: a.id, position: 3 },
+    ];
+    const r = rankTodo([a, b, c], pins, NOW);
+    expect(ids(r.pinned)).toEqual([b.id, c.id]);
+    expect(r.pinned.map((x) => x.pinId)).toEqual(["p2", "p1"]);
+    expect(ids(r.todo)).toEqual([a.id]);
+    expect(r.todo[0].pinId).toBeNull();
+  });
+
+  it("sends preventivo_inviato and pronto jobs to waiting, longest wait first", () => {
+    const quote = job({ status: "preventivo_inviato", statusChangedAt: daysAgo(2) });
+    const ready = job({ status: "pronto", statusChangedAt: daysAgo(6), urgency: "emergenza" });
+    const work = job({ status: "in_lavorazione" });
+    const r = rankTodo([quote, work, ready], [], NOW);
+    expect(ids(r.todo)).toEqual([work.id]);
+    expect(ids(r.waiting)).toEqual([ready.id, quote.id]);
+    expect(r.waiting.map((x) => x.reasons)).toEqual([["Pronto da 6 gg"], ["Preventivo inviato da 2 gg"]]);
+  });
+
+  it("a pinned waiting job stays pinned", () => {
+    const quote = job({ status: "preventivo_inviato" });
+    const r = rankTodo([quote], [{ id: "p", kind: "job", refId: quote.id, position: 0 }], NOW);
+    expect(ids(r.pinned)).toEqual([quote.id]);
+    expect(r.waiting).toEqual([]);
+  });
+
+  it("counts calendar days in Europe/Rome: 2026-12-02T23:30Z is 3 December", () => {
+    const late = new Date("2026-12-02T23:30:00Z");
+    const t = task({ dueDate: "2026-12-03", createdAt: late });
+    const r = rankTodo([t], [], late);
+    expect(r.todo[0].reasons).toEqual(["Scade oggi"]);
+    expect(r.todo[0].score).toBe(60);
+    const before = rankTodo([t], [], new Date("2026-12-02T22:30:00Z")); // 23:30 on 2 Dec in Rome
+    expect(before.todo[0].reasons).toEqual(["Scade domani"]);
+  });
+
+  it("a task linked to an emergency job inherits +100", () => {
+    const t = task({ job: { id: "jx", code: "RD-2026-0099", workspace: "rd", urgency: "emergenza" }, dueDate: "2026-12-02" });
+    const std = job({ dueDay: "2026-12-01", statusChangedAt: daysAgo(3) });
+    const r = rankTodo([std, t], [], NOW);
+    expect(ids(r.todo)).toEqual([t.id, std.id]);
+    expect(r.todo[0].score).toBe(160);
+    expect(r.todo[0].reasons).toEqual(["Emergenza", "Scade oggi"]);
+    expect(r.todo[0].urgency).toBe("emergenza");
+  });
+
+  it("writes the reasons in Italian, urgency first, then due date, then age", () => {
+    const j = job({ urgency: "emergenza", dueDay: "2026-11-30", statusChangedAt: daysAgo(5) });
+    const r = rankTodo([j], [], NOW);
+    expect(r.todo[0].reasons).toEqual(["Emergenza", "Scaduta da 2 gg", "Ferma da 5 gg"]);
+    expect(r.todo[0].score).toBe(100 + 80 + 10);
+  });
+
+  it("flags overdue, due today and emergency items as alerts (app badge)", () => {
+    const r = rankTodo(
+      [
+        job({ urgency: "emergenza" }),
+        task({ dueDate: "2026-12-02" }),
+        task({ dueDate: "2026-11-01" }),
+        task({ dueDate: "2026-12-03" }),
+        job({ urgency: "priorita", statusChangedAt: daysAgo(30) }),
+      ],
+      [],
+      NOW,
+    );
+    expect(r.todo.filter((x) => x.alert)).toHaveLength(3);
+  });
+});

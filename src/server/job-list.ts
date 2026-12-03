@@ -26,6 +26,8 @@ export type JobListRow = {
   workspace: Workspace;
   customerId: string;
   customerName: string;
+  /** The customer's raw fields (short forms such as "Mario R." on the home list). */
+  customer: { kind: "privato" | "azienda"; name: string; companyName: string | null };
   devices: string;
   status: Status;
   urgency: Urgency;
@@ -89,6 +91,7 @@ export function listJobs(db: Db, f: JobListFilter, limit = LIST_LIMIT): JobListR
       customerId: job.customerId,
       customerName: customer.name,
       companyName: customer.companyName,
+      customerKind: customer.kind,
       status: job.status,
       urgency: job.urgency,
       createdAt: job.createdAt,
@@ -116,9 +119,10 @@ export function listJobs(db: Db, f: JobListFilter, limit = LIST_LIMIT): JobListR
     .where(inArray(jobAssignee.jobId, ids))
     .orderBy(asc(user.name))
     .all();
-  return rows.map(({ companyName, ...r }) => ({
+  return rows.map(({ companyName, customerKind, ...r }) => ({
     ...r,
     customerName: companyName ? `${companyName} · ${r.customerName}` : r.customerName,
+    customer: { kind: customerKind, name: r.customerName, companyName },
     devices: describeDevices(devs.filter((d) => d.jobId === r.id)),
     assignees: assignees.filter((a) => a.jobId === r.id).map(({ id, name }) => ({ id, name })),
   }));
