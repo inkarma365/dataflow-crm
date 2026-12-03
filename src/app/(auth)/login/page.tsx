@@ -68,6 +68,10 @@ export default function LoginPage() {
                 name="email"
                 type="email"
                 autoComplete="username"
+                inputMode="email"
+                autoCapitalize="none"
+                spellCheck={false}
+                enterKeyHint="next"
                 required
                 className="h-11"
               />
@@ -79,6 +83,7 @@ export default function LoginPage() {
                 name="password"
                 type="password"
                 autoComplete="current-password"
+                enterKeyHint="go"
                 required
                 className="h-11"
               />

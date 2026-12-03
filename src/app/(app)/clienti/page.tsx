@@ -1,4 +1,4 @@
-import { Search } from "lucide-react";
+import { Search, Users } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/shell/page-header";
@@ -43,6 +43,7 @@ export default async function ClientiPage({ searchParams }: { searchParams: Prom
           placeholder="Nome, email o telefono"
           className="h-11 md:h-9"
           autoComplete="off"
+          enterKeyHint="search"
         />
         <Button type="submit" variant="outline" className="h-11 md:h-9">
           <Search aria-hidden />
@@ -58,7 +59,15 @@ export default async function ClientiPage({ searchParams }: { searchParams: Prom
         </p>
       )}
       {rows.length === 0 ? (
-        !q && <p className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">Nessun cliente ancora.</p>
+        !q && (
+          <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed px-6 py-10 text-center">
+            <span className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+              <Users className="size-6" aria-hidden />
+            </span>
+            <p className="font-medium">Nessun cliente ancora</p>
+            <p className="max-w-xs text-sm text-muted-foreground">I clienti si creano dalla nuova presa in carico.</p>
+          </div>
+        )
       ) : (
         <>
           <ul className="divide-y rounded-lg border md:hidden">

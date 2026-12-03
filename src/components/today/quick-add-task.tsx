@@ -208,6 +208,7 @@ function JobPicker({ value, onChange, disabled }: { value: PickedJob | null; onC
           onChange={(e) => setQ(e.target.value)}
           placeholder="Codice, cliente o seriale"
           autoComplete="off"
+          enterKeyHint="search"
           className="h-11 pl-9 md:h-9"
           disabled={disabled}
         />
@@ -333,6 +334,7 @@ function TaskForm({ users, meId, onDone }: { users: TaskUser[]; meId: string; on
           value={title}
           maxLength={TASK_TITLE_MAX}
           autoComplete="off"
+          enterKeyHint="done"
           placeholder="Es. Ordinare testina, richiamare il cliente…"
           onChange={(e) => setTitle(e.target.value)}
           aria-invalid={error && !title.trim() ? true : undefined}

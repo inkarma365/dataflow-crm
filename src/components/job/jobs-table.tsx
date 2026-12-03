@@ -1,3 +1,4 @@
+import { Inbox } from "lucide-react";
 import Link from "next/link";
 import { WS_DOT } from "@/components/shell/nav-items";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -55,7 +56,14 @@ export function JobsTable({
 }) {
   const now = new Date();
   if (rows.length === 0) {
-    return <p className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">{empty}</p>;
+    return (
+      <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed px-6 py-10 text-center">
+        <span className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <Inbox className="size-6" aria-hidden />
+        </span>
+        <p className="text-sm text-muted-foreground">{empty}</p>
+      </div>
+    );
   }
   return (
     <>
