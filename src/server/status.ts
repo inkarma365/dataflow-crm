@@ -9,6 +9,7 @@ import { renderTemplate } from "@/domain/templates";
 import { formatEuro } from "@/lib/format";
 import type { Deps } from "@/server/deps";
 import { UserError } from "@/server/errors";
+import { removeFutureJobEvents } from "@/server/event-cleanup";
 import { getSettings } from "@/server/settings";
 
 export type EmailStatus = (typeof EMAIL_STATUSES)[number];
@@ -61,6 +62,9 @@ const inputSchema = z.object({
   emailOverride: z.object({ subject: z.string(), body: z.string() }).optional(),
   allowSame: z.boolean().optional(),
 });
+
+/** Author of system notes written for a customer-made change (same value as signature.ts CUSTOMER_ACTOR). */
+const CUSTOMER_NOTE_AUTHOR = "cliente";
 
 export const STALE_STATUS = "La pratica è stata aggiornata da un altro utente: ricarica la pagina";
 
@@ -174,6 +178,8 @@ export async function changeStatus(db: Db, rawInput: ChangeStatusInput, deps: De
       })
       .where(eq(job.id, input.jobId))
       .run();
+    // closed: future appointments go (calendar and phone feeds), with a timeline note
+    if (isTerminal(input.to)) removeFutureJobEvents(tx as unknown as Db, input.jobId, now, input.byUserId ?? CUSTOMER_NOTE_AUTHOR);
     const ev = tx
       .insert(statusEvent)
       .values({
