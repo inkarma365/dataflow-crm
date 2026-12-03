@@ -2,8 +2,10 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { JobEventsList, JobEventsProvider } from "@/components/calendar/job-events";
+import { AssigneesCard } from "@/components/job/assignees-card";
 import { DevicesCard } from "@/components/job/devices";
 import { DocumentsCard, PrintPrompt } from "@/components/job/documents";
+import { EditJobDialog } from "@/components/job/edit-job-dialog";
 import { JobHeader } from "@/components/job/header";
 import { LinkedJobs } from "@/components/job/linked-jobs";
 import { NoteComposer } from "@/components/job/notes";
@@ -19,6 +21,7 @@ import { romeDateKey } from "@/domain/rome-time";
 import { isTerminal } from "@/domain/status";
 import { requireUser } from "@/lib/session";
 import { getDeps } from "@/server/deps";
+import { assignableUsers, linkCandidates, loadEditableJob } from "@/server/job-edit";
 import { loadJobPage, type JobPageData } from "@/server/job-page";
 
 export const metadata: Metadata = { title: "Pratica · Dataflow CRM" };
@@ -104,6 +107,10 @@ export default async function PraticaPage({
   const data = loadJobPage(getDb(), id, getDeps().baseUrl);
   if (!data) notFound();
   const { job } = data;
+  // Task 12b (I4): "Modifica pratica" and "Assegnatari", read-only once the job is closed
+  const db = getDb();
+  const closed = isTerminal(job.status);
+  const editable = closed ? null : loadEditableJob(db, job.id);
 
   return (
     <JobEventsProvider
@@ -124,7 +131,10 @@ export default async function PraticaPage({
           <Section title={data.devices.length > 1 ? `Dispositivi (${data.devices.length})` : "Dispositivo"}>
             <DevicesCard devices={data.devices} />
           </Section>
-          <Section title="Problema">
+          <Section
+            title="Problema"
+            action={editable && <EditJobDialog job={editable} deviceType={data.devices[0]?.type ?? null} candidates={linkCandidates(db, job.id)} />}
+          >
             <ProblemCard data={data} />
           </Section>
 
@@ -150,12 +160,8 @@ export default async function PraticaPage({
         </div>
 
         <aside className="min-w-0 space-y-4">
-          <Section title="Assegnata a">
-            {data.assignees.length ? (
-              <p className="text-sm">{data.assignees.map((a) => a.name).join(", ")}</p>
-            ) : (
-              <p className="text-sm text-muted-foreground">Nessuno</p>
-            )}
+          <Section title="Assegnatari">
+            <AssigneesCard jobId={job.id} assignees={data.assignees} users={closed ? [] : assignableUsers(db)} closed={closed} />
           </Section>
 
           <Section title="Appuntamenti">
@@ -176,6 +182,7 @@ export default async function PraticaPage({
               customerEmail={data.customer.email}
               closed={isTerminal(job.status)}
               autoOpen={firma === "1"}
+              updatedAt={job.updatedAt.getTime()}
             />
           </Section>
 

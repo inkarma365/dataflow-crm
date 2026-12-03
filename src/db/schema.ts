@@ -100,7 +100,15 @@ export type JobSignature = {
    * then answers "already signed" instead of "not found". Never the token itself.
    */
   linkHash?: string;
+  /**
+   * The conditions text the customer agreed to, as shown at signing time (rendered with the custody /
+   * work-copy days). A signed receipt prints this, not the current settings. Absent on signatures
+   * recorded before Task 12b.
+   */
+  conditionsSnapshot?: ConditionsSnapshot;
 };
+/** Conditions as signed: workspace, rendered text, its sha256 (hex) and the time of the snapshot (epoch ms). */
+export type ConditionsSnapshot = { workspace: "rd" | "re"; text: string; hash: string; at: number };
 export const QUOTE_RESPONSE_CHANNELS = ["link", "telefono", "email", "di_persona"] as const;
 /** The customer's answer to quote `version` (JSON column: adding fields needs no migration). */
 export type QuoteResponse = {

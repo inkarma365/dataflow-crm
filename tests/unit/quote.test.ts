@@ -8,7 +8,6 @@ import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
 import { job, note, statusEvent, user } from "@/db/schema";
 import { parseEuro } from "@/domain/money";
-import { clientIp } from "@/lib/client-ip";
 import { createCustomer, type CustomerInput } from "@/server/customers";
 import { UserError } from "@/server/errors";
 import { createJob, intakeInput } from "@/server/jobs";
@@ -207,7 +206,7 @@ describe("sendQuote", () => {
     expect(r.emailStatus).toBe("inviata");
     expect(sent).toHaveLength(1);
     expect(sent[0].subject).toBe(`Preventivo pratica ${s.job.code} — Dataflow`);
-    expect(sent[0].text).toMatch(/1234,50\s€/); // it-IT does not group 4-digit amounts
+    expect(sent[0].text).toMatch(/1\.234,50\s€/); // thousands always grouped (formatEuro useGrouping "always")
     expect(sent[0].text).toContain(`http://localhost:3000/s/${s.job.publicToken}`);
     expect(sent[0].text).toContain("Sostituzione PCB e clonazione");
     expect(sent[0].text).not.toContain("pin-4321");
@@ -315,15 +314,7 @@ describe("parseEuro", () => {
   it.each(["", "abc", "12,345", "1,2,3", "-5", "1.25.0", "12.345.67"])("%s → null", (s) => expect(parseEuro(s)).toBeNull());
 });
 
-describe("clientIp", () => {
-  const h = (o: Record<string, string>) => new Headers(o);
-  it("first x-forwarded-for entry (nginx), then x-real-ip, else null", () => {
-    expect(clientIp(h({ "x-forwarded-for": "203.0.113.7, 10.0.0.1", "x-real-ip": "10.0.0.1" }))).toBe("203.0.113.7");
-    expect(clientIp(h({ "x-real-ip": "198.51.100.2" }))).toBe("198.51.100.2");
-    expect(clientIp(h({ "x-forwarded-for": " , 1.2.3.4", "x-real-ip": "198.51.100.2" }))).toBe("198.51.100.2");
-    expect(clientIp(h({}))).toBeNull();
-  });
-});
+// clientIp: tests/unit/security.test.ts (the spoofed leftmost x-forwarded-for entry is ignored)
 
 describe("fix round 1", () => {
   const notes = (d: ReturnType<typeof createTestDb>, id: string) => d.select().from(note).where(eq(note.jobId, id)).all();

@@ -2,8 +2,10 @@ import { asc, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer, device, job, jobDevice } from "@/db/schema";
 import type { Workspace } from "@/domain/catalog";
+import { phoneDigits } from "@/domain/phone";
 import { normalizeSerial } from "@/domain/serial";
 import type { Status } from "@/domain/status";
+import { customerIdsByPhone } from "@/server/customers";
 import { describeDevices } from "@/server/status";
 
 export type SearchJob = {
@@ -23,12 +25,6 @@ const MAX_CUSTOMERS = 5;
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 const like = (col: SQL | typeof job.code, term: string) => sql`${col} like ${`%${escapeLike(term)}%`} escape '\\'`;
 
-/** Phone column with the usual separators stripped (" +-/.()"). */
-const phoneDigits = [" ", "+", "-", "/", ".", "(", ")"].reduce(
-  (acc, ch) => sql`replace(${acc}, ${ch}, '')`,
-  sql`${customer.phone}`,
-);
-
 /**
  * Global search (⌘K): job code, device serial / printedSerial, customer name, company,
  * email and phone digits (only for phone-like queries with at least 4 digits).
@@ -44,9 +40,9 @@ export function searchAll(db: Db, rawQ: string): SearchResult {
     like(sql`${customer.companyName}`, q),
     like(sql`${customer.email}`, q),
   ];
-  const digits = q.replace(/\D/g, "");
-  if (/^[\d\s+\-/.()]+$/.test(q) && digits.length >= 4) {
-    custConds.push(sql`${phoneDigits} like ${`%${digits}%`}`);
+  if (/^[\d\s+\-/.()]+$/.test(q) && phoneDigits(q).length >= 4) {
+    const ids = customerIdsByPhone(db, q);
+    if (ids.length) custConds.push(inArray(customer.id, ids));
   }
   const custRows = db
     .select({ id: customer.id, name: customer.name })

@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { job, user } from "@/db/schema";
 import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
 import {
@@ -10,6 +11,7 @@ import {
   intakeTarget,
   isDraftEmpty,
   newDevice,
+  newIntakeId,
   parseDraft,
   serializeDraft,
   validateDraft,
@@ -77,6 +79,19 @@ describe("draft (de)serialization", () => {
     clearIntakeDrafts(storage);
     expect([...m.keys()]).toEqual(["sidebar_state"]);
   });
+  it("each draft carries its own intakeId, kept across save and reload", () => {
+    const a = emptyDraft("rd");
+    const b = emptyDraft("rd");
+    expect(a.intakeId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(a.intakeId).not.toBe(b.intakeId);
+    expect(newIntakeId()).not.toBe(newIntakeId());
+    const d = filled();
+    expect(parseDraft(serializeDraft(d, new Date()), "rd")!.draft.intakeId).toBe(d.intakeId);
+    // an old draft without one (or with garbage) gets a fresh id
+    const raw = JSON.parse(serializeDraft(d, new Date()));
+    raw.draft.intakeId = "<script>";
+    expect(parseDraft(JSON.stringify(raw), "rd")!.draft.intakeId).toMatch(/^[0-9a-f-]{36}$/);
+  });
   it("empty draft is empty, a typed serial is not", () => {
     expect(isDraftEmpty(emptyDraft("rd"))).toBe(true);
     expect(isDraftEmpty({ ...emptyDraft("rd"), devices: [{ ...newDevice(), serial: "A" }] })).toBe(false);
@@ -143,6 +158,17 @@ describe("misc helpers", () => {
       ]),
     ).toEqual({ "devices.0.serial": "a", form: "c" });
   });
+  it("intakeInput itself requires a serial on every device (\"0000\" = none)", () => {
+    const base = draftToPayload(filled());
+    for (const serial of ["", "  ", "\u200B"]) {
+      const r = intakeInput.safeParse({ ...base, devices: [{ type: "hdd", serial }] });
+      expect(r.success).toBe(false);
+      expect(fieldErrorsFromIssues(r.error!.issues)).toEqual({ "devices.0.serial": "Il seriale è obbligatorio" });
+    }
+    const missing = intakeInput.safeParse({ ...base, devices: [{ type: "hdd" }] });
+    expect(fieldErrorsFromIssues(missing.error!.issues)).toEqual({ "devices.0.serial": "Il seriale è obbligatorio" });
+    expect(intakeInput.safeParse({ ...base, devices: [{ type: "hdd", serial: "0000" }] }).success).toBe(true);
+  });
   it("zod messages are Italian", () => {
     const r = customerInput.safeParse({ name: "", email: "x" });
     expect(JSON.stringify(r.error?.issues)).toContain("Il nome è obbligatorio");
@@ -168,6 +194,40 @@ describe("submitIntake", () => {
     const r = submitIntake(db, payload(), "print", "u1", deps);
     expect(r).toMatchObject({ ok: true, code: "RD-2026-0001" });
     if (r.ok) expect(r.url).toBe(`/pratiche/${r.jobId}?stampa=1`);
+  });
+  it("a repeated intakeId returns the job already created instead of a second one (M3)", () => {
+    const { db, deps, payload } = setup();
+    db.insert(user).values({ id: "u1", name: "Anna", email: "anna@x.it", role: "user" }).run();
+    const { deps: d2, notified } = testDeps();
+    const id = newIntakeId();
+    const first = submitIntake(db, payload(), "open", "u1", d2, id);
+    const again = submitIntake(db, payload(), "print", "u1", d2, id);
+    expect(first.ok && again.ok).toBe(true);
+    if (!first.ok || !again.ok) return;
+    expect(again.jobId).toBe(first.jobId);
+    expect(again.code).toBe(first.code);
+    expect(again.url).toBe(`/pratiche/${first.jobId}?stampa=1`);
+    expect(db.select().from(job).all()).toHaveLength(1);
+    expect(notified).toHaveLength(1);
+    // another draft is another job
+    const other = submitIntake(db, payload({ devices: [{ ...newDevice(), serial: "OTHER1" }] }), "open", "u1", deps, newIntakeId());
+    expect(other.ok && other.jobId).not.toBe(first.jobId);
+  });
+  it("intakeId memory: per user, expires after ~10 minutes, ignores malformed ids", () => {
+    const { db, payload } = setup();
+    const id = newIntakeId();
+    let now = new Date("2026-12-02T09:00:00Z");
+    const { deps } = testDeps({ now: () => now });
+    const p = (serial: string) => payload({ devices: [{ ...newDevice(), serial }] });
+    const a = submitIntake(db, p("T1"), "open", "u1", deps, id);
+    const otherUser = submitIntake(db, p("T2"), "open", "u2", deps, id);
+    expect(a.ok && otherUser.ok && a.jobId !== otherUser.jobId).toBe(true);
+    now = new Date("2026-12-02T09:11:00Z");
+    const late = submitIntake(db, p("T3"), "open", "u1", deps, id);
+    expect(late.ok && a.ok && late.jobId !== a.jobId).toBe(true);
+    const bad = submitIntake(db, p("T4"), "open", "u1", deps, "x".repeat(500));
+    const bad2 = submitIntake(db, p("T5"), "open", "u1", deps, "x".repeat(500));
+    expect(bad.ok && bad2.ok && bad.jobId !== bad2.jobId).toBe(true);
   });
   it("empty serial and missing customer are field errors", () => {
     const { db, deps, payload } = setup();

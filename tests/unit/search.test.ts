@@ -73,6 +73,25 @@ describe("searchAll", () => {
     expect(searchAll(db, "456").customers).toEqual([]);
   });
 
+  it("matches phones on digits only, whatever the separators and the +39 prefix", () => {
+    const { db, mario, luisa } = setup();
+    const odd = createCustomer(db, { name: "Piero Strani", phone: "(0532) 12\u201334\u00A056 int. 9" });
+    const prefixed = createCustomer(db, { name: "Gino Prefisso", phone: "0039 351 222 3344" });
+    const ids = (q: string) => searchAll(db, q).customers.map((x) => x.id).sort();
+    expect(ids("+39 347 123")).toEqual([mario.id]);
+    expect(ids("+393471234567")).toEqual([mario.id]);
+    expect(ids("0039 347 123 4567")).toEqual([mario.id]);
+    expect(ids("347-123-4567")).toEqual([mario.id]);
+    expect(ids("333 000 1111")).toEqual([luisa.id]);
+    expect(ids("+39 333 000")).toEqual([luisa.id]);
+    expect(ids("0532 123456")).toEqual([odd.id]);
+    expect(ids("+39 0532 1234")).toEqual([odd.id]);
+    expect(ids("351 222 3344")).toEqual([prefixed.id]);
+    expect(ids("+39 351 222")).toEqual([prefixed.id]);
+    // extension digits are not part of the number
+    expect(ids("3456 9")).toEqual([]);
+  });
+
   it("finds by part of the name", () => {
     const { db, luisa, b, c } = setup();
     const r = searchAll(db, "bianc");
@@ -125,6 +144,9 @@ describe("listCustomers", () => {
     expect(l.lastJobAt).toBeInstanceOf(Date);
     expect(l.lastJobAt!.getTime()).toBe(c.createdAt.getTime());
     expect(listCustomers(db, "rossi").map((r) => r.id)).toEqual([mario.id]);
+    // same phone matching as the global search
+    expect(listCustomers(db, "+39 347 123").map((r) => r.id)).toEqual([mario.id]);
+    expect(listCustomers(db, "333-000-1111").map((r) => r.id)).toEqual([luisa.id]);
     const nobody = createCustomer(db, { name: "Senza Pratiche", email: "x@y.it" });
     expect(listCustomers(db, "senza")[0]).toMatchObject({ id: nobody.id, jobCount: 0, openJobs: 0, lastJobAt: null });
   });

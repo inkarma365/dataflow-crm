@@ -1,29 +1,54 @@
 import { getSessionCookie } from "better-auth/cookies";
-import { isPublicPath, publicPostTooLarge } from "@/lib/public-paths";
+import { clientIp, TRUSTED_IP_HEADER } from "@/lib/client-ip";
+import { answersUnauthorizedJson, isPublicPath, publicPostTooLarge } from "@/lib/public-paths";
 import { loginUrl, NEXT_PATH_HEADER } from "@/lib/safe-next";
 import { type NextRequest, NextResponse } from "next/server";
 
 // Optimistic check only: real authorisation is requireUser()/requireAdmin().
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
-  // unauthenticated sign action: refuse oversized bodies before they are read
+  // static files (public/, icons) skip the checks below; any other method still goes through them.
+  // forward(): even here the client-IP header is overwritten or dropped (/api/auth/x.png reaches Better Auth)
+  if ((request.method === "GET" || request.method === "HEAD") && STATIC_FILE.test(pathname)) {
+    return forward(request);
+  }
+  // unauthenticated public actions: refuse oversized bodies before they are read
   if (publicPostTooLarge(request.method, pathname, request.headers.get("content-length"))) {
     return new NextResponse("Richiesta troppo grande", { status: 413 });
   }
   if (isPublicPath(pathname)) {
-    return NextResponse.next();
+    return forward(request);
   }
   // a QR label or a deep link while logged out comes back here after login
   if (!getSessionCookie(request)) {
+    if (answersUnauthorizedJson(request.method, pathname)) {
+      return NextResponse.json({ error: "Non autenticato" }, { status: 401 });
+    }
     return NextResponse.redirect(new URL(loginUrl(pathname + search), request.url));
   }
   // lets requireUser() build the same `next` when the cookie exists but the session is gone
+  return forward(request, { [NEXT_PATH_HEADER]: pathname + search });
+}
+
+/**
+ * Passes the request on with TRUSTED_IP_HEADER set from `clientIp` (the one trusted source chosen by
+ * TRUSTED_PROXY_HOPS), or removed when unknown: a client cannot send its own value to Better Auth.
+ */
+function forward(request: NextRequest, extra: Record<string, string> = {}) {
   const headers = new Headers(request.headers);
-  headers.set(NEXT_PATH_HEADER, pathname + search);
+  const ip = clientIp(request.headers);
+  if (ip) headers.set(TRUSTED_IP_HEADER, ip);
+  else headers.delete(TRUSTED_IP_HEADER);
+  for (const [k, v] of Object.entries(extra)) headers.set(k, v);
   return NextResponse.next({ request: { headers } });
 }
 
+/** A path ending in a file extension (public/ assets). */
+const STATIC_FILE = /\.[a-zA-Z0-9]+$/;
+
 export const config = {
-  // Skip static assets (anything with a file extension) and Next internals.
-  matcher: ["/((?!_next/static|_next/image|.*\\.[a-zA-Z0-9]+$).*)"],
+  // Skip only Next internals. Paths with a file extension are matched too, so a POST to
+  // `/firma/x.png` (which reaches the /firma/[token] action) cannot bypass the body cap or the
+  // session check; GET/HEAD for static files return early above.
+  matcher: ["/((?!_next/static|_next/image).*)"],
 };

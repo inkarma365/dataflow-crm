@@ -6,7 +6,8 @@ import { assignmentRule, customer, device, job, jobAssignee, jobDevice, statusEv
 import { DEVICE_TYPES, WORKSPACES, type Workspace } from "@/domain/catalog";
 import { formatJobCode } from "@/domain/codes";
 import { encryptSecret } from "@/domain/crypto";
-import { matchAssignees, type Rule } from "@/domain/rules";
+import { MSG } from "@/domain/intake";
+import { matchAssignees, matchRuleAssignees, type Rule } from "@/domain/rules";
 import { isNoSerial, normalizeSerial } from "@/domain/serial";
 import { getActiveUserIds } from "@/server/active-users";
 import type { Deps } from "@/server/deps";
@@ -37,11 +38,21 @@ const optText = z
 const WS = ["rd", "re"] as const;
 const URG = ["standard", "priorita", "emergenza"] as const;
 
+/**
+ * An intake row: the serial is mandatory ("0000" = no serial, a DF- code is generated).
+ * The device service alone (resolveDevice) still treats "" as no serial.
+ */
+const intakeRow = intakeDevice.extend({
+  serial: z
+    .string({ error: MSG.serial })
+    .refine((s) => normalizeSerial(s) !== "", MSG.serial),
+});
+
 export const intakeInput = z
   .object({
     workspace: z.enum(WS),
     customerId: z.string({ error: "Seleziona o crea un cliente" }).min(1, "Seleziona o crea un cliente"),
-    devices: z.array(intakeDevice).min(1, "Aggiungi almeno un dispositivo"),
+    devices: z.array(intakeRow).min(1, "Aggiungi almeno un dispositivo"),
     category: optText,
     symptoms: z.array(z.string()).default([]),
     description: z.string().trim().min(3, "Descrivi il problema (almeno 3 caratteri)"),
@@ -115,7 +126,7 @@ function loadRules(db: Db, workspace: Workspace): Rule[] {
     .all();
 }
 
-function jobDeviceTypes(db: Db, jobId: string): string[] {
+export function jobDeviceTypes(db: Db, jobId: string): string[] {
   return db
     .select({ type: device.type })
     .from(jobDevice)
@@ -129,11 +140,14 @@ function jobDeviceTypes(db: Db, jobId: string): string[] {
  * Recompute the assignees of a job from the rules. Existing assignees are kept;
  * only missing ones are added. Returns the newly added user ids. Run it inside
  * a transaction when combined with other writes; call `deps.notify` afterwards.
+ *
+ * `fallbackToAll` (creation only): with no matching rule every active user is assigned.
+ * On later edits a job that matches no rule keeps its current assignees instead.
  */
-export function recomputeAssignees(db: Db, jobId: string): string[] {
+export function recomputeAssignees(db: Db, jobId: string, { fallbackToAll = true } = {}): string[] {
   const j = db.select().from(job).where(eq(job.id, jobId)).get();
   if (!j) throw new Error("Pratica non trovata");
-  const wanted = matchAssignees(
+  const wanted = (fallbackToAll ? matchAssignees : matchRuleAssignees)(
     loadRules(db, j.workspace),
     { workspace: j.workspace, deviceTypes: jobDeviceTypes(db, jobId), category: j.category, urgency: j.urgency },
     getActiveUserIds(db),
@@ -151,6 +165,21 @@ function deviceLabels(types: string[], ws: Workspace): string {
   return [...new Set(types)].map((t) => cat.find((c) => c.key === t)?.label ?? t).join(", ");
 }
 
+/** The one notification for "you were assigned to a job", by the rules or by hand (Task 12b). */
+export function assignmentNotice(
+  j: { id: string; code: string; workspace: Workspace },
+  deviceTypes: string[],
+  customerName: string,
+  userIds: string[],
+): Parameters<Deps["notify"]>[0] {
+  return {
+    userIds,
+    title: `Assegnata pratica ${j.code}`,
+    body: `${deviceLabels(deviceTypes, j.workspace)} · ${customerName}`,
+    url: `/pratiche/${j.id}`,
+  };
+}
+
 /** Fire-and-forget `deps.notify` (never blocks or fails the caller); skipped when nobody is addressed. */
 export function fireNotify(deps: Deps, payload: Parameters<Deps["notify"]>[0]) {
   if (payload.userIds.length === 0) return;
@@ -159,6 +188,28 @@ export function fireNotify(deps: Deps, payload: Parameters<Deps["notify"]>[0]) {
   } catch (e) {
     console.error("[notify] failed", e);
   }
+}
+
+/**
+ * Disk positions for the devices of a new job: an explicit position is kept unless an earlier
+ * device already took it; the others get the lowest free numbers, in order. Never duplicates.
+ */
+function devicePositions(explicit: (number | null | undefined)[]): number[] {
+  const out: (number | null)[] = [];
+  const used = new Set<number>();
+  for (const p of explicit) {
+    if (p != null && !used.has(p)) {
+      used.add(p);
+      out.push(p);
+    } else out.push(null);
+  }
+  let next = 1;
+  return out.map((p) => {
+    if (p != null) return p;
+    while (used.has(next)) next++;
+    used.add(next);
+    return next;
+  });
 }
 
 /** Everything in one transaction; `deps.notify` fires after commit. */
@@ -181,7 +232,6 @@ export function createJob(
 
     const deviceIds: string[] = [];
     const types: string[] = [];
-    const positions: (number | null)[] = [];
     input.devices.forEach((d, i) => {
       try {
         deviceIds.push(resolveDevice(tx, d, now).deviceId);
@@ -190,7 +240,6 @@ export function createJob(
         throw e;
       }
       types.push(d.type);
-      positions.push(d.position ?? i + 1);
     });
     if (new Set(deviceIds).size !== deviceIds.length) {
       throw new IntakeFieldError(null, "Dispositivo ripetuto nella stessa pratica");
@@ -211,7 +260,7 @@ export function createJob(
         symptoms: input.symptoms,
         description: input.description,
         priorityData: rd ? (input.priorityData ?? null) : null,
-        secretEnc: rd && input.secret ? encryptSecret(input.secret, getSecretsKey()) : null,
+        secretEnc: rd && input.secret ? encryptSecret(input.secret, getSecretsKey(), id) : null,
         destinationMedia: rd ? (input.destinationMedia ?? null) : null,
         accessories: input.accessories ?? null,
         visualCondition: input.visualCondition ?? null,
@@ -228,6 +277,7 @@ export function createJob(
       .get();
     if (!row) throw new Error("Creazione pratica fallita");
 
+    const positions = devicePositions(input.devices.map((d) => d.position));
     deviceIds.forEach((deviceId, i) =>
       tx.insert(jobDevice).values({ jobId: id, deviceId, position: positions[i] }).run(),
     );
@@ -278,7 +328,8 @@ const emptyToNull = (v: string | null | undefined) => (v ? v : null);
 
 /**
  * Edit non-device fields. When urgency or category change, assignees are
- * recomputed (existing ones kept, new ones added and notified).
+ * recomputed (existing ones kept, new ones added and notified). If no rule matches the
+ * new values nobody is added: the "all active users" fallback applies only at creation.
  */
 export function updateJobDetails(
   db: Db,
@@ -314,7 +365,7 @@ export function updateJobDetails(
       if (p.priorityData !== undefined) set.priorityData = emptyToNull(p.priorityData);
       if (p.destinationMedia !== undefined) set.destinationMedia = emptyToNull(p.destinationMedia);
       if (p.secret !== undefined) {
-        set.secretEnc = p.secret ? encryptSecret(p.secret, getSecretsKey()) : null;
+        set.secretEnc = p.secret ? encryptSecret(p.secret, getSecretsKey(), id) : null;
       }
     }
     const row = tx.update(job).set(set).where(eq(job.id, id)).returning().get();
@@ -322,16 +373,11 @@ export function updateJobDetails(
     const routing =
       (p.urgency !== undefined && p.urgency !== prev.urgency) ||
       (p.category !== undefined && emptyToNull(p.category) !== prev.category);
-    const added = routing ? recomputeAssignees(tx, id) : [];
+    const added = routing ? recomputeAssignees(tx, id, { fallbackToAll: false }) : [];
     const types = jobDeviceTypes(tx, id);
     const cust = tx.select().from(customer).where(eq(customer.id, row.customerId)).get();
     return { row, added, types, customerName: cust?.name ?? "" };
   });
-  fireNotify(deps, {
-    userIds: out.added,
-    title: `Assegnata pratica ${out.row.code}`,
-    body: `${deviceLabels(out.types, out.row.workspace)} · ${out.customerName}`,
-    url: `/pratiche/${out.row.id}`,
-  });
+  fireNotify(deps, assignmentNotice(out.row, out.types, out.customerName, out.added));
   return { job: out.row, addedAssigneeIds: out.added };
 }

@@ -115,6 +115,11 @@ export type SendQuoteInput = {
   byUserId: string;
   /** Status the operator saw (stale page → STALE_STATUS, nothing written). */
   expectedFrom?: Status;
+  /**
+   * Quote version the operator saw (0 = none yet). Checked inside the status transaction, so the
+   * same revision submitted twice (two tabs, a retry) creates one version, not two: STALE_STATUS.
+   */
+  expectedVersion?: number;
 };
 export type SendQuoteResult = ChangeStatusResult & { version: number };
 
@@ -147,6 +152,7 @@ export async function sendQuote(db: Db, input: SendQuoteInput, deps: Deps): Prom
       emailOverride: getSettings(db).quoteTemplate,
       inTransaction: (tx, current) => {
         if (isTerminal(current.status)) throw new UserError("La pratica è chiusa: non si può inviare un preventivo");
+        if (input.expectedVersion !== undefined && current.quoteVersion !== input.expectedVersion) throw new UserError(STALE_STATUS);
         version = current.quoteVersion + 1;
         const previous = current.quoteResponse;
         if (previous) {

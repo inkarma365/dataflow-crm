@@ -205,7 +205,7 @@ test("status menu routes 'Preventivo inviato' to the quote dialog; operator reco
   await expect(dialog).toBeHidden();
   await expect(page.getByTestId("job-status")).toHaveText("Preventivo inviato");
   const card = page.getByRole("region", { name: "Preventivo" });
-  await expect(card).toContainText(EURO("1250,50")); // it-IT does not group 4-digit amounts
+  await expect(card).toContainText(EURO("1.250,50")); // thousands always grouped
 
   // while the quote is pending, "Rifiutato" from the status menu opens "Registra risposta"
   await header.getByRole("button", { name: "Cambia stato" }).click();

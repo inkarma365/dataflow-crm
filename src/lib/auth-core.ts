@@ -5,6 +5,7 @@ import { admin } from "better-auth/plugins";
 // under `node --experimental-strip-types`, which has no alias/extension resolution.
 import type { Db } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
+import { TRUSTED_IP_HEADER } from "./client-ip.ts";
 
 /** Builds the Better Auth instance. `extraPlugins` go last (e.g. nextCookies). */
 export function createAuth(db: Db, extraPlugins: BetterAuthPlugin[] = []) {
@@ -14,6 +15,10 @@ export function createAuth(db: Db, extraPlugins: BetterAuthPlugin[] = []) {
     ...(process.env.AUTH_RATE_LIMIT_DISABLED === "1" && {
       rateLimit: { enabled: false },
     }),
+    // Rate-limit keys and session IPs come from the header src/proxy.ts computes with clientIp (one
+    // trusted source, see TRUSTED_PROXY_HOPS) and always overwrites: the default x-forwarded-for is
+    // client-controlled behind a proxy that appends to it.
+    advanced: { ipAddress: { ipAddressHeaders: [TRUSTED_IP_HEADER] } },
     emailAndPassword: { enabled: true, disableSignUp: true },
     user: {
       additionalFields: {

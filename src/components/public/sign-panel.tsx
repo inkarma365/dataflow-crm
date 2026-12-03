@@ -50,7 +50,18 @@ function outcome(s: SignState, code: string): { tone: Tone; icon: typeof CircleC
  * "Firma la ricevuta" (disabled while the pad is empty). After the answer the form is replaced by
  * the outcome (errors keep the form so the customer can retry).
  */
-export function SignPanel({ token, code, declaration }: { token: string; code: string; declaration: string }) {
+export function SignPanel({
+  token,
+  code,
+  declaration,
+  conditionsHash,
+}: {
+  token: string;
+  code: string;
+  declaration: string;
+  /** sha256 of the conditions shown above: the server refuses the signature if they changed since. */
+  conditionsHash: string;
+}) {
   const hydrated = useHydrated();
   const [state, dispatch, pending] = useActionState(signByTokenAction, { kind: "idle" });
   const [name, setName] = useState("");
@@ -81,6 +92,7 @@ export function SignPanel({ token, code, declaration }: { token: string; code: s
     fd.set("token", token);
     fd.set("name", cleanPersonName(name));
     fd.set("signature", png);
+    fd.set("conditionsHash", conditionsHash);
     startTransition(() => dispatch(fd));
   }
 

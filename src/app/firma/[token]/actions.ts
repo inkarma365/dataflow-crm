@@ -20,7 +20,8 @@ export type SignState =
  * Public action: NO session. The token (unguessable, from the page URL) is the only
  * authorisation; signByToken resolves it before touching the image, then checks again and writes
  * in one synchronous transaction, so a double
- * submit answers "used". FormData (strings only): token, name, signature (PNG data URL).
+ * submit answers "used". FormData (strings only): token, name, signature (PNG data URL) and
+ * conditionsHash (the conditions the page showed: changed since → "ricarica la pagina").
  * The page is not revalidated: the panel keeps showing the outcome; a later visit shows
  * "Ricevuta già firmata".
  */
@@ -39,7 +40,14 @@ export async function signByTokenAction(_prev: SignState, form: FormData): Promi
   try {
     const r = signByToken(
       getDb(),
-      { token, pngDataUrl: field("signature"), signerName: field("name"), ip: clientIp(h), userAgent: h.get("user-agent") },
+      {
+        token,
+        pngDataUrl: field("signature"),
+        signerName: field("name"),
+        ip: clientIp(h),
+        userAgent: h.get("user-agent"),
+        conditionsHash: field("conditionsHash"),
+      },
       getDeps(),
     );
     return { kind: r };

@@ -21,12 +21,9 @@ import {
   draftToPayload,
   emptyDraft,
   INTAKE_MODE_OPTIONS,
-  isDraftEmpty,
   isMultiDisk,
   MSG,
   newDevice,
-  parseDraft,
-  serializeDraft,
   URGENCY_OPTIONS,
   validateDraft,
   visibleDevices,
@@ -35,6 +32,7 @@ import {
   type FieldErrors,
   type IntakeAfter,
   type IntakeDraft,
+  type StoredDraft,
   type SerialCheckDto,
 } from "@/domain/intake";
 import { normalizeSerial } from "@/domain/serial";
@@ -42,6 +40,7 @@ import { useHydrated } from "@/hooks/use-hydrated";
 import { formatDateTime } from "@/lib/format";
 import { cn, HIT_44 } from "@/lib/utils";
 import { CustomerPicker } from "./customer-picker";
+import { afterSave, autosaveDraft, discardOffered, openDrafts, resumeOffered } from "./draft-store";
 import { DeviceList, DeviceTypePicker, LinkedJobPicker } from "./device-fields";
 import { needsDuplicateChoice, type SerialCheckState } from "./serial-field";
 import { SymptomChips } from "./symptom-chips";
@@ -52,7 +51,7 @@ export type IntakePrefill = {
   deviceType: string;
 };
 
-type Offer = { draft: IntakeDraft; savedAt: Date };
+type Offer = StoredDraft;
 
 /**
  * Masks a plain text input (no type=password, so no password-manager capture).
@@ -69,12 +68,12 @@ function maskStyle(hydrated: boolean): CSSProperties {
 /** Fields the form renders an error next to; anything else goes to the form-level alert. */
 const SHOWN = /^(customerId|deviceType|description|linkedJobId|devices\.\d+\.serial)$/;
 
-function readOffer(ws: Workspace, userId: string): Offer | null {
+/** Stored drafts at mount (see draft-store): never throws when storage is unavailable. */
+function openStored(key: string, ws: Workspace): { offer: Offer | null; work: IntakeDraft | null } {
   try {
-    const o = parseDraft(localStorage.getItem(draftKey(ws, userId)), ws);
-    return o && !isDraftEmpty(o.draft) ? o : null;
+    return openDrafts(localStorage, key, ws);
   } catch {
-    return null;
+    return { offer: null, work: null };
   }
 }
 
@@ -121,30 +120,34 @@ function IntakeFormInner({
   const storageKey = draftKey(ws, userId);
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
-  const [offer, setOffer] = useState<Offer | null>(() => (hydrated && !prefill ? readOffer(ws, userId) : null));
-  const [draft, setDraft] = useState<IntakeDraft>(() => emptyDraft(ws, prefill));
+  // A stored draft is offered even with a ?da= prefill and is never replaced before the user
+  // chooses; work typed meanwhile lives in its own key and is restored after a reload. With a
+  // prefill the prefill wins over that restored work (the link was opened on purpose).
+  const [stored] = useState(() => (hydrated ? openStored(storageKey, ws) : { offer: null, work: null }));
+  const [offer, setOffer] = useState<Offer | null>(stored.offer);
+  const [draft, setDraft] = useState<IntakeDraft>(() => (stored.work && !prefill ? stored.work : emptyDraft(ws, prefill)));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [checks, setChecks] = useState<Record<string, SerialCheckState>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [pending, setPending] = useState<IntakeAfter | null>(null);
   const [showSecret, setShowSecret] = useState(false);
+  const alertRef = useRef<HTMLDivElement>(null);
   const dirty = useRef(false);
   const saved = useRef(false);
 
-  // Autosave on every user change (never before the first one, never after saving).
+  // Autosave on every user change (never before the first one, never after saving). While
+  // "Riprendi bozza" is on offer the work goes to a key of its own, so neither draft is lost.
   useEffect(() => {
     if (!dirty.current || saved.current) return;
     try {
-      if (isDraftEmpty(draft)) localStorage.removeItem(storageKey);
-      else localStorage.setItem(storageKey, serializeDraft(draft, new Date()));
+      autosaveDraft(localStorage, storageKey, draft, !!offer, new Date());
     } catch {
       // storage full or disabled: the form keeps working without a draft
     }
-  }, [draft, storageKey]);
+  }, [draft, storageKey, offer]);
 
   const update = (fn: (d: IntakeDraft) => IntakeDraft, clear: string[] = []) => {
     dirty.current = true;
-    setOffer(null); // editing before choosing = starting over; the old draft gets replaced
     setDraft(fn);
     if (clear.length) setErrors((e) => omit(e, clear));
   };
@@ -180,13 +183,14 @@ function IntakeFormInner({
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "center" });
     const inputs = [...el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")];
-    const target = inputs.find((i) => !i.value) ?? inputs[0] ?? el.querySelector<HTMLElement>("button");
+    const target =
+      inputs.find((i) => !i.value) ?? inputs[0] ?? el.querySelector<HTMLElement>("button") ?? (el === alertRef.current ? el : null);
     target?.focus({ preventScroll: true });
   }
 
-  function showErrors(e: FieldErrors) {
+  function showErrors(e: FieldErrors, formLevel?: string) {
     const shown: FieldErrors = {};
-    const other: string[] = [];
+    const other: string[] = formLevel ? [formLevel] : [];
     for (const [k, msg] of Object.entries(e)) {
       if (SHOWN.test(k)) shown[k] = msg;
       else if (/^devices\.\d+\.type$/.test(k)) shown.deviceType = msg;
@@ -211,11 +215,12 @@ function IntakeFormInner({
     setPending(after);
     setFormError(null);
     try {
-      const r = await createJobAction(draftToPayload(draft), after);
+      const r = await createJobAction(draftToPayload(draft), after, draft.intakeId);
       if (r.ok) {
         saved.current = true;
+        // clears this intake's key; a draft still on offer is offered once more, then dropped
         try {
-          localStorage.removeItem(storageKey);
+          afterSave(localStorage, storageKey, offer);
         } catch {}
         toast.success(`Pratica ${r.code} creata`);
         router.push(r.url);
@@ -234,11 +239,11 @@ function IntakeFormInner({
           fieldErrors[`devices.${deviceIndex}.serial`] = MSG.duplicateChoice;
         }
       }
-      showErrors(fieldErrors);
-      if (r.formError) setFormError(r.formError);
+      showErrors(fieldErrors, r.formError);
       toast.error(r.duplicate ? "Seriale già registrato: indica se è lo stesso dispositivo" : r.formError ?? "Controlla i campi evidenziati");
     } catch {
-      setFormError("Connessione non riuscita. Controlla la rete e riprova.");
+      flushSync(() => setFormError("Connessione non riuscita. Controlla la rete e riprova."));
+      alertRef.current?.focus();
       toast.error("Connessione non riuscita");
     } finally {
       if (!saved.current) setPending(null);
@@ -259,6 +264,9 @@ function IntakeFormInner({
         <DraftOffer
           offer={offer}
           onResume={() => {
+            try {
+              resumeOffered(localStorage, storageKey);
+            } catch {}
             setDraft(offer.draft);
             setChecks({});
             setErrors({});
@@ -266,7 +274,7 @@ function IntakeFormInner({
           }}
           onDiscard={() => {
             try {
-              localStorage.removeItem(storageKey);
+              discardOffered(localStorage, storageKey);
             } catch {}
             setOffer(null);
           }}
@@ -351,11 +359,12 @@ function IntakeFormInner({
             value={draft.description}
             onChange={(e) => set("description", e.target.value, ["description"])}
             aria-invalid={!!errors.description || undefined}
+            aria-describedby={errors.description ? "description-error" : undefined}
             placeholder="Cosa è successo e cosa chiede il cliente"
             rows={3}
             className="min-h-24 text-base md:text-sm"
           />
-          <FieldError>{errors.description}</FieldError>
+          <FieldError id="description-error">{errors.description}</FieldError>
         </Field>
 
         {rd && (
@@ -464,7 +473,7 @@ function IntakeFormInner({
       </Section>
 
       {formError && (
-        <Alert variant="destructive">
+        <Alert ref={alertRef} variant="destructive" tabIndex={-1} className="outline-none focus-visible:ring-[3px] focus-visible:ring-destructive/30">
           <AlertTitle>Pratica non salvata</AlertTitle>
           <AlertDescription>{formError}</AlertDescription>
         </Alert>
@@ -600,6 +609,11 @@ function DraftOffer({ offer, onResume, onDiscard }: { offer: Offer; onResume: ()
         <History className="mt-0.5 size-5 shrink-0 text-brand" aria-hidden />
         <div className="min-w-0">
           <p className="font-medium">Hai una bozza non salvata</p>
+          <p className="text-sm text-muted-foreground">
+            {offer.ignoredOnce
+              ? "Hai già salvato una pratica senza riprenderla: se ne salvi un'altra, questa bozza verrà scartata."
+              : "Quello che scrivi ora viene salvato a parte: la bozza resta qui finché non scegli."}
+          </p>
           <p className="truncate text-sm text-muted-foreground">
             {offer.savedAt.getTime() > 0 && `${formatDateTime(offer.savedAt)} · `}
             {summary || "Presa in carico iniziata"}

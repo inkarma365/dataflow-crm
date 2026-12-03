@@ -5,6 +5,7 @@ import { WORKSPACES } from "@/domain/catalog";
 import { daysSince, formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { JobPageData } from "@/server/job-page";
+import { CustomerEditDialog } from "@/components/customer/customer-edit-dialog";
 import { StatusBadge, UrgencyBadge } from "./status-badge";
 import { StatusActions } from "./status-menu";
 
@@ -50,6 +51,7 @@ export function JobHeader({ data }: { data: JobPageData }) {
                 <span className="truncate">{customer.email}</span>
               </a>
             )}
+            <CustomerEditDialog customer={customer} compact />
           </div>
           <p className="text-xs text-muted-foreground">
             Aperta il {formatDate(job.createdAt)}

@@ -6,7 +6,7 @@ import { DEVICE_TYPES } from "@/domain/catalog";
 import {
   fieldErrorsFromIssues,
   intakeTarget,
-  MSG,
+  isIntakeId,
   type CustomerOption,
   type FieldErrors,
   type IntakeAfter,
@@ -14,7 +14,6 @@ import {
   type SerialCandidate,
   type SerialCheckDto,
 } from "@/domain/intake";
-import { normalizeSerial } from "@/domain/serial";
 import { createCustomer, customerInput, type Customer } from "@/server/customers";
 import type { Deps } from "@/server/deps";
 import { checkSerial, DuplicateSerialError, InvalidSerialError, type SerialCheck } from "@/server/devices";
@@ -56,27 +55,59 @@ export function toCustomerOption(c: Customer): CustomerOption {
   return { id: c.id, kind: c.kind, name: c.name, companyName: c.companyName, phone: c.phone, email: c.email };
 }
 
-/** The serial is mandatory at intake ("0000" = no serial); the service alone treats "" as no serial. */
-function missingSerials(raw: unknown): FieldErrors {
-  const devices = (raw as { devices?: unknown })?.devices;
-  const out: FieldErrors = {};
-  if (!Array.isArray(devices)) return out;
-  devices.forEach((d, i) => {
-    const s = (d as { serial?: unknown })?.serial;
-    if (typeof s !== "string" || !normalizeSerial(s)) out[`devices.${i}.serial`] = MSG.serial;
-  });
-  return out;
+/**
+ * Submit idempotency without a schema change: the jobs created for recent client intakeIds
+ * (per user), kept in memory for ~10 minutes; past 500 entries the oldest are dropped.
+ * A save whose response got lost is retried with the same intakeId (it lives in the draft) and
+ * gets the job already created back, never a second one.
+ * Assumes the single-process deploy (pm2, one instance): with several processes, or across a
+ * restart, the memory isn't shared and a retry could still create a duplicate.
+ */
+const RECENT_TTL_MS = 10 * 60_000;
+const RECENT_MAX = 500;
+const recentIntakes = new Map<string, { jobId: string; code: string; at: number }>();
+
+function recentIntake(db: Db, key: string, now: number): { jobId: string; code: string } | null {
+  for (const [k, v] of recentIntakes) {
+    if (now - v.at <= RECENT_TTL_MS) break; // insertion order ≈ age: the rest is newer
+    recentIntakes.delete(k);
+  }
+  const hit = recentIntakes.get(key);
+  if (!hit || now - hit.at > RECENT_TTL_MS) return null;
+  if (!db.select({ id: job.id }).from(job).where(eq(job.id, hit.jobId)).get()) {
+    recentIntakes.delete(key);
+    return null;
+  }
+  return hit;
 }
 
-/** Validates and creates the job; never throws for user errors. */
-export function submitIntake(db: Db, raw: unknown, after: IntakeAfter, byUserId: string, deps: Deps): IntakeResult {
+function rememberIntake(key: string, jobId: string, code: string, now: number) {
+  recentIntakes.delete(key);
+  recentIntakes.set(key, { jobId, code, at: now });
+  while (recentIntakes.size > RECENT_MAX) recentIntakes.delete(recentIntakes.keys().next().value!);
+}
+
+/**
+ * Validates and creates the job; never throws for user errors. With an `intakeId` already used by
+ * the same user in the last ~10 minutes, returns that job instead of creating a second one.
+ */
+export function submitIntake(
+  db: Db,
+  raw: unknown,
+  after: IntakeAfter,
+  byUserId: string,
+  deps: Deps,
+  intakeId?: unknown,
+): IntakeResult {
+  const key = isIntakeId(intakeId) ? `${byUserId}:${intakeId.toLowerCase()}` : null;
+  const now = deps.now().getTime();
+  const done = key ? recentIntake(db, key, now) : null;
+  if (done) return { ok: true, jobId: done.jobId, code: done.code, url: intakeTarget(done.jobId, after) };
   const parsed = intakeInput.safeParse(raw);
-  const missing = missingSerials(raw);
-  if (!parsed.success || Object.keys(missing).length) {
-    return { ok: false, fieldErrors: { ...(parsed.success ? {} : fieldErrorsFromIssues(parsed.error.issues)), ...missing } };
-  }
+  if (!parsed.success) return { ok: false, fieldErrors: fieldErrorsFromIssues(parsed.error.issues) };
   try {
     const { job: row } = createJob(db, parsed.data, byUserId, deps);
+    if (key) rememberIntake(key, row.id, row.code, now);
     return { ok: true, jobId: row.id, code: row.code, url: intakeTarget(row.id, after) };
   } catch (e) {
     if (e instanceof DuplicateSerialError) {

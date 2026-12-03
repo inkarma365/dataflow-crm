@@ -2,6 +2,8 @@ import { z } from "@/lib/zod-it";
 import { count, desc, eq, inArray, max, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer, job } from "@/db/schema";
+import { nationalDigits, phoneDigits } from "@/domain/phone";
+import { UserError } from "@/server/errors";
 
 export type Customer = typeof customer.$inferSelect;
 
@@ -37,6 +39,25 @@ export const customerInput = z
 export type CustomerInput = z.input<typeof customerInput>;
 export type ParsedCustomerInput = z.output<typeof customerInput>;
 
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+
+/**
+ * The "Modifica cliente" payload from the browser (untrusted): only known fields, only strings, and
+ * `privacyAccepted` only when it is a real boolean. The dialog sends it only when the operator
+ * changed the checkbox, so a form opened before the customer signed never revokes the consent
+ * recorded meanwhile (absent = keep, see updateCustomer).
+ */
+export function customerFormInput(raw: unknown): CustomerInput {
+  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const input: CustomerInput = { kind: r.kind === "azienda" ? "azienda" : "privato", name: str(r.name) ?? "" };
+  for (const k of ["companyName", "taxCode", "phone", "email", "address", "notes"] as const) {
+    const v = str(r[k]);
+    if (v !== undefined) input[k] = v;
+  }
+  if (typeof r.privacyAccepted === "boolean") input.privacyAccepted = r.privacyAccepted;
+  return input;
+}
+
 function toRow(i: ParsedCustomerInput) {
   return {
     kind: i.kind,
@@ -67,7 +88,7 @@ export function createCustomer(db: Db, input: CustomerInput, now: Date = new Dat
 export function updateCustomer(db: Db, id: string, input: CustomerInput, now: Date = new Date()): Customer {
   const i = customerInput.parse(input);
   const prev = db.select().from(customer).where(eq(customer.id, id)).get();
-  if (!prev) throw new Error("Cliente non trovato");
+  if (!prev) throw new UserError("Cliente non trovato");
   const row = db
     .update(customer)
     .set({
@@ -77,11 +98,33 @@ export function updateCustomer(db: Db, id: string, input: CustomerInput, now: Da
     .where(eq(customer.id, id))
     .returning()
     .get();
-  if (!row) throw new Error("Cliente non trovato");
+  if (!row) throw new UserError("Cliente non trovato");
   return row;
 }
 
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/**
+ * Ids of the customers whose phone contains the digits of `q`. Both sides are compared on digits
+ * only (any separator, unicode dash or extension text ignored), with and without the Italian
+ * prefix, so "+39 347 123" finds "347 123 4567" and "4567" finds "+39 347 123 4567".
+ * Matching runs in JS because SQLite has no regex replace; the customer list is small.
+ */
+export function customerIdsByPhone(db: Db, q: string): string[] {
+  const all = phoneDigits(q);
+  const national = nationalDigits(q);
+  if (!all) return [];
+  return db
+    .select({ id: customer.id, phone: customer.phone })
+    .from(customer)
+    .where(sql`${customer.phone} is not null`)
+    .all()
+    .filter(
+      ({ phone }) =>
+        phoneDigits(phone!).includes(all) || (national.length > 0 && nationalDigits(phone!).includes(national)),
+    )
+    .map((r) => r.id);
+}
 
 /** Search by name, company name, email and phone digits. */
 export function findCustomers(db: Db, q: string, limit = 10): Customer[] {
@@ -93,13 +136,9 @@ export function findCustomers(db: Db, q: string, limit = 10): Customer[] {
     sql`${customer.companyName} like ${pat} escape '\\'`,
     sql`${customer.email} like ${pat} escape '\\'`,
   ];
-  const digits = term.replace(/\D/g, "");
-  if (digits.length >= 3) {
-    const stripped = [" ", "+", "-", "/", ".", "(", ")"].reduce(
-      (acc, ch) => sql`replace(${acc}, ${ch}, '')`,
-      sql`${customer.phone}`,
-    );
-    conds.push(sql`${stripped} like ${`%${digits}%`}`);
+  if (phoneDigits(term).length >= 3) {
+    const ids = customerIdsByPhone(db, term);
+    if (ids.length) conds.push(inArray(customer.id, ids));
   }
   return db
     .select()

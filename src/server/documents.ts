@@ -4,8 +4,8 @@ import { customer, device, job, jobDevice, user, type JobSignature } from "@/db/
 import { WORKSPACES, type Workspace } from "@/domain/catalog";
 import { cleanText } from "@/domain/documents";
 import { deviceTypeLabel, INTAKE_MODE_OPTIONS, isMultiDisk, URGENCY_OPTIONS } from "@/domain/intake";
-import { renderTemplate } from "@/domain/templates";
 import { printable } from "@/pdf/glyphs";
+import { currentConditions } from "@/server/conditions";
 import { getSettings, type Settings } from "@/server/settings";
 
 export type DocDevice = {
@@ -56,7 +56,10 @@ export type DocumentData = {
     address: string | null;
   };
   devices: DocDevice[];
-  /** Workspace conditions with {{custodyDays}} / {{workCopyDays}} filled in. */
+  /**
+   * Workspace conditions with {{custodyDays}} / {{workCopyDays}} filled in: the text the customer
+   * signed (signature.conditionsSnapshot) when the job is signed, otherwise the current settings.
+   */
   conditions: string;
   /** Customer status page (`/s/<publicToken>`): the receipt stub QR. */
   publicUrl: string;
@@ -72,7 +75,11 @@ function txt(s: string | null | undefined, multiline = false): string | null {
   return printable(cleanText(s, multiline));
 }
 
-export function loadDocumentData(db: Db, jobId: string, baseUrl: string): DocumentData | null {
+/**
+ * `unsigned`: the document as it is presented for (re)signing — no signature, current conditions
+ * (the remote sign link email).
+ */
+export function loadDocumentData(db: Db, jobId: string, baseUrl: string, opts: { unsigned?: boolean } = {}): DocumentData | null {
   const row = db
     .select({
       id: job.id,
@@ -146,7 +153,10 @@ export function loadDocumentData(db: Db, jobId: string, baseUrl: string): Docume
       disk: isMultiDisk(ws, d.type) ? { n: d.position ?? i + 1, of: devs.length } : null,
     };
   });
-  const signature = row.signature ? { ...row.signature, name: txt(row.signature.name) ?? "" } : null;
+  const signed = opts.unsigned ? null : row.signature;
+  const signature = signed ? { ...signed, name: txt(signed.name) ?? "" } : null;
+  // a signed receipt reproduces what was signed, whatever the settings say today
+  const conditionsText = signed?.conditionsSnapshot?.text ?? currentConditions(settings, ws).text;
 
   return {
     company,
@@ -178,14 +188,7 @@ export function loadDocumentData(db: Db, jobId: string, baseUrl: string): Docume
       address: txt(row.customer.address),
     },
     devices,
-    conditions:
-      txt(
-        renderTemplate(settings.conditions[ws], {
-          custodyDays: String(settings.custodyDays),
-          workCopyDays: String(settings.workCopyDays),
-        }),
-        true,
-      ) ?? "",
+    conditions: txt(conditionsText, true) ?? "",
     publicUrl: `${baseUrl}/s/${row.publicToken}`,
     jobUrl: `${baseUrl}/pratiche/${row.id}`,
   };

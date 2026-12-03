@@ -71,6 +71,8 @@ export type DraftDevice = {
 };
 
 export type IntakeDraft = {
+  /** Client id of this intake (uuid), sent with the submit so a retried save never creates a second job. */
+  intakeId: string;
   workspace: Workspace;
   customer: CustomerOption | null;
   /** One device type per intake; "" until chosen. */
@@ -90,6 +92,20 @@ export type IntakeDraft = {
   linkedJob: { id: string; code: string } | null;
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isIntakeId = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
+
+/** uuid v4; `crypto.randomUUID` is missing outside secure contexts, `getRandomValues` is not. */
+export function newIntakeId(): string {
+  const c = globalThis.crypto;
+  if (typeof c.randomUUID === "function") return c.randomUUID();
+  const b = c.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 let keySeq = 0;
 export function newDevice(): DraftDevice {
   keySeq += 1;
@@ -101,6 +117,7 @@ export function emptyDraft(
   prefill: Partial<Pick<IntakeDraft, "customer" | "linkedJob" | "deviceType">> = {},
 ): IntakeDraft {
   return {
+    intakeId: newIntakeId(),
     workspace,
     customer: prefill.customer ?? null,
     deviceType: prefill.deviceType ?? "",
@@ -166,17 +183,25 @@ export function clearIntakeDrafts(storage: Pick<Storage, "length" | "key" | "rem
 }
 
 /** JSON for localStorage. The RD password is stripped. */
-export function serializeDraft(d: IntakeDraft, savedAt: Date): string {
+export function serializeDraft(d: IntakeDraft, savedAt: Date, o: { ignoredOnce?: boolean } = {}): string {
   const { secret: _secret, ...rest } = d;
   void _secret;
-  return JSON.stringify({ v: DRAFT_VERSION, savedAt: savedAt.toISOString(), draft: rest });
+  return JSON.stringify({
+    v: DRAFT_VERSION,
+    savedAt: savedAt.toISOString(),
+    ...(o.ignoredOnce ? { ignoredOnce: true } : {}),
+    draft: rest,
+  });
 }
+
+/** A parsed stored draft. `ignoredOnce`: another intake was already saved while it was on offer. */
+export type StoredDraft = { draft: IntakeDraft; savedAt: Date; ignoredOnce: boolean };
 
 const isStr = (v: unknown): v is string => typeof v === "string";
 const str = (v: unknown) => (isStr(v) ? v : "");
 
 /** Parses a stored draft; null when missing, corrupt, old or for another workspace. */
-export function parseDraft(raw: string | null, ws: Workspace): { draft: IntakeDraft; savedAt: Date } | null {
+export function parseDraft(raw: string | null, ws: Workspace): StoredDraft | null {
   if (!raw) return null;
   let data: unknown;
   try {
@@ -185,7 +210,12 @@ export function parseDraft(raw: string | null, ws: Workspace): { draft: IntakeDr
     return null;
   }
   if (!data || typeof data !== "object") return null;
-  const { v, savedAt, draft } = data as { v?: unknown; savedAt?: unknown; draft?: Record<string, unknown> };
+  const { v, savedAt, draft, ignoredOnce } = data as {
+    v?: unknown;
+    savedAt?: unknown;
+    draft?: Record<string, unknown>;
+    ignoredOnce?: unknown;
+  };
   if (v !== DRAFT_VERSION || !draft || typeof draft !== "object" || draft.workspace !== ws) return null;
   const base = emptyDraft(ws);
   const types = DEVICE_TYPES[ws].map((t) => t.key);
@@ -206,6 +236,7 @@ export function parseDraft(raw: string | null, ws: Workspace): { draft: IntakeDr
   const lj = draft.linkedJob as Record<string, unknown> | null | undefined;
   const result: IntakeDraft = {
     ...base,
+    intakeId: isIntakeId(draft.intakeId) ? draft.intakeId : base.intakeId,
     customer:
       c && isStr(c.id) && isStr(c.name)
         ? {
@@ -231,7 +262,7 @@ export function parseDraft(raw: string | null, ws: Workspace): { draft: IntakeDr
     linkedJob: lj && isStr(lj.id) && isStr(lj.code) ? { id: lj.id, code: lj.code } : null,
   };
   const at = isStr(savedAt) ? new Date(savedAt) : new Date(NaN);
-  return { draft: result, savedAt: Number.isNaN(at.getTime()) ? new Date(0) : at };
+  return { draft: result, savedAt: Number.isNaN(at.getTime()) ? new Date(0) : at, ignoredOnce: ignoredOnce === true };
 }
 
 /**
