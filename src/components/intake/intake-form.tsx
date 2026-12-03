@@ -244,7 +244,7 @@ function IntakeFormInner({
     } catch {
       flushSync(() => setFormError("Connessione non riuscita. Controlla la rete e riprova."));
       alertRef.current?.focus();
-      toast.error("Connessione non riuscita");
+      toast.error("Connessione non riuscita: controlla la rete e riprova");
     } finally {
       if (!saved.current) setPending(null);
     }

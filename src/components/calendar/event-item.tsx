@@ -7,16 +7,18 @@ import { cn } from "@/lib/utils";
 import type { CalendarEvent } from "@/server/events";
 import { EVENT_TONE, KIND_ICON, toneOf } from "./event-style";
 
-/** Accessible name: "Ritiro, RD-2026-0001, 10:00–10:30, Recupero dati". */
-export function eventLabel(e: CalendarEvent): string {
-  return [
-    e.title,
-    e.job && !e.title.includes(e.job.code) ? e.job.code : null,
-    eventTimeLabel(e),
+/**
+ * Screen-reader-only rest of an event button's name, after its visible text (the name is the
+ * content, not an aria-label, so it always contains what is on screen: WCAG 2.5.3): job code (when
+ * not on screen), time range (when not on screen), workspace. ", RD-2026-0001, 10:00–10:30, Recupero dati".
+ */
+export function EventDetails({ event: e, code = true, time = true }: { event: CalendarEvent; code?: boolean; time?: boolean }) {
+  const parts = [
+    code && e.job && !e.title.includes(e.job.code) ? e.job.code : null,
+    time ? eventTimeLabel(e) : null,
     e.workspace ? WORKSPACES[e.workspace].label : null,
-  ]
-    .filter(Boolean)
-    .join(", ");
+  ].filter(Boolean);
+  return parts.length > 0 ? <span className="sr-only">, {parts.join(", ")}</span> : null;
 }
 
 /** One line in a month cell: start time + title. */
@@ -25,14 +27,14 @@ export function EventChip({ event: e, onOpen }: { event: CalendarEvent; onOpen: 
     <button
       type="button"
       onClick={() => onOpen(e)}
-      aria-label={eventLabel(e)}
       className={cn(
         "flex w-full min-w-0 items-center gap-1.5 rounded-sm border-l-[3px] px-1.5 py-0.5 text-left text-xs leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
         EVENT_TONE[toneOf(e.workspace)],
       )}
     >
-      {!e.allDay && <span className="shrink-0 text-muted-foreground tabular-nums">{romeTime(e.startsAt)}</span>}
+      {!e.allDay && <span className="shrink-0 text-foreground/70 tabular-nums">{romeTime(e.startsAt)}</span>}
       <span className="truncate font-medium">{e.title}</span>
+      <EventDetails event={e} />
     </button>
   );
 }
@@ -45,7 +47,6 @@ export function EventRow({ event: e, onOpen }: { event: CalendarEvent; onOpen: (
     <button
       type="button"
       onClick={() => onOpen(e)}
-      aria-label={eventLabel(e)}
       className={cn(
         "grid min-h-14 w-full grid-cols-[3.5rem_minmax(0,1fr)] items-start gap-3 rounded-lg border-l-4 px-3 py-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:grid-cols-[6.5rem_minmax(0,1fr)]",
         EVENT_TONE[toneOf(e.workspace)],
@@ -82,6 +83,7 @@ export function EventRow({ event: e, onOpen }: { event: CalendarEvent; onOpen: (
           {e.assignees.length > 0 && <span className="truncate">{e.assignees.map((a) => a.name.split(" ")[0]).join(", ")}</span>}
         </span>
       </span>
+      <EventDetails event={e} code={false} time={false} />
     </button>
   );
 }

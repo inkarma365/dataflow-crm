@@ -17,6 +17,7 @@ import {
   SidebarSeparator,
 } from "@/components/ui/sidebar";
 import { MAIN_NAV, SECONDARY_NAV, WS_DOT, isActivePath, type NavItem, type ShellUser } from "./nav-items";
+import { NavPending } from "./nav-pending";
 import { NewIntakeSidebarButton } from "./new-intake-button";
 import { ROLE_LABEL, UserAvatar, UserMenu } from "./user-menu";
 
@@ -28,7 +29,7 @@ function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
         asChild
         isActive={active}
         tooltip={item.label}
-        className="h-10 data-active:bg-sidebar-accent data-active:font-semibold"
+        className="relative h-10 data-active:bg-sidebar-accent data-active:font-semibold"
       >
         <Link href={item.href} aria-current={active ? "page" : undefined}>
           <item.icon className={active ? "text-brand" : undefined} />
@@ -36,6 +37,7 @@ function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
           {item.workspace && (
             <span className={`ml-auto size-2 rounded-full ${WS_DOT[item.workspace]}`} aria-hidden />
           )}
+          <NavPending className="inset-x-2 bottom-0.5" />
         </Link>
       </SidebarMenuButton>
     </SidebarMenuItem>
@@ -100,8 +102,10 @@ export function AppSidebar({ user }: { user: ShellUser }) {
               side="right"
               align="end"
               trigger={
-                <SidebarMenuButton size="lg" aria-label="Menu utente">
-                  <UserAvatar name={user.name} className="size-8" />
+                <SidebarMenuButton size="lg">
+                  {/* name from content: "Menu utente <nome> <ruolo>" contains the visible text (WCAG 2.5.3) */}
+                  <span className="sr-only">Menu utente</span>
+                  <UserAvatar name={user.name} className="size-8" decorative />
                   <span className="grid flex-1 text-left leading-tight">
                     <span className="truncate text-sm font-medium">{user.name}</span>
                     <span className="truncate text-xs text-muted-foreground">{ROLE_LABEL[user.role]}</span>

@@ -226,6 +226,25 @@ describe("notes, attachments, secrets", () => {
     expect(() => addNote(db, { jobId: "nope", authorId: "u1", body: "x" })).toThrow("Pratica non trovata");
   });
 
+  it("a photo's browser-made thumbnail is stored next to it and served for ?v=thumb (T9 M9)", () => {
+    const { db, job: j } = setup();
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const small = Buffer.from([0xff, 0xd8, 0xff, 0xdb, 1, 2, 3]);
+    const a = saveAttachment(db, { jobId: j.id, kind: "foto", file: { buffer: jpeg, mime: "image/jpeg" }, thumb: { buffer: small, mime: "image/jpeg" } }, "u1");
+    const thumbAbs = path.join(dataDir, "uploads", a.path.replace(/\.jpg$/, ".thumb.jpg"));
+    expect(readFileSync(thumbAbs)).toEqual(small);
+    expect(readAttachment(db, a.id, { thumb: true })?.absPath).toBe(thumbAbs);
+    expect(readAttachment(db, a.id)?.absPath).toBe(path.join(dataDir, "uploads", a.path));
+    expect(db.select().from(attachment).where(eq(attachment.jobId, j.id)).all()).toHaveLength(1); // not a second attachment
+
+    // a thumbnail that does not qualify is ignored; ?v=thumb then serves the photo itself
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const thumb of [{ buffer: png, mime: "image/png" }, { buffer: Buffer.from("<svg/>"), mime: "image/jpeg" }, { buffer: Buffer.alloc(600 * 1024, 0xff), mime: "image/jpeg" }]) {
+      const b = saveAttachment(db, { jobId: j.id, kind: "foto", file: { buffer: jpeg, mime: "image/jpeg" }, thumb }, "u1");
+      expect(readAttachment(db, b.id, { thumb: true })?.absPath).toBe(path.join(dataDir, "uploads", b.path));
+    }
+  });
+
   it("saveAttachment writes under DATA_DIR/uploads/<jobId> and checks type and size", () => {
     const { db, job: j } = setup();
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46]);

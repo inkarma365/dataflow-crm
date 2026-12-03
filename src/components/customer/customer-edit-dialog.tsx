@@ -132,6 +132,7 @@ function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone
         aria-describedby={describedBy(k)}
         className="h-11 md:h-9"
         disabled={pending}
+        enterKeyHint="done" // Enter saves the form
         {...extra}
       />
       {fieldError(k)}

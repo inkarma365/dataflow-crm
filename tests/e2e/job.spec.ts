@@ -44,10 +44,16 @@ test("photo upload shows a thumbnail", async ({ page }) => {
   await photos.locator('input[type="file"][capture]').setInputFiles(path.join(__dirname, "fixtures", "disco.jpg"));
   await expect(photos.getByRole("img")).toHaveCount(before + 1, { timeout: 30_000 });
   const img = photos.getByRole("img").last();
-  await expect(img).toHaveAttribute("src", /^\/api\/files\/[^/]+$/);
+  // the grid loads the small copy made in the browser at upload, not the photo
+  await expect(img).toHaveAttribute("src", /^\/api\/files\/[^/?]+\?v=thumb$/);
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(0);
-  // resized in the browser: long side at most 1600 px
-  expect(await img.evaluate((el: HTMLImageElement) => Math.max(el.naturalWidth, el.naturalHeight))).toBeLessThanOrEqual(1600);
+  expect(await img.evaluate((el: HTMLImageElement) => Math.max(el.naturalWidth, el.naturalHeight))).toBeLessThanOrEqual(360);
+  // the photo itself (lightbox): resized in the browser, long side at most 1600 px
+  await photos.getByRole("button", { name: /^Apri foto/ }).last().click();
+  const full = page.getByRole("dialog").getByRole("img");
+  await expect(full).toHaveAttribute("src", /^\/api\/files\/[^/?]+$/);
+  await expect.poll(() => full.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(360);
+  expect(await full.evaluate((el: HTMLImageElement) => Math.max(el.naturalWidth, el.naturalHeight))).toBeLessThanOrEqual(1600);
 });
 
 test("status change updates the badge and emails the customer", async ({ page }) => {
@@ -149,4 +155,42 @@ test.describe("logged out", () => {
     await expect(page.getByRole("region", { name: "Stampa documenti" })).toBeVisible();
     await expect(page).toHaveURL(job.url);
   });
+});
+
+test("status change focus: back to «Cambia stato» on cancel; from the keyboard the toast's WhatsApp button gets it and the toast stays", async ({ page }) => {
+  test.slow();
+  await createJobViaIntake(page);
+  await expect(page.locator("[data-hydrated=true]").first()).toBeAttached({ timeout: 30_000 });
+  const header = page.getByRole("region", { name: "Intestazione pratica" });
+  const menu = header.getByRole("button", { name: "Cambia stato" });
+  const dialog = page.getByRole("alertdialog");
+
+  // pointer: the menu item that opened the dialog is gone, the focus does not fall to <body>
+  await menu.click();
+  await page.getByRole("menuitem", { name: "In lavorazione" }).click();
+  await dialog.getByRole("button", { name: "Annulla" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(menu).toBeFocused();
+
+  // keyboard only
+  await page.keyboard.press("Enter");
+  const item = page.getByRole("menuitem", { name: "In lavorazione" });
+  await expect(item).toBeVisible();
+  await item.focus();
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("button", { name: "Conferma" }).focus();
+  await page.keyboard.press("Enter");
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Stato: In lavorazione" });
+  const whatsapp = toast.getByRole("button", { name: "Avvisa su WhatsApp" });
+  await expect(whatsapp).toBeFocused();
+  await page.waitForTimeout(13_000); // past the toast's 12 s: it stays while it has the focus
+  await expect(whatsapp).toBeFocused();
+
+  // the action removes the toast: the focus goes back to «Cambia stato», not to <body> (review m6)
+  await page.context().route(/^https:\/\/(wa\.me|api\.whatsapp\.com)\//, (r) => r.fulfill({ body: "ok" }));
+  const popup = page.waitForEvent("popup");
+  await page.keyboard.press("Enter");
+  await (await popup).close();
+  await expect(toast).toHaveCount(0);
+  await expect(menu).toBeFocused();
 });

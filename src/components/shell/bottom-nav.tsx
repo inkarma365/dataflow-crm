@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { MAIN_NAV, isActivePath, type NavItem } from "./nav-items";
+import { NavPending } from "./nav-pending";
 import { NewIntakeFab } from "./new-intake-button";
 
 function BarLink({ item, pathname }: { item: NavItem; pathname: string }) {
@@ -17,7 +18,7 @@ function BarLink({ item, pathname }: { item: NavItem; pathname: string }) {
         active && "text-foreground",
       )}
     >
-      {active && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-brand" aria-hidden />}
+      {active ? <span className="absolute top-0 h-0.5 w-8 rounded-full bg-brand" aria-hidden /> : <NavPending className="top-0 w-8" />}
       <item.icon className={cn("size-5", active && "text-brand")} />
       {item.shortLabel}
     </Link>

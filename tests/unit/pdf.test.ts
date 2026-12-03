@@ -403,8 +403,8 @@ describe("text normalization and unsupported characters", () => {
     const s = setup({
       customer: { name: "王小明 Ωmega Łódź" },
       devices: [{ serial: "ABC123", brand: "WD 😀", model: "Blue\u200B\u0007\u202Etxet", capacity: "1 TB" }],
-      // no U+0000 here: node:sqlite on Node 22 (production) truncates a bound string at NUL
-      job: { description: "Prima\tparte 😀 漢字 مر \u202Etxet\u0007\u001F fine <b>x</b>" },
+      // U+0000 included: the database layer drops C0 controls before binding (src/db/sanitize.ts)
+      job: { description: "Prima\tparte 😀 漢字 مر \u202Etxet\u0007\u0000\u001F fine <b>x</b>" },
     });
     const d = loadDocumentData(s.db, s.job.id, BASE)!;
     expect(d.customer.name).toBe("??? Ωmega Łódź");

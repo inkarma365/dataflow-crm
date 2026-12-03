@@ -58,6 +58,7 @@ import { useHydrated } from "@/hooks/use-hydrated";
 import { initials } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { SettingsCard } from "./section";
+import { UnsavedGuard } from "@/components/shell/unsaved-guard";
 import { TempPasswordField } from "./temp-password-field";
 
 /** What the client gets per user: no ban reason, sessions or timestamps. */
@@ -342,6 +343,12 @@ function HandoverStep({
 }) {
   return (
     <div>
+      {/* Back / reload / any navigation would lose the password for good: ask first */}
+      <UnsavedGuard
+        dirty
+        title="Password non ancora consegnata?"
+        description="La password temporanea non verrà più mostrata. Se esci ora dovrai reimpostarla."
+      />
       <FieldGroup>
         {showEmail && (
           <Field>

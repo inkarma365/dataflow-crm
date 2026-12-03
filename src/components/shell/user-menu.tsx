@@ -19,12 +19,14 @@ import {
 import { clearIntakeDrafts } from "@/domain/intake";
 import { signOut } from "@/lib/auth-client";
 import { initials } from "@/lib/format";
+import { guardedNavigate } from "@/lib/nav-guard";
 import { cleanupDeviceOnSignOut } from "@/lib/pwa";
 import { SECONDARY_NAV, type ShellUser } from "./nav-items";
 
-export function UserAvatar({ name, className }: { name: string; className?: string }) {
+/** `decorative`: the name is printed next to it, so screen readers skip the initials. */
+export function UserAvatar({ name, className, decorative = false }: { name: string; className?: string; decorative?: boolean }) {
   return (
-    <Avatar className={className}>
+    <Avatar className={className} aria-hidden={decorative || undefined}>
       <AvatarFallback className="bg-brand/15 text-xs font-semibold text-foreground">{initials(name)}</AvatarFallback>
     </Avatar>
   );
@@ -106,7 +108,7 @@ export function UserMenu({
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onSignOut} className="min-h-11 md:min-h-8">
+        <DropdownMenuItem onSelect={() => guardedNavigate(() => void onSignOut())} className="min-h-11 md:min-h-8">
           <LogOut />
           Esci
         </DropdownMenuItem>

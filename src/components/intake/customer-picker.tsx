@@ -132,12 +132,15 @@ export function CustomerPicker({
           value={query}
           onValueChange={setQuery}
           placeholder="Cerca per nome, telefono o email"
+          enterKeyHint="search"
           aria-invalid={!!error || undefined}
           aria-describedby={error ? errorId : undefined}
           className="text-base md:text-sm"
         />
-        {q && (
-          <CommandList className="mt-1.5 rounded-lg border bg-popover p-1 shadow-sm">
+        {/* always in the DOM: the input's aria-controls points at it (hidden while there is no query) */}
+        <CommandList className={cn("mt-1.5 rounded-lg border bg-popover p-1 shadow-sm", !q && "hidden")}>
+          {q && (
+            <>
             <CommandGroup className="p-0">
               {items.map((c) => (
                 <CommandItem key={c.id} value={c.id} onSelect={() => onChange(c)} className="min-h-11 gap-3 py-2">
@@ -164,8 +167,9 @@ export function CustomerPicker({
                 <Loader2 className="size-3 animate-spin" aria-hidden /> Ricerca…
               </p>
             )}
-          </CommandList>
-        )}
+            </>
+          )}
+        </CommandList>
       </Command>
       <FieldError id={errorId}>{error}</FieldError>
     </Field>
@@ -240,6 +244,7 @@ function NewCustomerForm({
         onChange={(e) => set({ [key]: e.target.value })}
         aria-invalid={!!errors[key] || undefined}
         className="h-11 md:h-9"
+        enterKeyHint="done" // Enter creates the customer
         {...props}
       />
       <FieldError>{errors[key]}</FieldError>

@@ -162,6 +162,7 @@ function AddTaskForm({ jobId, users, meId }: { jobId: string; users: TaskUser[];
         value={title}
         maxLength={TASK_TITLE_MAX}
         autoComplete="off"
+        enterKeyHint="done"
         onChange={(e) => setTitle(e.target.value)}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? errorId : undefined}

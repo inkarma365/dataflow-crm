@@ -95,7 +95,7 @@ async function render(page, svg, size) {
 /** Launch screen: app background (globals.css --background), the icon and the name, centered. */
 const SPLASH_COLORS = {
   light: { bg: "#ffffff", fg: "#171717" },
-  dark: { bg: "#171717", fg: "#fafafa" },
+  dark: { bg: "#0a0a0a", fg: "#fafafa" }, // .dark --background (src/lib/theme-colors.ts THEME_DARK)
 };
 function splashHtml(device, scheme) {
   const { bg, fg } = SPLASH_COLORS[scheme];

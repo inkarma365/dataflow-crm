@@ -128,6 +128,11 @@ export function daysBetweenKeys(a: string, b: string): number {
   return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86_400_000);
 }
 
+/** Calendar days in Europe/Rome from instant `from` to `now`, never negative (23:59 → 00:01 is 1 day). */
+export function romeDaysSince(from: Date, now: Date): number {
+  return Math.max(0, daysBetweenKeys(romeDateKey(from), romeDateKey(now)));
+}
+
 /** A local Date with the key's calendar fields, for date-fns label formatting only (timezone-free). */
 export function keyToLocalDate(key: string): Date {
   const [y, m, d] = splitKey(key);

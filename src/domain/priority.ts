@@ -5,7 +5,7 @@
 import { shortDayLabel } from "./calendar";
 import type { Workspace } from "./catalog";
 import type { Urgency } from "./intake";
-import { daysBetweenKeys, romeDateKey } from "./rome-time";
+import { daysBetweenKeys, romeDateKey, romeDaysSince } from "./rome-time";
 import { STATUS_LABELS, type Status } from "./status";
 
 export type TodoJob = {
@@ -83,10 +83,7 @@ export function daysLabel(n: number): string {
   return n === 1 ? "1 giorno" : `${n} gg`;
 }
 
-/** Calendar days in Europe/Rome from `from` to `now` (never negative). */
-export function romeDaysSince(from: Date, now: Date): number {
-  return Math.max(0, daysBetweenKeys(romeDateKey(from), romeDateKey(now)));
-}
+export { romeDaysSince };
 
 function dueReason(dueDay: string, today: string): { points: number; reason: string | null; alert: boolean } {
   const d = daysBetweenKeys(today, dueDay);

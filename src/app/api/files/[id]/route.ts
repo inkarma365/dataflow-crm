@@ -7,11 +7,15 @@ import { readAttachment } from "@/server/attachments";
 const json = (status: number, error: string) =>
   Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
 
-/** Streams an attachment (photo, scan, signature) with its stored mime. Session required (401 otherwise). */
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+/**
+ * Streams an attachment (photo, scan, signature) with its stored mime. Session required (401
+ * otherwise). `?v=thumb`: a photo's small grid copy (the photo itself for older uploads).
+ */
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   if (!(await getSessionUser())) return json(401, "Non autenticato");
   const { id } = await params;
-  const found = readAttachment(getDb(), id);
+  const thumb = new URL(req.url).searchParams.get("v") === "thumb";
+  const found = readAttachment(getDb(), id, { thumb });
   if (!found) return json(404, "File non trovato");
   let size: number;
   try {

@@ -11,7 +11,7 @@ import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils";
 import type { CalendarEvent } from "@/server/events";
 import { draftFromEvent, EventDialog, newDraft, type CalendarUser, type EventDraft } from "./event-dialog";
-import { eventLabel } from "./event-item";
+import { EventDetails } from "./event-item";
 import { EVENT_TONE, KIND_ICON, toneOf } from "./event-style";
 
 type JobEventsApi = {
@@ -117,7 +117,6 @@ export function JobEventsList({ events, today, closed = false }: { events: Calen
                     type="button"
                     onClick={() => api?.openEdit(e)}
                     disabled={!hydrated}
-                    aria-label={`${eventLabel(e)}, ${dayLabel(key)}`}
                     className={cn(
                       "flex min-h-12 w-full items-center gap-3 rounded-lg border-l-4 px-3 py-2 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
                       EVENT_TONE[toneOf(e.workspace)],
@@ -132,6 +131,7 @@ export function JobEventsList({ events, today, closed = false }: { events: Calen
                         {!e.allDay && ` · ${eventTimeLabel(e)}`}
                       </span>
                     </span>
+                    <EventDetails event={e} time={false} />
                   </button>
                 )}
               </li>

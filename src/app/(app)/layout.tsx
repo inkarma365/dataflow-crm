@@ -15,15 +15,22 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
   return (
     <TooltipProvider>
       <SearchProvider>
+        <a
+          href="#contenuto"
+          className="sr-only z-50 rounded-md bg-background px-4 py-3 text-sm font-medium shadow-lg ring-2 ring-ring focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+        >
+          Vai al contenuto
+        </a>
         <SidebarProvider defaultOpen={defaultOpen}>
           <AppSidebar user={shellUser} />
-          <SidebarInset>
+          {/* min-w-0: a flex item never grows past the viewport to fit wide content */}
+          <SidebarInset className="min-w-0">
             <MobileTopBar user={shellUser} />
             <div className="hidden h-14 items-center gap-3 px-4 md:flex">
               <SidebarTrigger className="-ml-1" />
               <SearchBarButton />
             </div>
-            <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:px-8 md:pt-2 md:pb-10">
+            <main id="contenuto" tabIndex={-1} className="mx-auto w-full outline-none max-w-6xl flex-1 px-4 pt-5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:px-8 md:pt-2 md:pb-10">
               {children}
             </main>
             <BottomNav />

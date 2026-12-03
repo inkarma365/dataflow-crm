@@ -107,7 +107,15 @@ test("Assegnatari: add and remove; the last one cannot be removed", async ({ pag
 
   await list.getByRole("button", { name: "Rimuovi Admin Test" }).click();
   await expect(list.getByText("Admin Test", { exact: true })).toHaveCount(0);
-  await expect(list.getByRole("button", { name: "Rimuovi Operatore Test" })).toBeDisabled();
+  // focus is not lost with the removed row: the remaining × cannot act, so "Aggiungi" gets it
+  await expect(add).toBeFocused();
+  const lastOne = list.getByRole("button", { name: "Rimuovi Operatore Test" });
+  await expect(lastOne).toBeDisabled(); // aria-disabled: still focusable, and it says why
+  await expect(lastOne).toHaveAccessibleDescription(/Deve restare almeno un assegnatario/);
+  await lastOne.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/Deve restare almeno un assegnatario/)).toBeVisible();
+  await expect(list.getByText("Operatore Test", { exact: true })).toBeVisible();
   await expect(timeline(page).getByText("Rimossa l'assegnazione a Admin Test")).toBeVisible();
 
   await add.click();

@@ -1,4 +1,4 @@
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
@@ -9,6 +9,8 @@ export type Attachment = typeof attachment.$inferSelect;
 export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
 
 export const ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024;
+/** Photo grid thumbnails are made in the browser (~360 px, a few tens of KB). */
+export const THUMB_MAX_BYTES = 512 * 1024;
 export const ATTACHMENT_MIMES = {
   "image/webp": "webp",
   "image/jpeg": "jpg",
@@ -47,13 +49,20 @@ function matchesMagic(b: Buffer, mime: AttachmentMime): boolean {
 
 const isMime = (m: string): m is AttachmentMime => Object.hasOwn(ATTACHMENT_MIMES, m);
 
+/** `<jobId>/<uuid>.webp` → `<jobId>/<uuid>.thumb.webp`: a photo's thumbnail sits next to it. */
+export function thumbPath(rel: string): string {
+  return rel.replace(/(\.[a-z]+)$/, ".thumb$1");
+}
+
 /**
  * Stores a file in `${DATA_DIR}/uploads/<jobId>/<uuid>.<ext>` and records it.
  * Accepts webp/jpeg/png/pdf up to 8 MB; the stored `path` is relative to the uploads dir.
+ * `thumb` (photos): a small copy made by the browser, same mime, stored as `<uuid>.thumb.<ext>`;
+ * one that does not qualify is ignored (the grid then shows the photo itself).
  */
 export function saveAttachment(
   db: Db,
-  input: { jobId: string; kind: AttachmentKind; file: { buffer: Buffer; mime: string } },
+  input: { jobId: string; kind: AttachmentKind; file: { buffer: Buffer; mime: string }; thumb?: { buffer: Buffer; mime: string } | null },
   byUserId: string,
   now: Date = new Date(),
 ): Attachment {
@@ -75,6 +84,11 @@ export function saveAttachment(
   const abs = path.join(uploadsDir(), input.jobId, `${id}.${ATTACHMENT_MIMES[mime]}`);
   mkdirSync(/*turbopackIgnore: true*/ path.dirname(abs), { recursive: true });
   writeFileSync(/*turbopackIgnore: true*/ abs, buffer);
+  const t = input.thumb;
+  const thumbAbs = path.join(uploadsDir(), ...thumbPath(rel).split("/"));
+  const withThumb =
+    !!t && input.kind === "foto" && t.mime === mime && t.buffer.length > 0 && t.buffer.length <= THUMB_MAX_BYTES && matchesMagic(t.buffer, mime);
+  if (withThumb) writeFileSync(/*turbopackIgnore: true*/ thumbAbs, t.buffer);
   try {
     return db
       .insert(attachment)
@@ -82,20 +96,29 @@ export function saveAttachment(
       .returning()
       .get();
   } catch (e) {
-    try {
-      unlinkSync(/*turbopackIgnore: true*/ abs);
-    } catch {}
+    for (const f of withThumb ? [abs, thumbAbs] : [abs]) {
+      try {
+        unlinkSync(/*turbopackIgnore: true*/ f);
+      } catch {}
+    }
     throw e;
   }
 }
 
-/** The attachment row and its absolute path (null if unknown or the path escapes the uploads dir). */
-export function readAttachment(db: Db, id: string): { attachment: Attachment; absPath: string } | null {
+/**
+ * The attachment row and its absolute path (null if unknown or the path escapes the uploads dir).
+ * `thumb`: the photo's thumbnail when one was stored, else the file itself.
+ */
+export function readAttachment(db: Db, id: string, opts: { thumb?: boolean } = {}): { attachment: Attachment; absPath: string } | null {
   const row = db.select().from(attachment).where(eq(attachment.id, id)).get();
   if (!row) return null;
   const base = uploadsDir();
   const absPath = path.join(base, ...row.path.split("/"));
   if (!absPath.startsWith(base + path.sep)) return null;
+  if (opts.thumb && row.kind === "foto") {
+    const small = path.join(base, ...thumbPath(row.path).split("/"));
+    if (existsSync(/*turbopackIgnore: true*/ small)) return { attachment: row, absPath: small };
+  }
   return { attachment: row, absPath };
 }
 

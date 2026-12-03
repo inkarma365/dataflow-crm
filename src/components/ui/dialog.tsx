@@ -71,12 +71,13 @@ function DialogContent({
           <DialogPrimitive.Close data-slot="dialog-close" asChild>
             <Button
               variant="ghost"
-              className="absolute top-2 right-2"
+              // 44 px on touch screens (project constraint), compact from md up
+              className="absolute top-1 right-1 size-11 md:top-2 md:right-2 md:size-7"
               size="icon-sm"
             >
               <XIcon
               />
-              <span className="sr-only">Close</span>
+              <span className="sr-only">Chiudi</span>
             </Button>
           </DialogPrimitive.Close>
         )}
@@ -89,7 +90,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-2", className)}
+      className={cn("flex flex-col gap-2 pr-8 md:pr-6", className)}
       {...props}
     />
   )
@@ -115,7 +116,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close asChild>
-          <Button variant="outline">Close</Button>
+          <Button variant="outline">Chiudi</Button>
         </DialogPrimitive.Close>
       )}
     </div>

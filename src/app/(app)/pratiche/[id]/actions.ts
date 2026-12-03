@@ -94,11 +94,17 @@ export async function markWhatsAppClickedAction(eventId: string): Promise<void> 
 export async function uploadPhotoAction(jobId: string, form: FormData): Promise<ActionResult<{ id: string }>> {
   const user = await requireUser();
   const file = form.get("file");
+  const thumb = form.get("thumb"); // optional small copy for the grid (made in the browser)
   if (!isId(jobId) || !(file instanceof Blob)) return { ok: false, error: "Richiesta non valida" };
   try {
     const a = saveAttachment(
       getDb(),
-      { jobId, kind: "foto", file: { buffer: Buffer.from(await file.arrayBuffer()), mime: file.type } },
+      {
+        jobId,
+        kind: "foto",
+        file: { buffer: Buffer.from(await file.arrayBuffer()), mime: file.type },
+        thumb: thumb instanceof Blob ? { buffer: Buffer.from(await thumb.arrayBuffer()), mime: thumb.type } : null,
+      },
       user.id,
     );
     revalidatePath(`/pratiche/${jobId}`);
