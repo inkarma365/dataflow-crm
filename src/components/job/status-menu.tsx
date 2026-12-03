@@ -31,6 +31,7 @@ import type { JobQuote } from "@/server/job-page";
 import { QuoteDialog, RecordResponseDialog } from "./quote-card";
 import { StatusDot } from "./status-badge";
 import { showStatusToast } from "./status-toast";
+import { useJobEvents } from "@/components/calendar/job-events";
 
 /**
  * Header status actions: primary "→ <suggested next>" and the "Cambia stato" menu. Both open
@@ -63,6 +64,7 @@ export function StatusActions({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [recordDecision, setRecordDecision] = useState<"approve" | "reject" | null>(null);
   const next = suggestedNext(status);
+  const jobEvents = useJobEvents();
 
   function open(to: Status) {
     if (to === "preventivo_inviato") return setQuoteOpen(true);
@@ -87,7 +89,9 @@ export function StatusActions({
         return;
       }
       setTarget(null);
-      showStatusToast(r);
+      // ready for pickup: offer to schedule it right away
+      const followUp = to === "pronto" && jobEvents ? { label: "Fissa il ritiro", onClick: () => jobEvents.openNew("ritiro") } : undefined;
+      showStatusToast(r, undefined, followUp);
     });
   }
 

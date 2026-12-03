@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import { JobEventsList, JobEventsProvider } from "@/components/calendar/job-events";
 import { DevicesCard } from "@/components/job/devices";
 import { DocumentsCard, PrintPrompt } from "@/components/job/documents";
 import { JobHeader } from "@/components/job/header";
@@ -14,6 +15,7 @@ import { Timeline } from "@/components/job/timeline";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getDb } from "@/db/client";
 import { INTAKE_MODE_OPTIONS } from "@/domain/intake";
+import { romeDateKey } from "@/domain/rome-time";
 import { isTerminal } from "@/domain/status";
 import { requireUser } from "@/lib/session";
 import { getDeps } from "@/server/deps";
@@ -96,7 +98,7 @@ export default async function PraticaPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireUser();
+  const me = await requireUser();
   const { id } = await params;
   const { stampa, firma } = await searchParams;
   const data = loadJobPage(getDb(), id, getDeps().baseUrl);
@@ -104,7 +106,12 @@ export default async function PraticaPage({
   const { job } = data;
 
   return (
-    <>
+    <JobEventsProvider
+      job={{ id: job.id, code: job.code, workspace: job.workspace }}
+      assigneeIds={data.assignees.map((a) => a.id)}
+      users={data.users}
+      meId={me.id}
+    >
       <JobHeader data={data} />
       <PrintPrompt
         jobId={job.id}
@@ -151,6 +158,10 @@ export default async function PraticaPage({
             )}
           </Section>
 
+          <Section title="Appuntamenti">
+            <JobEventsList events={data.events} today={romeDateKey(new Date())} />
+          </Section>
+
           <Section title="Documenti">
             <DocumentsCard jobId={job.id} customerEmail={data.customer.email} />
           </Section>
@@ -175,6 +186,6 @@ export default async function PraticaPage({
           )}
         </aside>
       </div>
-    </>
+    </JobEventsProvider>
   );
 }
