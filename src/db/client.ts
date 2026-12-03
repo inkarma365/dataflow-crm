@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { drizzle } from "drizzle-orm/node-sqlite";
-import { withCleanParams } from "./sanitize";
+import { withCleanParams } from "./sanitize.ts"; // .ts: scripts/create-user.ts runs this file with plain node
 
 function makeDb(file: string) {
   const client = new DatabaseSync(file);
