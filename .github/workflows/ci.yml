@@ -71,3 +71,44 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+
+  release:
+    name: Release Linux (standalone, deploy simulato)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: shellcheck
+        run: shellcheck scripts/deploy.sh tests/deploy/simulate-deploy.sh
+      - name: Build and assemble release/ (deploy.sh --local, no SSH)
+        run: bash scripts/deploy.sh --local
+      - name: No native binaries, symlinks or .env in the release
+        run: |
+          find release -name '*.node' -o -type l -o -name '.env*' | tee found.txt
+          test ! -s found.txt
+          cat release/RELEASE
+      - name: node server.js with a production env answers /api/healthz
+        run: |
+          DATA=$(mktemp -d)
+          export NODE_ENV=production PORT=3200 HOSTNAME=127.0.0.1 DATA_DIR="$DATA" \
+            BETTER_AUTH_SECRET="$(openssl rand -base64 32)" SECRETS_KEY="$(openssl rand -base64 32)" \
+            BETTER_AUTH_URL=https://crm.example.test PUBLIC_BASE_URL=https://crm.example.test
+          cd release
+          node --disable-warning=ExperimentalWarning scripts/create-user.mjs \
+            --email admin@example.test --name "Admin Prova" --password prova-password-123 --role admin
+          node --disable-warning=ExperimentalWarning server.js > ../server.log 2>&1 &
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:3200/api/healthz && break; sleep 1; done
+          echo
+          cd ..
+          SMOKE_URL=http://127.0.0.1:3200 SMOKE_ORIGIN=https://crm.example.test \
+            SMOKE_EMAIL=admin@example.test SMOKE_PASSWORD=prova-password-123 node scripts/release-smoke.mjs \
+            || { cat server.log; exit 1; }
+          kill %1
+      - name: Install pm2
+        run: npm install -g pm2@7 --no-audit --no-fund
+      - name: Simulated deploy (fake ssh), backup, redeploy, rollback, restore
+        run: bash tests/deploy/simulate-deploy.sh

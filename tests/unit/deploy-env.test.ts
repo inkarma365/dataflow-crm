@@ -1,0 +1,86 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { deployEnvReport } from "@/lib/deploy-env";
+
+const root = mkdtempSync(path.join(os.tmpdir(), "crm-deploy-env-"));
+const appDir = path.join(root, "htdocs", "crm.example.it");
+const dataDir = path.join(root, "crm-data");
+mkdirSync(appDir, { recursive: true });
+mkdirSync(dataDir, { recursive: true });
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const good = {
+  DATA_DIR: dataDir,
+  BETTER_AUTH_SECRET: "x".repeat(40),
+  BETTER_AUTH_URL: "https://crm.example.it",
+  PUBLIC_BASE_URL: "https://crm.example.it",
+  SECRETS_KEY: Buffer.alloc(32, 1).toString("base64"),
+  PORT: "3048",
+  VAPID_PUBLIC_KEY: "pub",
+  VAPID_PRIVATE_KEY: "priv",
+  SMTP_HOST: "smtp.example.it",
+  MAIL_FROM: "CRM <crm@example.it>",
+};
+const opts = { appDir, envMode: 0o100600, platform: "linux" as const };
+
+describe("deployEnvReport", () => {
+  it("accepts a complete production .env", () => {
+    expect(deployEnvReport(good, opts)).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("refuses a missing .env without looking further", () => {
+    const r = deployEnvReport({}, { ...opts, envMode: null });
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toMatch(/\.env non trovato/);
+  });
+
+  it("refuses a .env readable by group or others (Linux), not on Windows", () => {
+    expect(deployEnvReport(good, { ...opts, envMode: 0o100644 }).errors.join()).toMatch(/chmod 600/);
+    expect(deployEnvReport(good, { ...opts, envMode: 0o100640 }).errors.join()).toMatch(/permessi 640/);
+    expect(deployEnvReport(good, { ...opts, envMode: 0o100666, platform: "win32" }).errors).toEqual([]);
+  });
+
+  it("includes the start-up checks (https URLs, secrets)", () => {
+    const r = deployEnvReport({ ...good, BETTER_AUTH_URL: "http://crm.example.it", SECRETS_KEY: "short" }, opts);
+    expect(r.errors.some((e) => e.startsWith("BETTER_AUTH_URL"))).toBe(true);
+    expect(r.errors.some((e) => e.startsWith("SECRETS_KEY"))).toBe(true);
+  });
+
+  it("requires a valid PORT", () => {
+    expect(deployEnvReport({ ...good, PORT: "" }, opts).errors.join()).toMatch(/PORT non impostata/);
+    expect(deployEnvReport({ ...good, PORT: "80a" }, opts).errors.join()).toMatch(/PORT non valida/);
+  });
+
+  it("refuses DATA_DIR inside the app folder (absolute or relative)", () => {
+    const inside = path.join(appDir, "data");
+    mkdirSync(inside, { recursive: true });
+    expect(deployEnvReport({ ...good, DATA_DIR: inside }, opts).errors.join()).toMatch(/DATA_DIR è dentro/);
+    expect(deployEnvReport({ ...good, DATA_DIR: appDir }, opts).errors.join()).toMatch(/DATA_DIR è dentro/);
+    // a sibling whose name starts like the app folder is outside
+    const sibling = `${appDir}-data`;
+    mkdirSync(sibling, { recursive: true });
+    expect(deployEnvReport({ ...good, DATA_DIR: sibling }, opts).errors).toEqual([]);
+  });
+
+  it("refuses the e2e rate-limit switch", () => {
+    expect(deployEnvReport({ ...good, AUTH_RATE_LIMIT_DISABLED: "1" }, opts).errors.join()).toMatch(/AUTH_RATE_LIMIT_DISABLED/);
+  });
+
+  it("warns, without failing, when push or email will be off", () => {
+    const noPush = deployEnvReport({ ...good, VAPID_PRIVATE_KEY: "" }, opts);
+    expect(noPush.errors).toEqual([]);
+    expect(noPush.warnings.join()).toMatch(/push disattivate/);
+    expect(deployEnvReport({ ...good, SMTP_HOST: "" }, opts).warnings.join()).toMatch(/SMTP_HOST non impostato/);
+    expect(deployEnvReport({ ...good, MAIL_TRANSPORT: "outbox" }, opts).warnings.join()).toMatch(/NON partono/);
+    expect(deployEnvReport({ ...good, NEXT_PUBLIC_VAPID_PUBLIC_KEY: "other" }, opts).warnings.join()).toMatch(/NEXT_PUBLIC_VAPID_PUBLIC_KEY diversa/);
+    expect(deployEnvReport({ ...good, PUBLIC_BASE_URL: "https://altro.example.it" }, opts).warnings.join()).toMatch(/origini diverse/);
+  });
+
+  it("never echoes secret values", () => {
+    const secret = "S3cr3t-value-that-must-not-leak";
+    const r = deployEnvReport({ ...good, BETTER_AUTH_SECRET: secret.slice(0, 10), SMTP_HOST: "", MAIL_TRANSPORT: "outbox" }, opts);
+    expect([...r.errors, ...r.warnings].join("\n")).not.toContain(secret.slice(0, 10));
+  });
+});

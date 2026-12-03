@@ -1,5 +1,8 @@
 import type { NextConfig } from "next";
 
+/** sharp and its platform binaries (@img/sharp-<os>-<arch>): never loaded, never shipped. */
+const NATIVE_IMAGE_LIBS = ["**/node_modules/sharp/**/*", "**/node_modules/@img/**/*"];
+
 const nextConfig: NextConfig = {
   output: "standalone",
   experimental: {
@@ -17,6 +20,14 @@ const nextConfig: NextConfig = {
     "/api/jobs/**": ["./assets/fonts/**/*"],
     "/pratiche/**": ["./assets/fonts/**/*"],
     "/impostazioni/**": ["./assets/fonts/**/*"], // conditions PDF preview
+  },
+  // No native binaries in the release (built on Windows, run on Linux): Next traces sharp (and its
+  // platform package, e.g. @img/sharp-win32-x64/*.node) for the image optimizer, which
+  // images.unoptimized never uses. The production server trace only honours the "next-server" key;
+  // "/*" covers the route traces. scripts/deploy.sh fails if any *.node file is still in the release.
+  outputFileTracingExcludes: {
+    "next-server": NATIVE_IMAGE_LIBS,
+    "/*": NATIVE_IMAGE_LIBS,
   },
   async headers() {
     return [
