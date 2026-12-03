@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { SPLASH_DEVICES } from "../../src/lib/splash-screens";
 import { ADMIN, OPERATOR, login } from "./helpers";
 
 // PWA checks run on desktop Chromium only (service worker + production build).
@@ -197,7 +198,7 @@ test("team pages link the manifest and iOS launch screens; customer pages do not
   await expect(page.locator('link[rel="manifest"]')).toHaveCount(1);
   await expect(page.locator('meta[name="apple-mobile-web-app-title"]')).toHaveAttribute("content", "Dataflow");
   const splash = page.locator('link[rel="apple-touch-startup-image"]');
-  await expect(splash).toHaveCount(10);
+  await expect(splash).toHaveCount(SPLASH_DEVICES.length * 2); // light + dark
   const first = await splash.first().getAttribute("href");
   expect((await page.request.get(first!)).headers()["content-type"]).toBe("image/png");
 
@@ -212,7 +213,11 @@ test("a server action from an older deploy offers Ricarica instead of a dead scr
   await login(page, OPERATOR);
   await page.goto("/profilo");
   const email = page.getByRole("switch", { name: "Notifiche email" });
+  // enabled only once hydrated (a click before would post nothing), and the page idle: under load
+  // the routed click used to land before React was ready (flaky on desktop, Task 16 #8)
   await expect(email).toBeEnabled();
+  await expect(page.locator("[data-hydrated=true]").first()).toBeAttached({ timeout: 30_000 });
+  await page.waitForLoadState("networkidle");
   // what the new server answers to an action id it does not know
   await page.route("**/profilo", async (route) => {
     if (route.request().method() === "POST" && route.request().headers()["next-action"]) {

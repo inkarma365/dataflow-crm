@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { updateNotificationPrefsAction } from "@/app/(app)/profilo/actions";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { useHydrated } from "@/hooks/use-hydrated";
 import { HIT_44 } from "@/lib/utils";
 import type { NotificationPrefs as Prefs } from "@/server/profile";
 
@@ -25,6 +26,7 @@ const ROWS: { key: keyof Prefs; label: string; hint: string }[] = [
 export function NotificationPrefs({ initial }: { initial: Prefs }) {
   const [prefs, setPrefs] = useState(initial);
   const [pending, startTransition] = useTransition();
+  const hydrated = useHydrated(); // a tap before hydration would do nothing: disabled until then
 
   const change = (key: keyof Prefs, value: boolean) => {
     const before = prefs;
@@ -42,7 +44,7 @@ export function NotificationPrefs({ initial }: { initial: Prefs }) {
   };
 
   return (
-    <div className="divide-y">
+    <div className="divide-y" data-hydrated={hydrated}>
       {ROWS.map((row) => (
         <div key={row.key} className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0">
           <div className="min-w-0">
@@ -57,7 +59,7 @@ export function NotificationPrefs({ initial }: { initial: Prefs }) {
             id={`pref-${row.key}`}
             aria-describedby={`pref-${row.key}-hint`}
             checked={prefs[row.key]}
-            disabled={pending}
+            disabled={!hydrated || pending}
             onCheckedChange={(v) => change(row.key, v)}
             className={HIT_44}
           />
