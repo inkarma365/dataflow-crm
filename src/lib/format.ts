@@ -1,3 +1,5 @@
+import { romeDaysSince } from "@/domain/rome-time";
+
 const TZ = "Europe/Rome";
 const dateFmt = new Intl.DateTimeFormat("it-IT", { timeZone: TZ, day: "2-digit", month: "2-digit", year: "numeric" });
 const timeFmt = new Intl.DateTimeFormat("it-IT", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
@@ -32,9 +34,12 @@ export function formatEuro(cents: number): string {
   return euroFmt.format(cents / 100);
 }
 
-/** Whole days elapsed from `from` to `now` (never negative). */
+/**
+ * Days from `from` to `now` counted as Europe/Rome calendar days, never negative: a status changed
+ * yesterday evening is "1 g" this morning, as on the Home list (never blocks of 24 hours).
+ */
 export function daysSince(from: Date | string, now: Date = new Date()): number {
-  return Math.max(0, Math.floor((now.getTime() - new Date(from).getTime()) / 86_400_000));
+  return romeDaysSince(new Date(from), now);
 }
 
 /** "Mario Rossi" → "MR" (avatar fallback). */
