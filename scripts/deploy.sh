@@ -159,7 +159,8 @@ tar xzf "$RELEASES/$ARCHIVE" -C "$STAGE"
 
 # Database snapshot while the old code still runs, before the new code migrates (data rollback)
 SNAP="$RELEASES/pre-$MODE-$(date +%Y%m%d-%H%M%S).sqlite"
-(cd "$DIR" && node --env-file=.env "$STAGE/scripts/backup.mjs" --snapshot "$SNAP" --if-exists)   || { echo "ERRORE: snapshot del database non riuscito: deploy annullato"; rm -rf "$STAGE"; exit 1; }
+(cd "$DIR" && node --env-file=.env --disable-warning=ExperimentalWarning "$STAGE/scripts/backup.mjs" --snapshot "$SNAP" --if-exists) \
+  || { echo "ERRORE: snapshot del database non riuscito: deploy annullato"; rm -rf "$STAGE"; exit 1; }
 
 # Swap: replace only the entries the release brings (.env and anything else in DIR stay)
 for entry in "$STAGE"/* "$STAGE"/.[!.]*; do
