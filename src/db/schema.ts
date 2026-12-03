@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
+  customType,
   index,
   integer,
   primaryKey,
@@ -8,6 +9,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import { deepStripControls } from "./sanitize.ts";
 
 export const STATUSES = [
   "preso_in_carico",
@@ -40,6 +42,18 @@ export const EVENT_KINDS = [
 ] as const;
 
 const ts = (name: string) => integer(name, { mode: "timestamp_ms" });
+
+/**
+ * JSON stored as text (same column type as `text(name, { mode: "json" })`), but the strings inside
+ * lose their C0 controls before serialisation: once stringified they are `\u0000`-style escapes
+ * that the bound-value choke point (src/db/sanitize.ts) cannot see.
+ */
+const json = <T>(name: string) =>
+  customType<{ data: T; driverData: string }>({
+    dataType: () => "text",
+    toDriver: (value) => JSON.stringify(deepStripControls(value)),
+    fromDriver: (value) => JSON.parse(value) as T,
+  })(name);
 
 // NOTE: columns referencing users (createdById, authorId, byUserId, userId,
 // assignment_rule.userIds) are plain text with no FK: the Better Auth `user`
@@ -138,7 +152,7 @@ export const job = sqliteTable(
     status: text("status", { enum: STATUSES }).notNull(),
     urgency: text("urgency", { enum: URGENCIES }).notNull(),
     category: text("category"),
-    symptoms: text("symptoms", { mode: "json" }).$type<string[]>().notNull(),
+    symptoms: json<string[]>("symptoms").notNull(),
     description: text("description").notNull(),
     priorityData: text("priorityData"),
     secretEnc: text("secretEnc"),
@@ -151,14 +165,12 @@ export const job = sqliteTable(
     publicToken: text("publicToken").notNull().unique(),
     signToken: text("signToken"),
     signTokenExpiresAt: ts("signTokenExpiresAt"),
-    signature: text("signature", { mode: "json" }).$type<JobSignature>(),
+    signature: json<JobSignature>("signature"),
     quoteAmountCents: integer("quoteAmountCents"),
     quoteDescription: text("quoteDescription"),
     quoteVersion: integer("quoteVersion").notNull().default(0),
     quoteSentAt: ts("quoteSentAt"),
-    quoteResponse: text("quoteResponse", {
-      mode: "json",
-    }).$type<QuoteResponse>(),
+    quoteResponse: json<QuoteResponse>("quoteResponse"),
     createdById: text("createdById").notNull(),
     createdAt: ts("createdAt").notNull(),
     updatedAt: ts("updatedAt").notNull(),
@@ -321,7 +333,7 @@ export const assignmentRule = sqliteTable("assignment_rule", {
   deviceType: text("deviceType"),
   category: text("category"),
   urgency: text("urgency", { enum: URGENCIES }),
-  userIds: text("userIds", { mode: "json" }).$type<string[]>().notNull(),
+  userIds: json<string[]>("userIds").notNull(),
   position: integer("position").notNull(),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
 });
@@ -337,7 +349,7 @@ export const pushSubscription = sqliteTable("push_subscription", {
 
 export const setting = sqliteTable("setting", {
   key: text("key").primaryKey(),
-  value: text("value", { mode: "json" }).$type<unknown>().notNull(),
+  value: json<unknown>("value").notNull(),
 });
 
 export const sequence = sqliteTable("sequence", {

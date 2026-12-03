@@ -14,6 +14,20 @@ export function stripControls(s: string): string {
   return HAS_CONTROL.test(s) ? s.replace(CONTROLS, "") : s;
 }
 
+/**
+ * `v` with every string inside it (arrays and plain objects, at any depth) stripped of C0 controls.
+ * For JSON columns: JSON.stringify turns a raw control into a `\u0000`-style escape, which the
+ * bound-value check below can no longer see. Keys, numbers and other values are left as they are.
+ */
+export function deepStripControls<T>(v: T): T {
+  if (typeof v === "string") return stripControls(v) as T;
+  if (Array.isArray(v)) return v.map(deepStripControls) as T;
+  if (v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deepStripControls(x)])) as T;
+  }
+  return v;
+}
+
 const clean = (v: unknown): unknown => {
   if (typeof v === "string") return stripControls(v);
   // named parameters: { $name: value }
