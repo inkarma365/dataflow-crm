@@ -9,6 +9,16 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import type { AddressParts, ShipmentParty } from "../domain/address.ts";
+import {
+  type LabelFile,
+  type Parcel,
+  PICKUP_RANGES,
+  PRICING_MODES,
+  SHIPMENT_DIRECTIONS,
+  SHIPMENT_STATUS_KEYS,
+  SHIPPING_ENVIRONMENTS,
+} from "../domain/shipping-types.ts";
 import { deepStripControls } from "./sanitize.ts";
 
 export const STATUSES = [
@@ -67,7 +77,10 @@ export const customer = sqliteTable("customer", {
   taxCode: text("taxCode"),
   phone: text("phone"),
   email: text("email"),
+  /** Formatted address (`formatAddress(addressParts)` when structured; free text on legacy rows). */
   address: text("address"),
+  /** Structured address (null on customers created before shipping: "Da completare" when shipping). */
+  addressParts: json<AddressParts>("addressParts"),
   privacyAcceptedAt: ts("privacyAcceptedAt"),
   notes: text("notes"),
   createdAt: ts("createdAt").notNull(),
@@ -167,6 +180,8 @@ export const job = sqliteTable(
     signTokenExpiresAt: ts("signTokenExpiresAt"),
     signature: json<JobSignature>("signature"),
     quoteAmountCents: integer("quoteAmountCents"),
+    /** Part of `quoteAmountCents` due to shipments ("di cui spedizione"); null = none. */
+    quoteShippingCents: integer("quoteShippingCents"),
     quoteDescription: text("quoteDescription"),
     quoteVersion: integer("quoteVersion").notNull().default(0),
     quoteSentAt: ts("quoteSentAt"),
@@ -325,6 +340,65 @@ export const todoPin = sqliteTable(
     position: integer("position").notNull(),
   },
   (t) => [uniqueIndex("todo_pin_user_kind_ref_uq").on(t.userId, t.kind, t.refId)],
+);
+
+/**
+ * A Paccofacile shipment of a job (pickup at the customer's or return to the customer).
+ * `sender` / `recipient` are snapshots taken when the shipment is requested. The persistent markers
+ * `saveStartedAt` / `buyStartedAt` are committed before each external call so that a crash never
+ * leads to a second `save` or `buy` (see docs/superpowers/specs/2026-12-04-spedizioni-indirizzi-design.md).
+ * Amounts in cents, VAT included.
+ */
+export const shipment = sqliteTable(
+  "shipment",
+  {
+    /** UUID, also sent to Paccofacile as `additional_information.reference`. */
+    id: text("id").primaryKey(),
+    jobId: text("jobId")
+      .notNull()
+      .references(() => job.id),
+    direction: text("direction", { enum: SHIPMENT_DIRECTIONS }).notNull(),
+    status: text("status", { enum: SHIPMENT_STATUS_KEYS }).notNull(),
+    environment: text("environment", { enum: SHIPPING_ENVIRONMENTS }).notNull(),
+    pfShipmentId: integer("pfShipmentId"),
+    serviceId: integer("serviceId"),
+    carrier: text("carrier"),
+    serviceName: text("serviceName"),
+    /** Rome calendar day `YYYY-MM-DD`. */
+    pickupDate: text("pickupDate"),
+    pickupRange: text("pickupRange", { enum: PICKUP_RANGES }),
+    sender: json<ShipmentParty>("sender").notNull(),
+    recipient: json<ShipmentParty>("recipient").notNull(),
+    parcels: json<Parcel[]>("parcels").notNull(),
+    insuranceCents: integer("insuranceCents"),
+    /** `price_total.amount` of the chosen service; fixed at purchase. */
+    costCents: integer("costCents"),
+    pricingMode: text("pricingMode", { enum: PRICING_MODES }).notNull(),
+    customerPriceCents: integer("customerPriceCents").notNull().default(0),
+    /** The chosen `services_available[i]` as received, for audit. */
+    quoteSnapshot: json<unknown>("quoteSnapshot"),
+    trackingNumbers: json<string[]>("trackingNumbers").notNull().default(sql`'[]'`),
+    printerRequired: integer("printerRequired", { mode: "boolean" }).notNull().default(false),
+    labelFiles: json<LabelFile[]>("labelFiles").notNull().default(sql`'[]'`),
+    labelAttempts: integer("labelAttempts").notNull().default(0),
+    labelNextAttemptAt: ts("labelNextAttemptAt"),
+    /** Italian message of the last failure. */
+    lastError: text("lastError"),
+    saveStartedAt: ts("saveStartedAt"),
+    buyStartedAt: ts("buyStartedAt"),
+    customerNotifiedAt: ts("customerNotifiedAt"),
+    customerLabelSentAt: ts("customerLabelSentAt"),
+    labelPurgedAt: ts("labelPurgedAt"),
+    createdById: text("createdById").notNull(),
+    createdAt: ts("createdAt").notNull(),
+    updatedAt: ts("updatedAt").notNull(),
+    purchasedAt: ts("purchasedAt"),
+    deliveredAt: ts("deliveredAt"),
+  },
+  (t) => [
+    index("shipment_jobId_idx").on(t.jobId),
+    index("shipment_status_label_idx").on(t.status, t.labelNextAttemptAt),
+  ],
 );
 
 export const assignmentRule = sqliteTable("assignment_rule", {

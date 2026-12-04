@@ -1,3 +1,5 @@
+import { emptyAddressParts } from "./address";
+import type { ParcelPreset, ShippingSettings } from "./shipping-types";
 import type { Status } from "./status";
 
 export type StatusTemplate = {
@@ -25,6 +27,7 @@ export type Settings = {
   staleDays: number;
   custodyDays: number;
   workCopyDays: number;
+  shipping: ShippingSettings;
 };
 
 export type DeepPartial<T> = {
@@ -33,7 +36,7 @@ export type DeepPartial<T> = {
 
 const BOZZA = "BOZZA — testo da far verificare a un legale";
 
-const PRIVACY = `Trattamento dei dati personali. Ai sensi del Regolamento (UE) 2016/679 (GDPR), il titolare del trattamento è Dataflow di Carta Francesco. I dati del Cliente sono trattati esclusivamente per eseguire il servizio richiesto e per gli adempimenti di legge connessi. Per esercitare i propri diritti o chiedere informazioni il Cliente può scrivere a info@data-flow.pro.`;
+const PRIVACY = `Trattamento dei dati personali. Ai sensi del Regolamento (UE) 2016/679 (GDPR), il titolare del trattamento è Dataflow di Carta Francesco. I dati del Cliente sono trattati solo per eseguire il servizio richiesto e gli adempimenti di legge; per le spedizioni sono comunicati a Paccofacile e al corriere. Per esercitare i propri diritti o chiedere informazioni il Cliente può scrivere a info@data-flow.pro.`;
 
 const FORO = `Foro competente. Per ogni controversia, se il Cliente è un consumatore, è competente il giudice del luogo di residenza o domicilio del Cliente; se il Cliente è un professionista, è competente in via esclusiva il Foro di Ferrara.`;
 
@@ -149,6 +152,41 @@ const TEMPLATES: Record<Status, StatusTemplate> = {
   ),
 };
 
+const pacco = (kg: number, l: number, h: number, d: number): ParcelPreset["parcel"] => ({
+  type: "pacco",
+  weightGrams: kg * 1000,
+  lengthCm: l,
+  heightCm: h,
+  depthCm: d,
+});
+
+/** Initial parcel per device type (UX §9, editable in Impostazioni › Spedizioni). */
+const PARCEL_PRESETS: Record<string, ParcelPreset> = {
+  hdd: { preset: "pacco_piccolo", parcel: pacco(1, 25, 20, 12), perDiskGrams: null },
+  pcb_hdd_ssd: { preset: "pacco_piccolo", parcel: pacco(1, 25, 20, 12), perDiskGrams: null },
+  ssd: { preset: "busta_piccola", parcel: { type: "busta", size: "PICCOLA" }, perDiskGrams: null },
+  usb_sd: { preset: "busta_piccola", parcel: { type: "busta", size: "PICCOLA" }, perDiskGrams: null },
+  smartphone: { preset: "pacco_piccolo", parcel: pacco(1, 25, 20, 12), perDiskGrams: null },
+  smartphone_tablet: { preset: "pacco_piccolo", parcel: pacco(1, 25, 20, 12), perDiskGrams: null },
+  nas: { preset: "pacco_medio", parcel: pacco(3, 40, 30, 30), perDiskGrams: 700 },
+  raid: { preset: "pacco_medio", parcel: pacco(3, 40, 30, 30), perDiskGrams: 700 },
+  server: { preset: "su_misura", parcel: pacco(15, 70, 50, 30), perDiskGrams: null },
+  scheda_pc: { preset: "pacco_medio", parcel: pacco(3, 50, 40, 15), perDiskGrams: null },
+  console: { preset: "pacco_medio", parcel: pacco(5, 50, 40, 20), perDiskGrams: null },
+  elettronica_varia: { preset: "pacco_piccolo", parcel: pacco(1, 30, 20, 15), perDiskGrams: null },
+  altro: { preset: "pacco_piccolo", parcel: pacco(1, 30, 20, 15), perDiskGrams: null },
+};
+
+/** Shipping defaults: sandbox, empty lab address, no billing choice yet (no silent default on money). */
+export const DEFAULT_SHIPPING: ShippingSettings = {
+  environment: "sandbox",
+  lab: { ...emptyAddressParts(), name: "", phone: "", email: null },
+  parcelPresets: PARCEL_PRESETS,
+  preferredServiceId: null,
+  defaultPricing: { ritiro: "gratis", ritorno: "costo" },
+  billing: { type: null, date: null },
+};
+
 export const DEFAULT_SETTINGS: Settings = {
   company: {
     name: "Dataflow",
@@ -170,4 +208,5 @@ export const DEFAULT_SETTINGS: Settings = {
   staleDays: 7,
   custodyDays: 90,
   workCopyDays: 30,
+  shipping: DEFAULT_SHIPPING,
 };

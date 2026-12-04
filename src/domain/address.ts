@@ -71,63 +71,70 @@ const nullableTrimmed = (max: number) =>
     .nullable()
     .transform((v) => (v ? v : null));
 
+const addressShape = {
+  street: trimmed(ADDRESS_LIMITS.street),
+  number: nullableTrimmed(ADDRESS_LIMITS.number),
+  kmNumber: nullableTrimmed(ADDRESS_LIMITS.kmNumber).refine((v) => v === null || /^\d+$/.test(v), {
+    message: "Il chilometro deve essere un numero",
+  }),
+  postalCode: trimmed(ADDRESS_LIMITS.postalCode),
+  city: trimmed(ADDRESS_LIMITS.city),
+  province: z
+    .string()
+    .trim()
+    .max(60)
+    .transform((v, ctx) => {
+      if (!v) return "";
+      const code = provinceCode(v);
+      if (code) return code;
+      if (/^[A-Za-z]{2}$/.test(v)) return v.toUpperCase(); // foreign region codes
+      ctx.addIssue({ code: "custom", message: "Provincia non riconosciuta: usa la sigla (es. FE)" });
+      return z.NEVER;
+    }),
+  country: z
+    .string()
+    .trim()
+    .transform((v) => (v || "IT").toUpperCase())
+    .refine((v) => /^[A-Z]{2}$/.test(v), { message: "Nazione non valida (codice di 2 lettere)" }),
+  intercom: nullableTrimmed(ADDRESS_LIMITS.intercom),
+  notes: nullableTrimmed(ADDRESS_LIMITS.notes),
+  source: z.enum(["google", "manuale"]),
+  placeId: z.string().trim().max(300).nullable(),
+  verifiedAt: z.number().int().nonnegative().nullable(),
+};
+
+const contactShape = {
+  name: trimmed(ADDRESS_LIMITS.name),
+  phone: z
+    .string()
+    .trim()
+    .refine((v) => shippingPhone(v).length <= ADDRESS_LIMITS.phone, { message: `Telefono troppo lungo (massimo ${ADDRESS_LIMITS.phone} cifre)` }),
+  email: z
+    .string()
+    .trim()
+    .max(ADDRESS_LIMITS.email)
+    .nullable()
+    .transform((v) => (v ? v : null))
+    .refine((v) => v === null || z.email().safeParse(v).success, { message: "Email non valida" }),
+};
+
+/** "snc" in any case → "SNC". */
+function normalizeSnc<T extends { number: string | null }>(p: T): T {
+  return { ...p, number: p.number && p.number.toUpperCase() === NO_HOUSE_NUMBER ? NO_HOUSE_NUMBER : p.number };
+}
+
 /**
  * Structured address, shared by client and server. All address fields may be empty: the address is
  * optional for a customer and becomes mandatory only for a shipment (`validateForShipping`).
  * Normalizes: trims, upper-cases country and "snc", turns a long province name into its code.
  */
-export const addressPartsSchema = z
-  .object({
-    street: trimmed(ADDRESS_LIMITS.street),
-    number: nullableTrimmed(ADDRESS_LIMITS.number),
-    kmNumber: nullableTrimmed(ADDRESS_LIMITS.kmNumber).refine((v) => v === null || /^\d+$/.test(v), {
-      message: "Il chilometro deve essere un numero",
-    }),
-    postalCode: trimmed(ADDRESS_LIMITS.postalCode),
-    city: trimmed(ADDRESS_LIMITS.city),
-    province: z
-      .string()
-      .trim()
-      .max(60)
-      .transform((v, ctx) => {
-        if (!v) return "";
-        const code = provinceCode(v);
-        if (code) return code;
-        if (/^[A-Za-z]{2}$/.test(v)) return v.toUpperCase(); // foreign region codes
-        ctx.addIssue({ code: "custom", message: "Provincia non riconosciuta: usa la sigla (es. FE)" });
-        return z.NEVER;
-      }),
-    country: z
-      .string()
-      .trim()
-      .transform((v) => (v || "IT").toUpperCase())
-      .refine((v) => /^[A-Z]{2}$/.test(v), { message: "Nazione non valida (codice di 2 lettere)" }),
-    intercom: nullableTrimmed(ADDRESS_LIMITS.intercom),
-    notes: nullableTrimmed(ADDRESS_LIMITS.notes),
-    source: z.enum(["google", "manuale"]),
-    placeId: z.string().trim().max(300).nullable(),
-    verifiedAt: z.number().int().nonnegative().nullable(),
-  })
-  .strict()
-  .transform((p) => ({ ...p, number: p.number && p.number.toUpperCase() === NO_HOUSE_NUMBER ? NO_HOUSE_NUMBER : p.number }));
+export const addressPartsSchema = z.object(addressShape).strict().transform(normalizeSnc);
 
-/** Contact part of a shipment party. */
+/** Address plus contact (lab in the settings, snapshots of a shipment), same normalization. */
 export const shipmentPartySchema = z
-  .object({
-    name: trimmed(ADDRESS_LIMITS.name),
-    phone: z
-      .string()
-      .trim()
-      .refine((v) => shippingPhone(v).length <= ADDRESS_LIMITS.phone, { message: `Telefono troppo lungo (massimo ${ADDRESS_LIMITS.phone} cifre)` }),
-    email: z
-      .string()
-      .trim()
-      .max(ADDRESS_LIMITS.email)
-      .nullable()
-      .transform((v) => (v ? v : null))
-      .refine((v) => v === null || z.email().safeParse(v).success, { message: "Email non valida" }),
-  })
-  .strict();
+  .object({ ...addressShape, ...contactShape })
+  .strict()
+  .transform(normalizeSnc);
 
 function countryName(code: string): string {
   try {
