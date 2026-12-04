@@ -1,0 +1,635 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { createTestDb } from "../helpers/db";
+import { testDeps } from "../helpers/deps";
+import { customer, event, eventAssignee, job, jobAssignee, note, shipment, user } from "@/db/schema";
+import { emptyAddressParts, type ShipmentParty } from "@/domain/address";
+import { uploadsDir } from "@/server/attachments";
+import { createCustomer, type CustomerInput } from "@/server/customers";
+import type { Deps } from "@/server/deps";
+import { createJob, intakeInput } from "@/server/jobs";
+import { loadJobPage } from "@/server/job-page";
+import { createFakePaccofacileClient } from "@/server/paccofacile/fake";
+import { getSettings, updateSettings } from "@/server/settings";
+import {
+  BILLING_MISSING,
+  BUY_UNCERTAIN,
+  cancelShipment,
+  confirmShipment,
+  createDraft,
+  labelAbsPath,
+  listJobShipments,
+  markDelivered,
+  nextLabelAttempt,
+  payShipment,
+  quotePreview,
+  quoteShipment,
+  refreshLabel,
+  SAVE_UNCERTAIN,
+  SHIPMENT_BUSY,
+  ShipmentAddressError,
+  shippingVars,
+} from "@/server/shipments";
+import { shippingTick } from "@/server/shipping-worker";
+import { changeStatus } from "@/server/status";
+
+const KEY = Buffer.alloc(32, 7).toString("base64");
+let dataDir = "";
+beforeAll(() => {
+  process.env.SECRETS_KEY = KEY;
+  dataDir = mkdtempSync(path.join(tmpdir(), "crm-shipments-"));
+  process.env.DATA_DIR = dataDir;
+});
+afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
+
+const START = new Date("2026-12-02T09:00:00Z");
+const MIN = 60_000;
+
+const LAB: ShipmentParty = {
+  ...emptyAddressParts(),
+  street: "Corso della Giovecca",
+  number: "47/4",
+  postalCode: "44121",
+  city: "Ferrara",
+  province: "FE",
+  name: "Dataflow",
+  phone: "+39 351 335 7923",
+  email: "info@data-flow.pro",
+};
+
+const CUSTOMER_ADDRESS = {
+  ...emptyAddressParts(),
+  street: "Via Roma",
+  number: "12",
+  postalCode: "00184",
+  city: "Roma",
+  province: "RM",
+};
+
+function setup(c: Partial<CustomerInput> = {}, opts: { address?: typeof CUSTOMER_ADDRESS | null } = {}) {
+  const db = createTestDb();
+  db.insert(user).values({ id: "u1", name: "Anna", email: "anna@x.it", role: "user" }).run();
+  db.insert(user).values({ id: "u2", name: "Bruno", email: "bruno@x.it", role: "user" }).run();
+  const cust = createCustomer(db, { name: "Mario Rossi", phone: "+39 347 123 4567", email: "mario@example.com", ...c });
+  const address = opts.address === undefined ? CUSTOMER_ADDRESS : opts.address;
+  if (address) db.update(customer).set({ addressParts: address }).where(eq(customer.id, cust.id)).run();
+  updateSettings(db, { shipping: { lab: LAB } });
+  let now = START;
+  const t = testDeps({ now: () => now });
+  const { job: j } = createJob(
+    db,
+    intakeInput.parse({
+      workspace: "rd",
+      customerId: cust.id,
+      devices: [{ type: "hdd", brand: "WD", model: "Blue", serial: "WD-AAA111" }],
+      symptoms: [],
+      description: "Disco non rilevato",
+      intakeMode: "corriere",
+      urgency: "standard",
+    }),
+    "u1",
+    t.deps,
+  );
+  t.sent.length = 0;
+  t.notified.length = 0;
+  return {
+    db,
+    job: j,
+    customerId: cust.id,
+    ...t,
+    advance(ms: number) {
+      now = new Date(now.getTime() + ms);
+    },
+    get now() {
+      return now;
+    },
+  };
+}
+
+type Setup = ReturnType<typeof setup>;
+
+const row = (s: Setup, id: string) => s.db.select().from(shipment).where(eq(shipment.id, id)).get()!;
+/** formatEuro uses a no-break space before "€". */
+const sp = (x: string) => x.replace(/\u00a0/g, " ");
+const notes = (s: Setup) => s.db.select().from(note).where(eq(note.jobId, s.job.id)).all().map((n) => sp(n.body));
+const draft = (s: Setup, direction: "ritiro" | "ritorno" = "ritiro") => createDraft(s.db, { jobId: s.job.id, direction }, "u1", s.deps);
+
+async function bought(s: Setup, opts: { serviceId?: number; direction?: "ritiro" | "ritorno"; notifyCustomer?: boolean } = {}) {
+  const d = draft(s, opts.direction);
+  const r = await confirmShipment(
+    s.db,
+    { shipmentId: d.id, serviceId: opts.serviceId ?? 108, pricingMode: "gratis", notifyCustomer: opts.notifyCustomer },
+    "u1",
+    s.deps,
+  );
+  return r.shipment;
+}
+
+describe("quotes", () => {
+  it("quoteShipment returns the services ranked by price with their badges", async () => {
+    const s = setup();
+    const q = await quoteShipment(s.db, { jobId: s.job.id, direction: "ritiro", parcels: draft(s).parcels }, s.deps);
+    expect(q.services.map((x) => x.serviceId)).toEqual([110, 108, 102, 105]);
+    expect(q.services[0].badge).toBe("Più economico");
+    expect(q.services[1].priceTotalCents).toBe(679);
+    expect(q.services[0]).not.toHaveProperty("raw");
+    expect(q.from).toEqual({ name: "Mario Rossi", city: "Roma" });
+    expect(q.to).toEqual({ name: "Dataflow", city: "Ferrara" });
+    expect(s.paccofacile.calls.locality).toBe(1);
+  });
+
+  it("sender without a phone → field error in Italian, no quote", async () => {
+    const s = setup({ phone: undefined });
+    const e = await quoteShipment(s.db, { jobId: s.job.id, direction: "ritiro", parcels: draft(s).parcels }, s.deps).catch((x) => x);
+    expect(e).toBeInstanceOf(ShipmentAddressError);
+    expect(e.message).toBe("Il corriere ha bisogno di un telefono del cliente.");
+    expect(e.fields.customer.phone).toBe("Il corriere ha bisogno di un numero di telefono.");
+    expect(e.fields.lab).toBeUndefined();
+    expect(s.paccofacile.calls.quote).toBe(0);
+  });
+
+  it("customer without a structured address → field errors, lab incomplete → lab errors", async () => {
+    const s = setup({}, { address: null });
+    const e = await quoteShipment(s.db, { jobId: s.job.id, direction: "ritiro", parcels: draft(s).parcels }, s.deps).catch((x) => x);
+    expect(e.message).toBe("Serve l'indirizzo completo per richiedere il ritiro.");
+    expect(Object.keys(e.fields.customer)).toEqual(expect.arrayContaining(["street", "number", "postalCode", "city"]));
+    updateSettings(s.db, { shipping: { lab: { ...LAB, phone: "" } } });
+    s.db.update(customer).set({ addressParts: CUSTOMER_ADDRESS }).where(eq(customer.id, s.customerId)).run();
+    const e2 = await quoteShipment(s.db, { jobId: s.job.id, direction: "ritorno", parcels: draft(s).parcels }, s.deps).catch((x) => x);
+    expect(e2.message).toBe("Completa i dati del laboratorio in Impostazioni › Spedizioni.");
+    expect(e2.fields.lab.phone).toBeTruthy();
+  });
+
+  it("locality not served → Italian error on CAP and city", async () => {
+    const s = setup({}, { address: { ...CUSTOMER_ADDRESS, city: "NONSERVITA" } });
+    const e = await quoteShipment(s.db, { jobId: s.job.id, direction: "ritiro", parcels: draft(s).parcels }, s.deps).catch((x) => x);
+    expect(e).toBeInstanceOf(ShipmentAddressError);
+    expect(e.message).toBe("Nessun corriere per questa località. Controlla CAP e città del cliente.");
+    expect(s.paccofacile.calls.quote).toBe(0);
+  });
+
+  it("quotePreview needs no job: localities and parcels only, to the lab by default", async () => {
+    const s = setup();
+    const r = await quotePreview(
+      s.db,
+      { fromLocality: { postalCode: "00184", city: "Roma", province: "RM" }, parcels: [{ type: "busta", size: "PICCOLA" }] },
+      s.deps,
+    );
+    expect(r.services.length).toBe(4);
+    expect(r.environment).toBe("sandbox");
+    expect(s.paccofacile.calls.save).toBe(0);
+  });
+
+  it("not configured → Italian message", async () => {
+    const s = setup();
+    const deps: Deps = { ...s.deps, shipping: () => null };
+    await expect(quoteShipment(s.db, { jobId: s.job.id, direction: "ritiro", parcels: draft(s).parcels }, deps)).rejects.toThrow(
+      "Spedizioni non configurate",
+    );
+  });
+});
+
+describe("createDraft", () => {
+  it("bozza with the device parcel and the default pricing; a second call reuses it", () => {
+    const s = setup();
+    const a = draft(s);
+    expect(a).toMatchObject({ status: "bozza", direction: "ritiro", pricingMode: "gratis", environment: "sandbox" });
+    expect(a.parcels).toEqual([{ type: "pacco", weightGrams: 1000, lengthCm: 25, heightCm: 20, depthCm: 12 }]);
+    expect(a.sender.name).toBe("Mario Rossi");
+    expect(a.recipient.name).toBe("Dataflow");
+    const b = draft(s);
+    expect(b.id).toBe(a.id);
+    const back = draft(s, "ritorno");
+    expect(back.pricingMode).toBe("costo");
+    expect(back.sender.name).toBe("Dataflow");
+  });
+});
+
+describe("confirmShipment", () => {
+  it("save + buy: pagata, cost fixed from price_total, timeline note, 'Ritiro prenotato' email", async () => {
+    const s = setup();
+    const v = await bought(s);
+    expect(v.status).toBe("pagata");
+    expect(v.costCents).toBe(679);
+    expect(v.customerPriceCents).toBe(0);
+    expect(v.marginCents).toBe(-679);
+    expect(v).toMatchObject({ carrier: "GLS", pickupDate: "2026-12-03", pickupRange: "AM", printerRequired: true, environment: "sandbox" });
+    expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 1, label: 1 });
+    const r = row(s, v.id);
+    expect(r.saveStartedAt).not.toBeNull();
+    expect(r.buyStartedAt).not.toBeNull();
+    expect(r.purchasedAt).not.toBeNull();
+    expect(r.customerNotifiedAt).not.toBeNull();
+    expect(r.labelNextAttemptAt!.getTime()).toBe(START.getTime() + MIN);
+    expect(notes(s)).toContain("Ritiro prenotato: GLS, 03/12 mattina, costo 6,79 €, al cliente gratis");
+    expect(s.sent).toHaveLength(1);
+    expect(s.sent[0].subject).toBe(`Ritiro del suo dispositivo — pratica ${s.job.code}`);
+    expect(s.sent[0].text).toContain("passerà a ritirare il pacco giovedì 3 dicembre, in mattinata");
+    expect(s.sent[0].text).not.toContain("6,79");
+    expect(s.sent[0].attachments).toBeUndefined();
+  });
+
+  it("two concurrent confirmations → one save, one buy; the second is 'Richiesta già in corso'", async () => {
+    const s = setup();
+    const d = draft(s);
+    const input = { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" as const };
+    const results = await Promise.allSettled([confirmShipment(s.db, input, "u1", s.deps), confirmShipment(s.db, input, "u2", s.deps)]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const rejected = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect(rejected.reason.message).toBe(SHIPMENT_BUSY);
+    expect(s.paccofacile.calls.save).toBe(1);
+    expect(s.paccofacile.calls.buy).toBe(1);
+    // and once paid, a later confirmation never saves again
+    await expect(confirmShipment(s.db, input, "u1", s.deps)).rejects.toThrow("La spedizione è già pagata.");
+    expect(s.paccofacile.calls.save).toBe(1);
+  });
+
+  it("credit 0 → save only (creata, Da pagare); payShipment buys without a second save", async () => {
+    const s = setup();
+    s.paccofacile.creditCents = 0;
+    const d = draft(s);
+    const r = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "costo" }, "u1", s.deps);
+    expect(r.shipment.status).toBe("creata");
+    expect(r.shipment.nextAction?.key).toBe("paga");
+    expect(sp(r.shipment.nextAction!.label)).toBe("Paga 6,79 €");
+    expect(sp(r.shipment.lastError!)).toBe("Credito insufficiente: hai 0,00 €, servono 6,79 €.");
+    expect(r.shipment.customerPriceCents).toBe(679);
+    expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
+    expect(s.sent).toHaveLength(0);
+
+    await expect(payShipment(s.db, { shipmentId: d.id }, "u1", s.deps)).rejects.toThrow("Credito insufficiente");
+    expect(s.paccofacile.calls.buy).toBe(0);
+
+    s.paccofacile.creditCents = 2000;
+    const paid = await payShipment(s.db, { shipmentId: d.id }, "u1", s.deps);
+    expect(paid.shipment.status).toBe("pagata");
+    expect(paid.shipment.lastError).toBeNull();
+    expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 1 });
+    expect(s.paccofacile.creditCents).toBe(2000 - 679);
+  });
+
+  it("confirm on a creata shipment pays it without saving again", async () => {
+    const s = setup();
+    s.paccofacile.creditCents = 0;
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps);
+    s.paccofacile.creditCents = 1000;
+    const r = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "libero", customerPriceCents: 1000 }, "u1", s.deps);
+    expect(r.shipment).toMatchObject({ status: "pagata", customerPriceCents: 1000, marginCents: 321 });
+    expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 1 });
+  });
+
+  it("'Salva e paga dopo' saves without buying", async () => {
+    const s = setup();
+    const d = draft(s);
+    const r = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", payLater: true }, "u1", s.deps);
+    expect(r.shipment.status).toBe("creata");
+    expect(r.shipment.lastError).toBeNull();
+    expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 0, credit: 0 });
+  });
+
+  it("save refused (validation) → bozza with lastError in Italian, marker cleared", async () => {
+    const s = setup();
+    const d = draft(s);
+    s.paccofacile.failures.push({
+      op: "save",
+      status: 400,
+      body: { header: { status: "ERROR", notification: { code: 5000, messages: { errors: { pickup: { "pickup.phone": ["The pickup.phone field is required."] } } } } }, data: [] },
+    });
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow(
+      "Paccofacile chiede altri dati. telefono del mittente.",
+    );
+    const r = row(s, d.id);
+    expect(r).toMatchObject({ status: "bozza", lastError: "Paccofacile chiede altri dati. telefono del mittente.", saveStartedAt: null, pfShipmentId: null });
+    // fixed and retried: a new save is fine (the first one was refused)
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps);
+    expect(row(s, d.id).status).toBe("pagata");
+    expect(s.paccofacile.calls.save).toBe(2);
+  });
+
+  it("save without an answer (network) → errore 'Verifica su Paccofacile', never saved again", async () => {
+    const s = setup();
+    const d = draft(s);
+    s.paccofacile.failures.push({ op: "save", network: true });
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow(SAVE_UNCERTAIN);
+    expect(row(s, d.id)).toMatchObject({ status: "errore", lastError: SAVE_UNCERTAIN });
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow(SAVE_UNCERTAIN);
+    expect(s.paccofacile.calls.save).toBe(1);
+  });
+
+  it("crash after saveStartedAt (no pfShipmentId) → errore on the next request, no save", async () => {
+    const s = setup();
+    const d = draft(s);
+    s.db.update(shipment).set({ saveStartedAt: START }).where(eq(shipment.id, d.id)).run();
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow(SAVE_UNCERTAIN);
+    expect(row(s, d.id).status).toBe("errore");
+    expect(s.paccofacile.calls.save).toBe(0);
+  });
+
+  it("crash after buyStartedAt → errore 'Pagamento da verificare', no second buy", async () => {
+    const s = setup();
+    s.paccofacile.creditCents = 0;
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps);
+    s.paccofacile.creditCents = 5000;
+    s.db.update(shipment).set({ buyStartedAt: START }).where(eq(shipment.id, d.id)).run(); // the process died during buy
+    await expect(payShipment(s.db, { shipmentId: d.id }, "u1", s.deps)).rejects.toThrow("Pagamento da verificare");
+    expect(row(s, d.id)).toMatchObject({ status: "errore", lastError: BUY_UNCERTAIN });
+    expect(s.paccofacile.calls.buy).toBe(0);
+    await expect(payShipment(s.db, { shipmentId: d.id }, "u1", s.deps)).rejects.toThrow("Pagamento da verificare");
+    expect(s.paccofacile.calls.buy).toBe(0);
+    expect(notes(s)).toContain(`Ritiro da controllare: ${BUY_UNCERTAIN}`);
+  });
+
+  it("buy refused → creata with lastError; buy without an answer → errore", async () => {
+    const s = setup();
+    const d = draft(s);
+    s.paccofacile.failures.push({ op: "buy", status: 400, body: { header: { status: "ERROR", notification: { code: 4000, messages: ["ERROR_X"] } }, data: [] } });
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow(
+      "Spedizione creata ma non pagata. Il credito non è stato scalato.",
+    );
+    expect(row(s, d.id)).toMatchObject({ status: "creata", buyStartedAt: null });
+    s.paccofacile.failures.push({ op: "buy", network: true });
+    await expect(payShipment(s.db, { shipmentId: d.id }, "u1", s.deps)).rejects.toThrow(BUY_UNCERTAIN);
+    expect(row(s, d.id).status).toBe("errore");
+    expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 2 });
+  });
+
+  it("price changed since the sheet was shown → nothing saved", async () => {
+    const s = setup();
+    const d = draft(s);
+    const e = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", expectedCostCents: 600 }, "u1", s.deps).catch(
+      (x: Error) => x,
+    );
+    expect(sp((e as Error).message)).toBe("Il prezzo è cambiato: ora 6,79 € (prima 6,00 €).");
+    expect(s.paccofacile.calls.save).toBe(0);
+  });
+
+  it("live without billing settings → clear Italian error before any write", async () => {
+    const s = setup();
+    const deps: Deps = { ...s.deps, shipping: () => createFakePaccofacileClient(s.paccofacile, "live") };
+    const d = draft(s);
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", deps)).rejects.toThrow(BILLING_MISSING);
+    expect(s.paccofacile.calls.save).toBe(0);
+    updateSettings(s.db, { shipping: { billing: { type: 2, date: 1 } } });
+    const r = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", deps);
+    expect(r.shipment.environment).toBe("live");
+  });
+
+  it("'Ritiro prenotato' also without printer; no email when the switch is off", async () => {
+    const s = setup();
+    const v = await bought(s, { serviceId: 110 });
+    expect(v.printerRequired).toBe(false);
+    expect(s.sent.map((m) => m.subject)).toEqual([`Ritiro del suo dispositivo — pratica ${s.job.code}`]);
+
+    const s2 = setup();
+    const v2 = await bought(s2, { notifyCustomer: false });
+    expect(v2.status).toBe("pagata");
+    expect(s2.sent).toHaveLength(0);
+    expect(row(s2, v2.id).customerNotifiedAt).toBeNull();
+  });
+
+  it("closed job → no shipment changes", async () => {
+    const s = setup();
+    const d = draft(s);
+    await changeStatus(s.db, { jobId: s.job.id, to: "riconsegnato", byUserId: "u1", sendEmail: false }, s.deps);
+    expect(() => draft(s)).toThrow("La pratica è chiusa");
+    void d;
+  });
+});
+
+describe("labels", () => {
+  it("backoff 1, 2, 5, 10, 30, 30 minutes, none after 24 h", () => {
+    const p = START;
+    const mins = [1, 2, 3, 4, 5, 6].map((n) => (nextLabelAttempt(n, p, START)!.getTime() - START.getTime()) / MIN);
+    expect(mins).toEqual([1, 2, 5, 10, 30, 30]);
+    expect(nextLabelAttempt(9, p, new Date(START.getTime() + 24 * 60 * MIN))).toBeNull();
+  });
+
+  it("label ready at the 4th attempt → etichetta_pronta, PDF stored, label email once even with two concurrent ticks", async () => {
+    const s = setup();
+    s.paccofacile.labelReadyAfter = 3;
+    const v = await bought(s); // attempt 1 (not ready), GLS: the customer prints
+    expect(v.status).toBe("pagata");
+    s.advance(1 * MIN);
+    await shippingTick(s.db, s.deps); // attempt 2
+    expect(row(s, v.id).labelNextAttemptAt!.getTime()).toBe(s.now.getTime() + 2 * MIN);
+    s.advance(2 * MIN);
+    await shippingTick(s.db, s.deps); // attempt 3
+    expect(row(s, v.id)).toMatchObject({ status: "pagata", labelAttempts: 3, lastError: null });
+    expect(row(s, v.id).labelNextAttemptAt!.getTime()).toBe(s.now.getTime() + 5 * MIN);
+    s.advance(4 * MIN);
+    await shippingTick(s.db, s.deps); // not due yet
+    expect(s.paccofacile.calls.label).toBe(3);
+    s.advance(1 * MIN);
+    await Promise.all([shippingTick(s.db, s.deps), shippingTick(s.db, s.deps)]); // attempt 4, twice
+    const r = row(s, v.id);
+    expect(r.status).toBe("etichetta_pronta");
+    expect(s.paccofacile.calls.label).toBe(4);
+    expect(r.trackingNumbers).toEqual([`FAKE${r.pfShipmentId}`]);
+    expect(r.labelFiles).toHaveLength(1);
+    expect(r.labelFiles[0].path).toMatch(new RegExp(`^${s.job.id}/spedizioni/${r.id}-1-label-ldv\\.pdf$`));
+    expect(existsSync(path.join(uploadsDir(), r.labelFiles[0].path))).toBe(true);
+    expect(r.labelNextAttemptAt).toBeNull();
+    expect(r.customerLabelSentAt).not.toBeNull();
+    await shippingTick(s.db, s.deps);
+    s.advance(60 * MIN);
+    await shippingTick(s.db, s.deps);
+    await refreshLabel(s.db, { shipmentId: v.id }, "u1", s.deps);
+    const labelMails = s.sent.filter((m) => m.subject.startsWith("Ecco l'etichetta"));
+    expect(labelMails).toHaveLength(1);
+    expect(labelMails[0].attachments).toHaveLength(1);
+    expect(labelMails[0].attachments![0].filename).toBe(`etichetta-${s.job.code}.pdf`);
+    expect(labelMails[0].attachments![0].content.toString("latin1", 0, 5)).toBe("%PDF-");
+    expect(labelMails[0].text).not.toContain("6,79");
+    expect(s.paccofacile.calls.label).toBe(4);
+    expect(notes(s).filter((n) => n.startsWith("Etichetta pronta"))).toHaveLength(1);
+  });
+
+  it("label never ready: stays pagata (no error), stops after 24 h with a UI flag", async () => {
+    const s = setup();
+    s.paccofacile.labelReadyAfter = 1000;
+    const v = await bought(s);
+    s.paccofacile.failures.push({ op: "label", network: true });
+    s.advance(MIN);
+    await shippingTick(s.db, s.deps);
+    expect(row(s, v.id)).toMatchObject({ status: "pagata", lastError: null });
+    s.advance(24 * 60 * MIN);
+    await shippingTick(s.db, s.deps);
+    const r = row(s, v.id);
+    expect(r.status).toBe("pagata");
+    expect(r.labelNextAttemptAt).toBeNull();
+    expect(listJobShipments(s.db, s.job.id, s.now)[0].labelStalled).toBe(true);
+    const calls = s.paccofacile.calls.label;
+    s.advance(60 * MIN);
+    await shippingTick(s.db, s.deps);
+    expect(s.paccofacile.calls.label).toBe(calls);
+    expect(notes(s)).toContain("Paccofacile non ha ancora preparato l'etichetta dopo 24 ore: aprila da Paccofacile.");
+  });
+
+  it("cancelled job → the worker neither downloads nor writes", async () => {
+    const s = setup();
+    const v = await bought(s);
+    await changeStatus(s.db, { jobId: s.job.id, to: "annullato", byUserId: "u1", sendEmail: false }, s.deps);
+    const before = row(s, v.id);
+    const notesBefore = notes(s).length;
+    const mails = s.sent.length;
+    s.advance(10 * MIN);
+    await shippingTick(s.db, s.deps);
+    expect(s.paccofacile.calls.label).toBe(1);
+    expect(s.paccofacile.calls.detail).toBe(0);
+    expect(row(s, v.id)).toEqual(before);
+    expect(notes(s)).toHaveLength(notesBefore);
+    expect(s.sent).toHaveLength(mails);
+    expect(existsSync(path.join(uploadsDir(), s.job.id, "spedizioni"))).toBe(false);
+  });
+
+  it("return: label + first tracking → 'In viaggio' email once, calendar event for the assignees", async () => {
+    const s = setup();
+    s.db.delete(jobAssignee).where(eq(jobAssignee.jobId, s.job.id)).run();
+    s.db.insert(jobAssignee).values({ jobId: s.job.id, userId: "u2" }).run();
+    const v = await bought(s, { direction: "ritorno" });
+    expect(v.status).toBe("pagata");
+    expect(s.sent).toHaveLength(0); // no "Ritiro prenotato" for a return
+    const ev = s.db.select().from(event).where(eq(event.jobId, s.job.id)).get()!;
+    expect(ev).toMatchObject({ kind: "consegna", allDay: true, title: "Corriere GLS in laboratorio, mattina" });
+    expect(s.db.select().from(eventAssignee).where(eq(eventAssignee.eventId, ev.id)).all().map((a) => a.userId)).toEqual(["u2"]);
+    expect(notes(s)).toContain("Spedizione al cliente prenotata: GLS, 03/12 mattina, costo 6,79 €, al cliente gratis");
+
+    s.advance(MIN);
+    await shippingTick(s.db, s.deps);
+    await shippingTick(s.db, s.deps);
+    const r = row(s, v.id);
+    expect(r.status).toBe("etichetta_pronta");
+    expect(r.customerNotifiedAt).not.toBeNull();
+    expect(s.sent).toHaveLength(1);
+    expect(s.sent[0].subject).toBe(`Il suo dispositivo è in partenza — pratica ${s.job.code}`);
+    expect(s.sent[0].text).toContain(`Tracking: FAKE${r.pfShipmentId}`);
+    expect(s.sent[0].text).toContain("https://gls-group.com/");
+    expect(s.sent[0].attachments).toBeUndefined();
+  });
+
+  it("label route paths stay inside the uploads dir", () => {
+    expect(labelAbsPath({ kind: "x", path: "../../etc/passwd" })).toBeNull();
+    expect(labelAbsPath({ kind: "x", path: "j/spedizioni/a.pdf" })).toBe(path.join(uploadsDir(), "j/spedizioni/a.pdf"));
+  });
+
+  it("retention: label PDFs removed 90 days after delivery", async () => {
+    const s = setup();
+    const v = await bought(s);
+    s.advance(MIN);
+    await shippingTick(s.db, s.deps);
+    const file = path.join(uploadsDir(), row(s, v.id).labelFiles[0].path);
+    expect(existsSync(file)).toBe(true);
+    await markDelivered(s.db, { shipmentId: v.id }, "u1", s.deps);
+    s.advance(89 * 24 * 60 * MIN);
+    await shippingTick(s.db, s.deps);
+    expect(existsSync(file)).toBe(true);
+    s.advance(2 * 24 * 60 * MIN);
+    const res = await shippingTick(s.db, s.deps);
+    expect(res.purged).toBe(1);
+    expect(existsSync(file)).toBe(false);
+    const r = row(s, v.id);
+    expect(r.labelPurgedAt).not.toBeNull();
+    expect(r.labelFiles).toEqual([]);
+    expect(listJobShipments(s.db, s.job.id, s.now)[0]).toMatchObject({ labelUrl: null, labelPurged: true });
+  });
+
+  it("worker recovers interrupted purchases not running in this process", async () => {
+    const s = setup();
+    const d = draft(s);
+    s.db.update(shipment).set({ saveStartedAt: START }).where(eq(shipment.id, d.id)).run();
+    const res = await shippingTick(s.db, s.deps);
+    expect(res.recovered).toBe(1);
+    expect(row(s, d.id)).toMatchObject({ status: "errore", lastError: SAVE_UNCERTAIN });
+  });
+});
+
+describe("job status hooks, delivery, cancellation", () => {
+  it("riconsegnato → the paid return becomes consegnata", async () => {
+    const s = setup();
+    const v = await bought(s, { direction: "ritorno" });
+    const pickup = draft(s, "ritiro");
+    await changeStatus(s.db, { jobId: s.job.id, to: "riconsegnato", byUserId: "u1", sendEmail: false }, s.deps);
+    expect(row(s, v.id)).toMatchObject({ status: "consegnata", labelNextAttemptAt: null });
+    expect(row(s, v.id).deliveredAt).not.toBeNull();
+    expect(row(s, pickup.id).status).toBe("bozza");
+    expect(notes(s)).toContain("Spedizione al cliente segnata come consegnata");
+  });
+
+  it("annullato → drafts become annullata, paid shipments stay", async () => {
+    const s = setup();
+    const paid = await bought(s);
+    const back = draft(s, "ritorno");
+    await changeStatus(s.db, { jobId: s.job.id, to: "annullato", byUserId: "u1", sendEmail: false }, s.deps);
+    expect(row(s, back.id).status).toBe("annullata");
+    expect(row(s, paid.id).status).toBe("pagata");
+  });
+
+  it("markDelivered only after the purchase", async () => {
+    const s = setup();
+    const d = draft(s);
+    await expect(markDelivered(s.db, { shipmentId: d.id }, "u1", s.deps)).rejects.toThrow("solo una spedizione pagata");
+    const v = await bought(s, { direction: "ritorno" });
+    const r = await markDelivered(s.db, { shipmentId: v.id }, "u1", s.deps);
+    expect(r.status).toBe("consegnata");
+  });
+
+  it("cancel before payment is local; after payment it points to Paccofacile for the refund", async () => {
+    const s = setup();
+    const d = draft(s);
+    const a = await cancelShipment(s.db, { shipmentId: d.id }, "u1", s.deps);
+    expect(a).toMatchObject({ refundOnPaccofacile: false, shipment: { status: "annullata" } });
+    const v = await bought(s, { direction: "ritorno" });
+    const b = await cancelShipment(s.db, { shipmentId: v.id }, "u1", s.deps);
+    expect(b.refundOnPaccofacile).toBe(true);
+    expect(notes(s)).toContain("Spedizione al cliente annullata qui: per il rimborso chiedi l'annullamento su Paccofacile");
+    await expect(cancelShipment(s.db, { shipmentId: v.id }, "u1", s.deps)).rejects.toThrow("La spedizione è conclusa.");
+  });
+});
+
+describe("job page and templates", () => {
+  it("JobPageData.shipments: cost and margin, no raw quote or file paths", async () => {
+    const s = setup();
+    const v = await bought(s);
+    s.advance(MIN);
+    await shippingTick(s.db, s.deps);
+    const page = loadJobPage(s.db, s.job.id, "http://localhost:3000", s.now)!;
+    expect(page.shipments).toHaveLength(1);
+    const sh = page.shipments[0];
+    expect(sh).toMatchObject({ id: v.id, costCents: 679, customerPriceCents: 0, marginCents: -679, labelUrl: `/api/spedizioni/${v.id}/etichetta` });
+    const json = JSON.stringify(sh);
+    expect(json).not.toContain("spedizioni/" + v.id + "-1");
+    expect(json).not.toContain("quoteSnapshot");
+    expect(json).not.toContain("saveStartedAt");
+    expect(page.timeline.some((t) => t.kind === "note" && t.author === "Sistema")).toBe(true);
+  });
+
+  it("shipping templates: defaults, editable, placeholders validated", () => {
+    const s = setup();
+    const t = getSettings(s.db).shippingTemplates;
+    expect(Object.keys(t)).toEqual(["ritiro_prenotato", "etichetta", "in_viaggio"]);
+    updateSettings(s.db, { shippingTemplates: { in_viaggio: { subject: "Parte! {{tracking}}" } } });
+    expect(getSettings(s.db).shippingTemplates.in_viaggio.subject).toBe("Parte! {{tracking}}");
+    expect(getSettings(s.db).shippingTemplates.in_viaggio.body).toContain("{{link_tracking}}");
+    expect(() => updateSettings(s.db, { shippingTemplates: { etichetta: { body: "{{costo}}" } } })).toThrow("{{costo}}");
+    for (const tpl of Object.values(t)) expect(`${tpl.subject} ${tpl.body}`).not.toMatch(/costo|margine/i);
+  });
+
+  it("shippingVars: long date, time slot, tracking link with fallback", () => {
+    const v = shippingVars({ carrier: "GLS", pickupDate: "2026-12-09", pickupRange: "PM", trackingNumbers: ["A1", "B2"] }, "http://x/s/t");
+    expect(v).toEqual({
+      corriere: "GLS",
+      data_ritiro: "mercoledì 9 dicembre",
+      fascia: "nel pomeriggio",
+      tracking: "A1, B2",
+      link_tracking: "https://gls-group.com/IT/it/servizi-online/ricerca-spedizioni/?match=A1",
+    });
+    expect(shippingVars({ carrier: "Sconosciuto", pickupDate: null, pickupRange: null, trackingNumbers: [] }, "http://x/s/t").link_tracking).toBe("http://x/s/t");
+  });
+});
+
+void job;

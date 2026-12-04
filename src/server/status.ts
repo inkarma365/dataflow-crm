@@ -10,6 +10,7 @@ import { formatEuro } from "@/lib/format";
 import type { Deps } from "@/server/deps";
 import { UserError } from "@/server/errors";
 import { removeFutureJobEvents } from "@/server/event-cleanup";
+import { applyJobStatusToShipments } from "@/server/shipment-status";
 import { getSettings } from "@/server/settings";
 
 export type EmailStatus = (typeof EMAIL_STATUSES)[number];
@@ -218,6 +219,8 @@ export async function changeStatus(db: Db, rawInput: ChangeStatusInput, deps: De
       .run();
     // closed: future appointments go (calendar and phone feeds), with a timeline note
     if (isTerminal(input.to)) removeFutureJobEvents(tx as unknown as Db, input.jobId, now, input.byUserId ?? CUSTOMER_NOTE_AUTHOR);
+    // riconsegnato: the paid return is delivered; annullato: drafts are cancelled (shipment-status.ts)
+    if (current.status !== input.to) applyJobStatusToShipments(tx as unknown as Db, input.jobId, input.to, now, input.byUserId ?? CUSTOMER_NOTE_AUTHOR);
     const ev = tx
       .insert(statusEvent)
       .values({

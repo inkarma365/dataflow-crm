@@ -7,9 +7,12 @@ import { listAttachments } from "@/server/attachments";
 import { listJobEvents } from "@/server/events";
 import { listUsers } from "@/server/job-list";
 import { getSettings } from "@/server/settings";
+import { listJobShipments, SYSTEM_ACTOR, type ShipmentView } from "@/server/shipments";
 import { CUSTOMER_ACTOR, signatureAttachment } from "@/server/signature";
 import { statusWhatsAppUrl, type EmailStatus } from "@/server/status";
 import { listJobTasks } from "@/server/tasks";
+
+export type { ShipmentView };
 
 export type LinkedJob = { id: string; code: string; workspace: Workspace; status: Status; createdAt: Date };
 
@@ -86,7 +89,7 @@ export function loadJobPage(db: Db, id: string, baseUrl: string, now: Date = new
   const j = row.job;
   const users = new Map(db.select({ id: user.id, name: user.name }).from(user).all().map((u) => [u.id, u.name]));
   const nameOf = (uid: string | null) =>
-    uid === CUSTOMER_ACTOR ? "Cliente" : uid ? (users.get(uid) ?? "Utente rimosso") : "";
+    uid === CUSTOMER_ACTOR ? "Cliente" : uid === SYSTEM_ACTOR ? "Sistema" : uid ? (users.get(uid) ?? "Utente rimosso") : "";
 
   const devices = db
     .select({
@@ -240,6 +243,11 @@ export function loadJobPage(db: Db, id: string, baseUrl: string, now: Date = new
     users: listUsers(db),
     /** "Attività" card: open tasks by due date, then the completed ones. */
     tasks: listJobTasks(db, id),
+    /**
+     * "Spedizioni" card, oldest first. Internal page: cost and margin included; never credentials,
+     * label file paths or the raw Paccofacile quote.
+     */
+    shipments: listJobShipments(db, id, now),
   };
 }
 

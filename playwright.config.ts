@@ -36,6 +36,7 @@ export default defineConfig({
       DATA_DIR: path.resolve(process.cwd(), ".e2e-data"),
       AUTH_RATE_LIMIT_DISABLED: "1",
       MAIL_TRANSPORT: "outbox",
+      SHIPPING_WORKER: "off",
       BETTER_AUTH_SECRET: "e2e-secret-e2e-secret-e2e-secret-0000",
       BETTER_AUTH_URL: baseURL,
       PUBLIC_BASE_URL: baseURL,

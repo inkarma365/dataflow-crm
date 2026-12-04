@@ -1,0 +1,1130 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { z } from "@/lib/zod-it";
+import type { Db } from "@/db/client";
+import { customer, device, job, jobAssignee, jobDevice, note, shipment, user } from "@/db/schema";
+import { emptyAddressParts, validateForShipping, type AddressParts, type FieldErrors, type ShipmentParty } from "@/domain/address";
+import type { ShippingTemplateKey } from "@/domain/defaults";
+import { romeToUtc } from "@/domain/rome-time";
+import {
+  buildQuoteBody,
+  buildSaveBody,
+  customerPrice,
+  DIRECTION_LABELS,
+  displayStatus,
+  margin,
+  nextAction,
+  PICKUP_RANGE_LABELS,
+  PICKUP_RANGES,
+  PRICING_MODES,
+  parcelsForJob,
+  rankServices,
+  SHIPMENT_DIRECTIONS,
+  SHIPMENT_STATUSES,
+  type DisplayStatus,
+  type LabelFile,
+  type NextActionKey,
+  type Parcel,
+  type PickupRange,
+  type PricingMode,
+  type RankedService,
+  type ShipmentDirection,
+  type ShipmentStatus,
+  type ShippingEnvironment,
+} from "@/domain/shipping";
+import { isTerminal } from "@/domain/status";
+import { renderTemplate } from "@/domain/templates";
+import { trackingUrl } from "@/domain/tracking-links";
+import { formatEuro } from "@/lib/format";
+import { uploadsDir } from "@/server/attachments";
+import type { Deps } from "@/server/deps";
+import { UserError } from "@/server/errors";
+import { createEvent } from "@/server/events";
+import { JOB_CLOSED } from "@/server/job-edit";
+import { PaccofacileError, paccofacileUserMessage } from "@/server/paccofacile/errors";
+import type { BuyBody, PaccofacileClient, QuoteService } from "@/server/paccofacile/types";
+import { getSettings, parcelSchema, type Settings } from "@/server/settings";
+import { jobMessageContext } from "@/server/status";
+
+/**
+ * Shipment services: quotes, drafts, the idempotent purchase (save → buy), labels, delivery and
+ * cancellation. Purchase rules (spec "Flusso di acquisto"):
+ * - one in-memory lock per shipment on globalThis (instrumentation and routes are separate bundles,
+ *   one pm2 process): a second request while one runs gets SHIPMENT_BUSY;
+ * - persistent markers committed before every external call (`saveStartedAt` → save →
+ *   `pfShipmentId`; `buyStartedAt` → buy → `purchasedAt`). node:sqlite is synchronous, so no
+ *   transaction is ever open during an HTTP call;
+ * - a marker left without its result (crash, pm2 reload, network cut after the request left)
+ *   moves the shipment to `errore`: `save` and `buy` are never retried automatically, and a
+ *   shipment with `pfShipmentId` never calls `save` again;
+ * - a label not ready is normal: retried with backoff, never an error.
+ */
+
+export type Shipment = typeof shipment.$inferSelect;
+
+export const SHIPPING_NOT_CONFIGURED = "Spedizioni non configurate. Chiedi a un amministratore di collegare Paccofacile.";
+export const SHIPMENT_BUSY = "Richiesta già in corso";
+export const SHIPMENT_NOT_FOUND = "Spedizione non trovata";
+/** `save` left without an answer: the shipment may exist on Paccofacile (no search by reference). */
+export const SAVE_UNCERTAIN = "Verifica su Paccofacile prima di riprovare: la spedizione potrebbe essere stata creata.";
+/** `buy` left without an answer: never retried automatically (no double charge). */
+export const BUY_UNCERTAIN = "Pagamento da verificare: controlla su Paccofacile se la spedizione risulta pagata prima di riprovare.";
+export const BUY_FAILED = "Spedizione creata ma non pagata. Il credito non è stato scalato.";
+export const LAB_INCOMPLETE = "Completa i dati del laboratorio in Impostazioni › Spedizioni.";
+export const BILLING_MISSING =
+  "Scegli il documento d'acquisto e la frequenza della fattura in Impostazioni › Spedizioni prima di pagare in Reale.";
+
+/** Author of the notes written by the label worker (job-page shows "Sistema"). */
+export const SYSTEM_ACTOR = "sistema";
+
+/** Label retry delays in minutes: 1, 2, 5, 10, then every 30; stops 24 h after the purchase. */
+export const LABEL_BACKOFF_MINUTES = [1, 2, 5, 10, 30] as const;
+export const LABEL_GIVE_UP_MS = 24 * 60 * 60_000;
+
+const MAX_INSURANCE_CENTS = 5_000_000; // 50.000,00 €
+const MAX_PRICE_CENTS = 1_000_000; // 10.000,00 €
+
+/** Field errors of the two parties, for inline messages (customer form / lab settings). */
+export type ShipmentFieldErrors = { customer?: FieldErrors; lab?: FieldErrors };
+
+/** An address or contact is not good enough for a courier: `fields` says which, in Italian. */
+export class ShipmentAddressError extends UserError {
+  readonly fields: ShipmentFieldErrors;
+  constructor(message: string, fields: ShipmentFieldErrors) {
+    super(message);
+    this.name = "ShipmentAddressError";
+    this.fields = fields;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lock (globalThis: shared by every bundle of the single Node process)
+// ---------------------------------------------------------------------------------------------
+
+const LOCKS = Symbol.for("dataflow.shipmentLocks");
+
+function locks(): Set<string> {
+  const g = globalThis as { [LOCKS]?: Set<string> };
+  return (g[LOCKS] ??= new Set());
+}
+
+/** A purchase, label download or change is running for this shipment in this process. */
+export function isShipmentBusy(id: string): boolean {
+  return locks().has(id);
+}
+
+/** Taken synchronously before the first await: a second call in the same tick already sees it. */
+async function withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  const held = locks();
+  if (held.has(id)) throw new UserError(SHIPMENT_BUSY);
+  held.add(id);
+  try {
+    return await fn();
+  } finally {
+    held.delete(id);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// View (job page: internal, so cost and margin are included; never secrets or file paths)
+// ---------------------------------------------------------------------------------------------
+
+export type ShipmentView = {
+  id: string;
+  jobId: string;
+  direction: ShipmentDirection;
+  /** "Ritiro dal cliente" / "Spedizione al cliente". */
+  directionLabel: string;
+  status: ShipmentStatus;
+  /** Stored status, or "in_transito" (derived). */
+  displayStatus: DisplayStatus;
+  statusLabel: string;
+  environment: ShippingEnvironment;
+  pfShipmentId: number | null;
+  serviceId: number | null;
+  carrier: string | null;
+  serviceName: string | null;
+  /** Rome day `YYYY-MM-DD`. */
+  pickupDate: string | null;
+  pickupRange: PickupRange | null;
+  sender: ShipmentParty;
+  recipient: ShipmentParty;
+  parcels: Parcel[];
+  insuranceCents: number | null;
+  /** Real cost (VAT included), known from the save; fixed at purchase. */
+  costCents: number | null;
+  pricingMode: PricingMode;
+  customerPriceCents: number;
+  /** Customer price − cost (negative allowed); null while the cost is unknown. */
+  marginCents: number | null;
+  trackingNumbers: string[];
+  /** Carrier tracking page of the first number, or null. */
+  trackingUrl: string | null;
+  /** In a pickup the customer prints the label. */
+  printerRequired: boolean;
+  /** `/api/spedizioni/<id>/etichetta` while a label PDF is stored. */
+  labelUrl: string | null;
+  /** The label PDFs were deleted by the retention (90 days after delivery/cancellation). */
+  labelPurged: boolean;
+  labelAttempts: number;
+  labelNextAttemptAt: Date | null;
+  /** Paid, no label and no more automatic retries (24 h passed): show the "aprila da Paccofacile" notice. */
+  labelStalled: boolean;
+  /** Last failure, in Italian. */
+  lastError: string | null;
+  nextAction: { key: NextActionKey; label: string } | null;
+  /** A request on this shipment is running right now. */
+  busy: boolean;
+  customerNotifiedAt: Date | null;
+  customerLabelSentAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  purchasedAt: Date | null;
+  deliveredAt: Date | null;
+};
+
+export function toShipmentView(s: Shipment, now: Date): ShipmentView {
+  const status = { status: s.status, pickupDate: s.pickupDate, trackingNumbers: s.trackingNumbers };
+  const shown = displayStatus(status, now);
+  const hasLabel = s.labelFiles.length > 0 && !s.labelPurgedAt;
+  return {
+    id: s.id,
+    jobId: s.jobId,
+    direction: s.direction,
+    directionLabel: DIRECTION_LABELS[s.direction],
+    status: s.status,
+    displayStatus: shown,
+    statusLabel: SHIPMENT_STATUSES[shown].label,
+    environment: s.environment,
+    pfShipmentId: s.pfShipmentId,
+    serviceId: s.serviceId,
+    carrier: s.carrier,
+    serviceName: s.serviceName,
+    pickupDate: s.pickupDate,
+    pickupRange: s.pickupRange,
+    sender: s.sender,
+    recipient: s.recipient,
+    parcels: s.parcels,
+    insuranceCents: s.insuranceCents,
+    costCents: s.costCents,
+    pricingMode: s.pricingMode,
+    customerPriceCents: s.customerPriceCents,
+    marginCents: margin(s.customerPriceCents, s.costCents),
+    trackingNumbers: s.trackingNumbers,
+    trackingUrl: trackingUrl(s.carrier, s.trackingNumbers[0]),
+    printerRequired: s.printerRequired,
+    labelUrl: hasLabel ? `/api/spedizioni/${s.id}/etichetta` : null,
+    labelPurged: !!s.labelPurgedAt,
+    labelAttempts: s.labelAttempts,
+    labelNextAttemptAt: s.labelNextAttemptAt,
+    labelStalled: s.status === "pagata" && s.labelNextAttemptAt === null,
+    lastError: s.lastError,
+    nextAction: nextAction({ ...status, direction: s.direction, costCents: s.costCents }, now),
+    busy: isShipmentBusy(s.id),
+    customerNotifiedAt: s.customerNotifiedAt,
+    customerLabelSentAt: s.customerLabelSentAt,
+    createdAt: s.createdAt,
+    updatedAt: s.updatedAt,
+    purchasedAt: s.purchasedAt,
+    deliveredAt: s.deliveredAt,
+  };
+}
+
+/** Shipments of a job, oldest first. */
+export function listJobShipments(db: Db, jobId: string, now: Date = new Date()): ShipmentView[] {
+  return db
+    .select()
+    .from(shipment)
+    .where(eq(shipment.jobId, jobId))
+    .orderBy(asc(shipment.createdAt), asc(sql`rowid`))
+    .all()
+    .map((s) => toShipmentView(s, now));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------
+
+function load(db: Db, id: string): Shipment {
+  const row = db.select().from(shipment).where(eq(shipment.id, id)).get();
+  if (!row) throw new UserError(SHIPMENT_NOT_FOUND);
+  return row;
+}
+
+function update(db: Db, id: string, set: Partial<typeof shipment.$inferInsert>): Shipment {
+  return db.update(shipment).set(set).where(eq(shipment.id, id)).returning().get()!;
+}
+
+function addSystemNote(db: Db, jobId: string, actor: string, body: string, now: Date) {
+  db.insert(note).values({ id: crypto.randomUUID(), jobId, authorId: actor, body, createdAt: now }).run();
+}
+
+function requireClient(db: Db, deps: Deps): PaccofacileClient {
+  const client = deps.shipping(db);
+  if (!client) throw new UserError(SHIPPING_NOT_CONFIGURED);
+  return client;
+}
+
+const ENV_LABEL: Record<ShippingEnvironment, string> = { sandbox: "Prova", live: "Reale" };
+
+function assertSameEnvironment(s: Shipment, client: PaccofacileClient) {
+  if (s.environment !== client.environment) {
+    throw new UserError(
+      `Questa spedizione è stata creata in ${ENV_LABEL[s.environment]}, ora le spedizioni sono in ${ENV_LABEL[client.environment]}: annullala e creane una nuova.`,
+    );
+  }
+}
+
+type JobRow = { id: string; code: string; status: typeof job.$inferSelect.status };
+
+function loadJob(db: Db, jobId: string): JobRow & { customer: typeof customer.$inferSelect } {
+  const row = db
+    .select({ id: job.id, code: job.code, status: job.status, customer })
+    .from(job)
+    .innerJoin(customer, eq(customer.id, job.customerId))
+    .where(eq(job.id, jobId))
+    .get();
+  if (!row) throw new UserError("Pratica non trovata");
+  return row;
+}
+
+/** Customer as a shipment party: structured address (empty when missing), name on the parcel, contacts. */
+export function customerParty(c: typeof customer.$inferSelect): ShipmentParty {
+  const parts: AddressParts = c.addressParts ?? emptyAddressParts();
+  return {
+    ...parts,
+    name: (c.kind === "azienda" && c.companyName ? c.companyName : c.name).trim(),
+    phone: c.phone ?? "",
+    email: c.email?.trim() || null,
+  };
+}
+
+const hasErrors = (e: FieldErrors) => Object.keys(e).length > 0;
+
+/** Both parties must satisfy `validateForShipping`; Italian messages per field (UX §8.4, §12.5). */
+function assertParties(customerP: ShipmentParty, lab: ShipmentParty, direction: ShipmentDirection) {
+  const c = validateForShipping(customerP);
+  const l = validateForShipping(lab);
+  if (!hasErrors(c) && !hasErrors(l)) return;
+  const fields: ShipmentFieldErrors = {};
+  if (hasErrors(c)) fields.customer = c;
+  if (hasErrors(l)) fields.lab = l;
+  let message = LAB_INCOMPLETE;
+  if (hasErrors(c)) {
+    const keys = Object.keys(c);
+    message =
+      keys.length === 1 && keys[0] === "phone"
+        ? "Il corriere ha bisogno di un telefono del cliente."
+        : direction === "ritiro"
+          ? "Serve l'indirizzo completo per richiedere il ritiro."
+          : "Serve l'indirizzo completo del cliente per spedire.";
+  }
+  throw new ShipmentAddressError(message, fields);
+}
+
+/**
+ * `locality/validation` on the customer's CAP and city (Italy): no result means no courier serves
+ * the place. The province code returned by Paccofacile replaces ours (normalization).
+ * TODO(task0): verificare la forma reale dei risultati e il confronto sul CAP.
+ */
+async function checkLocality(client: PaccofacileClient, party: ShipmentParty): Promise<ShipmentParty> {
+  if ((party.country || "IT").toUpperCase() !== "IT") return party;
+  const items = await client.validateLocality({ isoCode: "IT", search: party.city.trim(), postalCode: party.postalCode.trim() });
+  if (items.length === 0) {
+    throw new ShipmentAddressError("Nessun corriere per questa località. Controlla CAP e città del cliente.", {
+      customer: { postalCode: "Controlla il CAP.", city: "Controlla la città." },
+    });
+  }
+  const match = items.find((i) => i.postalCode === party.postalCode.trim()) ?? items[0];
+  return /^[A-Z]{2}$/.test(match.province) ? { ...party, province: match.province } : party;
+}
+
+/** `buy` billing from the settings; mandatory in live (no silent default on money), sandbox falls back to ricevuta/mensile. */
+function billingFor(settings: Settings, environment: ShippingEnvironment): Pick<BuyBody, "billing_type" | "billing_date"> {
+  const b = settings.shipping.billing;
+  if (environment === "live" && (!b.type || !b.date)) throw new UserError(BILLING_MISSING);
+  return { billing_type: b.type ?? 1, billing_date: String(b.date ?? 1) as "1" | "2" };
+}
+
+/** Paccofacile answered with a definite refusal: nothing was created or charged. */
+function definitelyFailed(e: unknown): e is PaccofacileError {
+  return e instanceof PaccofacileError && (e.kind === "validazione" || e.kind === "credenziali" || e.kind === "credito");
+}
+
+function errorText(e: unknown): string {
+  if (e instanceof PaccofacileError) return paccofacileUserMessage(e);
+  if (e instanceof UserError) return e.message;
+  return "Paccofacile non risponde. Riprova tra poco.";
+}
+
+const dayMonth = (key: string) => `${key.slice(8, 10)}/${key.slice(5, 7)}`;
+
+const longDateFmt = new Intl.DateTimeFormat("it-IT", { timeZone: "Europe/Rome", weekday: "long", day: "numeric", month: "long" });
+
+/** `2026-12-09` → "mercoledì 9 dicembre" (UX §12: dates in sentences). */
+export function longPickupDate(key: string): string {
+  return longDateFmt.format(romeToUtc(key, "12:00"));
+}
+
+/** Time slot in a sentence: "in mattinata" / "nel pomeriggio". */
+export const PICKUP_RANGE_TEXT: Record<PickupRange, string> = { AM: "in mattinata", PM: "nel pomeriggio" };
+
+/** "Ritiro" / "Spedizione al cliente" at the start of a timeline note. */
+const NOTE_SUBJECT: Record<ShipmentDirection, string> = { ritiro: "Ritiro", ritorno: "Spedizione al cliente" };
+
+/** Subject + participle agreeing with it: "Ritiro annullato" / "Spedizione al cliente annullata". */
+function subjectDone(d: ShipmentDirection, participle: string): string {
+  return `${NOTE_SUBJECT[d]} ${d === "ritiro" ? participle : participle.replace(/o$/, "a")}`;
+}
+
+const OF_SHIPMENT: Record<ShipmentDirection, string> = { ritiro: "del ritiro", ritorno: "della spedizione al cliente" };
+
+function costText(s: Shipment): string {
+  const cost = s.costCents === null ? "costo sconosciuto" : `costo ${formatEuro(s.costCents)}`;
+  const customerText = s.customerPriceCents === 0 ? "al cliente gratis" : `al cliente ${formatEuro(s.customerPriceCents)}`;
+  return `${cost}, ${customerText}`;
+}
+
+/** "GLS, 09/12 mattina". */
+function serviceText(s: Shipment): string {
+  const when = s.pickupDate ? `, ${dayMonth(s.pickupDate)}${s.pickupRange ? ` ${PICKUP_RANGE_LABELS[s.pickupRange]}` : ""}` : "";
+  return `${s.carrier ?? "corriere"}${when}`;
+}
+
+function statusError(s: Shipment): string {
+  switch (s.status) {
+    case "pagata":
+    case "etichetta_pronta":
+      return "La spedizione è già pagata.";
+    case "consegnata":
+    case "annullata":
+      return "La spedizione è conclusa.";
+    case "errore":
+      return s.lastError ?? "La spedizione è da controllare.";
+    case "bozza":
+      return "Completa prima la richiesta.";
+    case "creata":
+      return "La spedizione è già creata: va solo pagata.";
+  }
+}
+
+/**
+ * A marker left without its result means the process stopped during the call (crash, reload):
+ * the outcome is unknown, so the shipment goes to `errore` and nothing is retried automatically.
+ * Call only while holding the lock (a running call holds it too). Returns the updated row.
+ */
+function recoverInterrupted(db: Db, s: Shipment, now: Date, actor: string): Shipment {
+  let message: string | null = null;
+  if ((s.status === "bozza" || s.status === "creata") && s.saveStartedAt && !s.pfShipmentId) message = SAVE_UNCERTAIN;
+  else if (s.status === "creata" && s.buyStartedAt && !s.purchasedAt) message = BUY_UNCERTAIN;
+  if (!message) return s;
+  const row = update(db, s.id, { status: "errore", lastError: message, labelNextAttemptAt: null, updatedAt: now });
+  addSystemNote(db, s.jobId, actor, `${NOTE_SUBJECT[s.direction]} da controllare: ${message}`, now);
+  return row;
+}
+
+/** Shipments with an interrupted marker and no running request (worker, at every tick). */
+export function recoverInterruptedShipments(db: Db, now: Date): number {
+  const rows = db
+    .select()
+    .from(shipment)
+    .where(
+      sql`(${shipment.saveStartedAt} is not null and ${shipment.pfShipmentId} is null and ${shipment.status} in ('bozza', 'creata'))
+        or (${shipment.buyStartedAt} is not null and ${shipment.purchasedAt} is null and ${shipment.status} = 'creata')`,
+    )
+    .all();
+  let n = 0;
+  for (const r of rows) {
+    if (isShipmentBusy(r.id)) continue;
+    if (recoverInterrupted(db, r, now, SYSTEM_ACTOR).status === "errore") n++;
+  }
+  return n;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------------------------
+
+const parcelsInput = z.array(parcelSchema, { error: "Colli non validi" }).min(1, "Aggiungi almeno un collo").max(10, "Al massimo 10 colli");
+const insuranceInput = z
+  .number({ error: "Valore assicurato non valido" })
+  .int("Valore assicurato non valido")
+  .min(0, "Valore assicurato non valido")
+  .max(MAX_INSURANCE_CENTS, `Il valore assicurato non può superare ${formatEuro(MAX_INSURANCE_CENTS)}`)
+  .nullable()
+  .optional()
+  .transform((v) => (v ? v : null));
+const idInput = z.string().min(1).max(100);
+const directionInput = z.enum(SHIPMENT_DIRECTIONS, { error: "Tipo di spedizione non valido" });
+
+const localityInput = z
+  .object({
+    postalCode: z.string().trim().min(1, "Manca il CAP.").max(15),
+    city: z.string().trim().min(1, "Manca la città.").max(30),
+    province: z.string().trim().max(60).default(""),
+    country: z.string().trim().max(2).default("IT"),
+  })
+  .strict();
+
+export type LocalityInput = z.input<typeof localityInput>;
+
+function localityParts(l: z.output<typeof localityInput>): AddressParts {
+  return { ...emptyAddressParts(), postalCode: l.postalCode, city: l.city, province: l.province.toUpperCase(), country: (l.country || "IT").toUpperCase() };
+}
+
+/** A quoted service for the UI: ranked, without the raw Paccofacile object. */
+export type QuotedService = Omit<RankedService, "raw">;
+
+function forUi(services: QuoteService[], preferredId: number | null): QuotedService[] {
+  return rankServices(services, preferredId).map(({ raw, ...s }) => {
+    void raw;
+    return s;
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Quotes
+// ---------------------------------------------------------------------------------------------
+
+const previewInput = z
+  .object({ fromLocality: localityInput, toLocality: localityInput.nullable().optional(), parcels: parcelsInput, insuranceCents: insuranceInput })
+  .strict();
+export type QuotePreviewInput = z.input<typeof previewInput>;
+export type QuotePreviewResult = { services: QuotedService[]; environment: ShippingEnvironment };
+
+/**
+ * Quote before the job exists (intake): localities and parcels only, no personal data.
+ * `toLocality` defaults to the lab (a pickup at the customer's).
+ */
+export async function quotePreview(db: Db, raw: QuotePreviewInput, deps: Deps): Promise<QuotePreviewResult> {
+  const v = previewInput.parse(raw);
+  const client = requireClient(db, deps);
+  const settings = getSettings(db);
+  const to = v.toLocality ? localityParts(v.toLocality) : settings.shipping.lab;
+  if (!to.postalCode.trim() || !to.city.trim()) throw new UserError(LAB_INCOMPLETE);
+  const body = buildQuoteBody({ direction: "ritiro", customer: localityParts(v.fromLocality), lab: to, parcels: v.parcels, insuranceCents: v.insuranceCents });
+  const quote = await client.quote(body);
+  return { services: forUi(quote.services, settings.shipping.preferredServiceId), environment: client.environment };
+}
+
+const quoteInput = z
+  .object({ jobId: idInput, direction: directionInput, parcels: parcelsInput, insuranceCents: insuranceInput })
+  .strict();
+export type QuoteShipmentInput = z.input<typeof quoteInput>;
+
+export type ShipmentQuote = {
+  services: QuotedService[];
+  environment: ShippingEnvironment;
+  /** "Da Mario Rossi, Ferrara a Dataflow, Ferrara". */
+  from: { name: string; city: string };
+  to: { name: string; city: string };
+};
+
+type Parties = { customer: ShipmentParty; lab: ShipmentParty };
+
+/** Customer and lab, validated for a courier, the customer's locality checked with Paccofacile. */
+async function shippingParties(db: Db, jobId: string, direction: ShipmentDirection, client: PaccofacileClient, settings: Settings): Promise<Parties & { job: JobRow }> {
+  const j = loadJob(db, jobId);
+  const customerP = customerParty(j.customer);
+  const lab = settings.shipping.lab;
+  assertParties(customerP, lab, direction);
+  return { customer: await checkLocality(client, customerP), lab, job: j };
+}
+
+const partyRoute = (direction: ShipmentDirection, p: Parties) => {
+  const sender = direction === "ritiro" ? p.customer : p.lab;
+  const recipient = direction === "ritiro" ? p.lab : p.customer;
+  return { sender, recipient };
+};
+
+/**
+ * Live quote for a job's shipment: validates both parties (`validateForShipping`, field errors in
+ * Italian) and the customer's locality, then quotes. Nothing is saved. Services in price order.
+ */
+export async function quoteShipment(db: Db, raw: QuoteShipmentInput, deps: Deps): Promise<ShipmentQuote> {
+  const v = quoteInput.parse(raw);
+  const settings = getSettings(db);
+  const client = requireClient(db, deps);
+  const p = await shippingParties(db, v.jobId, v.direction, client, settings);
+  if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
+  const quote = await client.quote(buildQuoteBody({ direction: v.direction, customer: p.customer, lab: p.lab, parcels: v.parcels, insuranceCents: v.insuranceCents }));
+  const { sender, recipient } = partyRoute(v.direction, p);
+  return {
+    services: forUi(quote.services, settings.shipping.preferredServiceId),
+    environment: client.environment,
+    from: { name: sender.name, city: sender.city },
+    to: { name: recipient.name, city: recipient.city },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Draft
+// ---------------------------------------------------------------------------------------------
+
+const draftInput = z
+  .object({
+    jobId: idInput,
+    direction: directionInput,
+    parcels: parcelsInput.optional(),
+    insuranceCents: insuranceInput,
+    pricingMode: z.enum(PRICING_MODES).optional(),
+    customerPriceCents: z.number().int().min(0).max(MAX_PRICE_CENTS).nullable().optional(),
+  })
+  .strict();
+export type CreateDraftInput = z.input<typeof draftInput>;
+
+/**
+ * A `bozza` for the job (sheet closed without confirming, or the intake's "Salva e richiedi
+ * ritiro"). Parcels default to the job's devices (a return copies the pickup's parcels); pricing
+ * to the settings' default for the direction. Addresses are snapshots of now and are refreshed at
+ * confirmation. An existing untouched draft of the same direction is reused (double tap).
+ */
+export function createDraft(db: Db, raw: CreateDraftInput, byUserId: string, deps: Deps): ShipmentView {
+  const v = draftInput.parse(raw);
+  const now = deps.now();
+  const settings = getSettings(db);
+  const j = loadJob(db, v.jobId);
+  if (isTerminal(j.status)) throw new UserError(JOB_CLOSED);
+  const existing = db.select().from(shipment).where(eq(shipment.jobId, v.jobId)).orderBy(asc(shipment.createdAt)).all();
+  let parcels = v.parcels;
+  if (!parcels) {
+    const pickup = existing.find((s) => s.direction === "ritiro" && s.status !== "annullata");
+    if (v.direction === "ritorno" && pickup) parcels = pickup.parcels;
+    else {
+      const devices = db.select({ type: device.type }).from(jobDevice).innerJoin(device, eq(device.id, jobDevice.deviceId)).where(eq(jobDevice.jobId, v.jobId)).all();
+      parcels = parcelsForJob(devices, settings.shipping.parcelPresets);
+    }
+  }
+  const pricingMode = v.pricingMode ?? settings.shipping.defaultPricing[v.direction];
+  const { sender, recipient } = partyRoute(v.direction, { customer: customerParty(j.customer), lab: settings.shipping.lab });
+  const values = {
+    parcels,
+    insuranceCents: v.insuranceCents,
+    pricingMode,
+    customerPriceCents: pricingMode === "libero" ? (v.customerPriceCents ?? 0) : 0,
+    sender,
+    recipient,
+    environment: settings.shipping.environment,
+    updatedAt: now,
+  };
+  const reusable = existing.find((s) => s.direction === v.direction && s.status === "bozza" && !s.saveStartedAt && !isShipmentBusy(s.id));
+  const row = reusable
+    ? update(db, reusable.id, values)
+    : db
+        .insert(shipment)
+        .values({ id: crypto.randomUUID(), jobId: v.jobId, direction: v.direction, status: "bozza", createdById: byUserId, createdAt: now, ...values })
+        .returning()
+        .get();
+  return toShipmentView(row, now);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Confirm (save + buy) and pay (buy only)
+// ---------------------------------------------------------------------------------------------
+
+const confirmInput = z
+  .object({
+    shipmentId: idInput,
+    serviceId: z.number({ error: "Scegli il corriere" }).int().positive("Scegli il corriere"),
+    pickupDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data di ritiro non valida").nullable().optional(),
+    pickupRange: z.enum(PICKUP_RANGES).nullable().optional(),
+    pricingMode: z.enum(PRICING_MODES, { error: "Scegli quanto paga il cliente" }),
+    customerPriceCents: z.number().int().min(0, "Prezzo al cliente non valido").max(MAX_PRICE_CENTS, "Prezzo al cliente troppo alto").nullable().optional(),
+    parcels: parcelsInput.optional(),
+    insuranceCents: insuranceInput,
+    /** The price shown on the button ("Paga 6,79 € e prenota"): a different quote is not bought. */
+    expectedCostCents: z.number().int().min(0).nullable().optional(),
+    /** "Invia email al cliente" (default on): the "Ritiro prenotato" email at purchase. */
+    notifyCustomer: z.boolean().optional(),
+    /** "Salva e paga dopo": save only (status `creata`). */
+    payLater: z.boolean().optional(),
+  })
+  .strict()
+  .refine((v) => v.pricingMode !== "libero" || v.customerPriceCents != null, { message: "Indica il prezzo al cliente", path: ["customerPriceCents"] });
+export type ConfirmShipmentInput = z.input<typeof confirmInput>;
+
+export type ShipmentResult = {
+  shipment: ShipmentView;
+  /** An email went to the customer during this request. */
+  emailSent: boolean;
+  /** Credit read before buying (null when not read). */
+  creditCents: number | null;
+};
+
+/**
+ * "Paga e prenota" (or "Salva e paga dopo"): re-quotes to fix the chosen service's price, then
+ * `save` (once ever) and `buy` with persistent markers. Insufficient credit: `save` yes, `buy`
+ * no → `creata` ("Da pagare"). On `creata` it skips `save` and only buys.
+ * Failures: refused `save` → `bozza` with `lastError`; refused `buy` → `creata` with `lastError`;
+ * no answer → `errore` (never retried automatically). These throw a UserError after recording.
+ */
+export async function confirmShipment(db: Db, raw: ConfirmShipmentInput, byUserId: string, deps: Deps): Promise<ShipmentResult> {
+  const v = confirmInput.parse(raw);
+  return withLock(v.shipmentId, async () => {
+    let s = recoverInterrupted(db, load(db, v.shipmentId), deps.now(), byUserId);
+    if (s.status !== "bozza" && s.status !== "creata") throw new UserError(statusError(s));
+    const settings = getSettings(db);
+    const client = requireClient(db, deps);
+    const billing = billingFor(settings, client.environment);
+    const notify = v.notifyCustomer ?? true;
+
+    if (s.status === "creata") {
+      // already saved: only the customer price may change, then pay (never a second save)
+      assertSameEnvironment(s, client);
+      const cost = s.costCents ?? 0;
+      s = update(db, s.id, { pricingMode: v.pricingMode, customerPriceCents: customerPrice(v.pricingMode, cost, v.customerPriceCents ?? null), updatedAt: deps.now() });
+      return payLocked(db, s, client, billing, byUserId, deps, notify, v.payLater === true);
+    }
+
+    const parcels = v.parcels ?? s.parcels;
+    const insuranceCents = raw.insuranceCents !== undefined ? v.insuranceCents : s.insuranceCents;
+    const p = await shippingParties(db, s.jobId, s.direction, client, settings);
+    if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
+    const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels, insuranceCents }));
+    const service = quote.services.find((x) => x.serviceId === v.serviceId);
+    if (!service) throw new UserError("Il corriere scelto non è più disponibile per questa spedizione: scegline un altro.");
+    const cost = service.priceTotalCents;
+    if (v.expectedCostCents != null && v.expectedCostCents !== cost) {
+      throw new UserError(`Il prezzo è cambiato: ora ${formatEuro(cost)} (prima ${formatEuro(v.expectedCostCents)}).`);
+    }
+    const pickupDate = v.pickupDate ?? service.pickupDate;
+    const pickupRange = v.pickupRange ?? service.pickupRange ?? "AM";
+    if (!pickupDate) throw new UserError("Paccofacile non indica una data di ritiro per questo corriere: scegline un altro.");
+    const credit = v.payLater ? null : (await client.credit()).creditCents;
+    const { sender, recipient } = partyRoute(s.direction, p);
+    const body = buildSaveBody({
+      direction: s.direction,
+      customer: p.customer,
+      lab: p.lab,
+      parcels,
+      insuranceCents,
+      shipmentId: s.id,
+      serviceId: service.serviceId,
+      pickupDate,
+      pickupRange,
+    });
+
+    // marker committed before the call; the state is re-checked in the same transaction
+    const now = deps.now();
+    s = db.transaction((txn) => {
+      const tx = txn as unknown as Db;
+      const cur = load(tx, s.id);
+      if (cur.status !== "bozza" || cur.saveStartedAt || cur.pfShipmentId) throw new UserError(SHIPMENT_BUSY);
+      return update(tx, s.id, {
+        saveStartedAt: now,
+        environment: client.environment,
+        sender,
+        recipient,
+        parcels,
+        insuranceCents,
+        serviceId: service.serviceId,
+        carrier: service.carrier,
+        serviceName: service.name,
+        pickupDate,
+        pickupRange,
+        printerRequired: service.printerRequired,
+        quoteSnapshot: service.raw,
+        costCents: cost,
+        pricingMode: v.pricingMode,
+        customerPriceCents: customerPrice(v.pricingMode, cost, v.customerPriceCents ?? null),
+        lastError: null,
+        updatedAt: now,
+      });
+    });
+
+    let pfShipmentId: number;
+    try {
+      pfShipmentId = (await client.save(body)).pfShipmentId;
+    } catch (e) {
+      const at = deps.now();
+      if (definitelyFailed(e)) {
+        const message = errorText(e);
+        update(db, s.id, { saveStartedAt: null, status: "bozza", lastError: message, updatedAt: at });
+        addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "non creato")} su Paccofacile: ${message}`, at);
+        throw new UserError(message);
+      }
+      console.error(`[shipments] save senza esito per ${s.id}:`, e instanceof Error ? e.message : e);
+      update(db, s.id, { status: "errore", lastError: SAVE_UNCERTAIN, updatedAt: at });
+      addSystemNote(db, s.jobId, byUserId, `${NOTE_SUBJECT[s.direction]} da controllare: ${SAVE_UNCERTAIN}`, at);
+      throw new UserError(SAVE_UNCERTAIN);
+    }
+    s = update(db, s.id, { pfShipmentId, status: "creata", updatedAt: deps.now() });
+
+    if (credit !== null && credit < cost) {
+      const message = `Credito insufficiente: hai ${formatEuro(credit)}, servono ${formatEuro(cost)}.`;
+      s = update(db, s.id, { lastError: message });
+      addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} su Paccofacile, da pagare: ${s.carrier}, ${costText(s)}. ${message}`, deps.now());
+      return { shipment: toShipmentView(s, deps.now()), emailSent: false, creditCents: credit };
+    }
+    if (v.payLater) {
+      addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} su Paccofacile, da pagare: ${s.carrier}, ${costText(s)}`, deps.now());
+      return { shipment: toShipmentView(s, deps.now()), emailSent: false, creditCents: null };
+    }
+    return buyLocked(db, s, client, billing, byUserId, deps, notify, credit);
+  });
+}
+
+const payInput = z.object({ shipmentId: idInput, notifyCustomer: z.boolean().optional() }).strict();
+export type PayShipmentInput = z.input<typeof payInput>;
+
+/** "Paga" on a `creata` shipment: `buy` only (never `save`), after a credit check. */
+export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: string, deps: Deps): Promise<ShipmentResult> {
+  const v = payInput.parse(raw);
+  return withLock(v.shipmentId, async () => {
+    const s = recoverInterrupted(db, load(db, v.shipmentId), deps.now(), byUserId);
+    if (s.status !== "creata" || !s.pfShipmentId) throw new UserError(statusError(s));
+    const client = requireClient(db, deps);
+    assertSameEnvironment(s, client);
+    const billing = billingFor(getSettings(db), client.environment);
+    return payLocked(db, s, client, billing, byUserId, deps, v.notifyCustomer ?? true, false);
+  });
+}
+
+async function payLocked(
+  db: Db,
+  s: Shipment,
+  client: PaccofacileClient,
+  billing: Pick<BuyBody, "billing_type" | "billing_date">,
+  byUserId: string,
+  deps: Deps,
+  notify: boolean,
+  payLater: boolean,
+): Promise<ShipmentResult> {
+  if (isTerminal(loadJob(db, s.jobId).status)) throw new UserError(JOB_CLOSED);
+  if (payLater) return { shipment: toShipmentView(s, deps.now()), emailSent: false, creditCents: null };
+  const credit = (await client.credit()).creditCents;
+  const cost = s.costCents ?? 0;
+  if (credit < cost) {
+    const message = `Credito insufficiente: hai ${formatEuro(credit)}, servono ${formatEuro(cost)}.`;
+    update(db, s.id, { lastError: message, updatedAt: deps.now() });
+    throw new UserError(message);
+  }
+  return buyLocked(db, s, client, billing, byUserId, deps, notify, credit);
+}
+
+/** `buy` with its marker, then the purchase side effects and the first label attempt. Lock held. */
+async function buyLocked(
+  db: Db,
+  saved: Shipment,
+  client: PaccofacileClient,
+  billing: Pick<BuyBody, "billing_type" | "billing_date">,
+  byUserId: string,
+  deps: Deps,
+  notify: boolean,
+  credit: number | null,
+): Promise<ShipmentResult> {
+  const now = deps.now();
+  const s = db.transaction((txn) => {
+    const tx = txn as unknown as Db;
+    const cur = load(tx, saved.id);
+    if (cur.status !== "creata" || !cur.pfShipmentId || cur.buyStartedAt) throw new UserError(SHIPMENT_BUSY);
+    return update(tx, saved.id, { buyStartedAt: now, lastError: null, updatedAt: now });
+  });
+  try {
+    await client.buy({ shipments: [s.pfShipmentId!], ...billing, payment_method: "CREDIT" });
+  } catch (e) {
+    const at = deps.now();
+    if (definitelyFailed(e)) {
+      const message = `${BUY_FAILED} ${errorText(e)}`;
+      update(db, s.id, { buyStartedAt: null, status: "creata", lastError: message, updatedAt: at });
+      addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} ma non ${s.direction === "ritiro" ? "pagato" : "pagata"}: ${errorText(e)}`, at);
+      throw new UserError(message);
+    }
+    console.error(`[shipments] buy senza esito per ${s.id}:`, e instanceof Error ? e.message : e);
+    update(db, s.id, { status: "errore", lastError: BUY_UNCERTAIN, updatedAt: at });
+    addSystemNote(db, s.jobId, byUserId, `${NOTE_SUBJECT[s.direction]} da controllare: ${BUY_UNCERTAIN}`, at);
+    throw new UserError(BUY_UNCERTAIN);
+  }
+  const at = deps.now();
+  let paid = update(db, s.id, { status: "pagata", purchasedAt: at, labelAttempts: 0, labelNextAttemptAt: at, lastError: null, updatedAt: at });
+  addSystemNote(db, s.jobId, byUserId, `${s.direction === "ritiro" ? "Ritiro prenotato" : "Spedizione al cliente prenotata"}: ${serviceText(paid)}, ${costText(paid)}`, at);
+
+  if (paid.direction === "ritorno") createReturnEvent(db, paid, byUserId, deps);
+  let emailSent = false;
+  if (paid.direction === "ritiro" && notify) {
+    emailSent = await sendShipmentEmail(db, paid, "ritiro_prenotato", deps, byUserId);
+    if (emailSent) paid = update(db, paid.id, { customerNotifiedAt: deps.now() });
+  }
+  const label = await labelStep(db, paid.id, client, byUserId, deps);
+  return { shipment: toShipmentView(label.shipment, deps.now()), emailSent: emailSent || label.emailSent, creditCents: credit };
+}
+
+/**
+ * Return purchase: an all-day `consegna` event on the pickup day for the job's (active) assignees,
+ * or for the operator when nobody is assigned (UX §4.3). A failure never undoes the purchase.
+ */
+function createReturnEvent(db: Db, s: Shipment, byUserId: string, deps: Deps) {
+  if (!s.pickupDate) return;
+  try {
+    const assignees = db
+      .select({ id: jobAssignee.userId })
+      .from(jobAssignee)
+      .innerJoin(user, eq(user.id, jobAssignee.userId))
+      .where(and(eq(jobAssignee.jobId, s.jobId), sql`coalesce(${user.banned}, 0) = 0`))
+      .all()
+      .map((a) => a.id);
+    const range = s.pickupRange ? `, ${PICKUP_RANGE_LABELS[s.pickupRange]}` : "";
+    createEvent(
+      db,
+      {
+        title: `Corriere ${s.carrier ?? ""} in laboratorio${range}`.replace(/\s+/g, " "),
+        kind: "consegna",
+        allDay: true,
+        date: s.pickupDate,
+        workspace: null,
+        jobId: s.jobId,
+        assigneeIds: assignees.length ? assignees : [byUserId],
+      },
+      byUserId,
+      deps,
+    );
+  } catch (e) {
+    console.error(`[shipments] evento di ritiro non creato per ${s.id}:`, e instanceof Error ? e.message : e);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Emails
+// ---------------------------------------------------------------------------------------------
+
+/** Shipping placeholders: never cost or margin. `{{link_tracking}}` falls back to the public page. */
+export function shippingVars(s: Pick<Shipment, "carrier" | "pickupDate" | "pickupRange" | "trackingNumbers">, publicLink: string): Record<string, string> {
+  return {
+    corriere: s.carrier ?? "",
+    data_ritiro: s.pickupDate ? longPickupDate(s.pickupDate) : "",
+    fascia: s.pickupRange ? PICKUP_RANGE_TEXT[s.pickupRange] : "",
+    tracking: s.trackingNumbers.join(", "),
+    link_tracking: trackingUrl(s.carrier, s.trackingNumbers[0]) ?? publicLink,
+  };
+}
+
+/**
+ * Sends a shipping template to the customer (no email → false). A failed send is logged and leaves
+ * a timeline note; it never fails the shipment step.
+ */
+async function sendShipmentEmail(
+  db: Db,
+  s: Shipment,
+  key: ShippingTemplateKey,
+  deps: Deps,
+  actor: string,
+  attachments?: { filename: string; content: Buffer }[],
+): Promise<boolean> {
+  const ctx = jobMessageContext(db, s.jobId, deps.baseUrl);
+  const to = ctx?.customer.email?.trim();
+  if (!ctx || !to) return false;
+  const tpl = getSettings(db).shippingTemplates[key];
+  const vars = { ...ctx.vars, ...shippingVars(s, ctx.vars.link) };
+  try {
+    await deps.mailer.send({ to, subject: renderTemplate(tpl.subject, vars), text: renderTemplate(tpl.body, vars), ...(attachments ? { attachments } : {}) });
+    return true;
+  } catch (e) {
+    console.error(`[shipments] email "${key}" non inviata per ${ctx.job.code}:`, e instanceof Error ? e.message : e);
+    addSystemNote(db, s.jobId, actor, `Email al cliente non inviata (${key === "etichetta" ? "etichetta" : key === "in_viaggio" ? "spedizione in viaggio" : "ritiro prenotato"}): riprova più tardi.`, deps.now());
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Labels
+// ---------------------------------------------------------------------------------------------
+
+/** Next attempt after `attempts` failed ones, or null once 24 h have passed since the purchase. */
+export function nextLabelAttempt(attempts: number, purchasedAt: Date | null, now: Date): Date | null {
+  if (purchasedAt && now.getTime() - purchasedAt.getTime() >= LABEL_GIVE_UP_MS) return null;
+  const minutes = LABEL_BACKOFF_MINUTES[Math.min(Math.max(attempts, 1), LABEL_BACKOFF_MINUTES.length) - 1];
+  return new Date(now.getTime() + minutes * 60_000);
+}
+
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "documento";
+
+/** Writes the PDFs under `${DATA_DIR}/uploads/<jobId>/spedizioni/`; paths stored relative to the uploads dir. */
+function writeLabelFiles(s: Shipment, docs: { kind: string; format: string; content: Buffer }[]): LabelFile[] {
+  const pdfs = docs.filter((d) => d.content.toString("latin1", 0, 5) === "%PDF-");
+  if (pdfs.length === 0) return [];
+  const rel = path.posix.join(s.jobId, "spedizioni");
+  const dir = path.join(uploadsDir(), rel);
+  mkdirSync(dir, { recursive: true });
+  return pdfs.map((d, i) => {
+    const name = `${s.id}-${i + 1}-${slug(d.kind)}.pdf`;
+    writeFileSync(path.join(dir, name), d.content);
+    return { kind: d.kind, path: path.posix.join(rel, name) };
+  });
+}
+
+type LabelStepResult = { shipment: Shipment; emailSent: boolean };
+
+/**
+ * One label attempt (lock held). For `pagata`: `label` → PDFs saved → `detail` for the tracking →
+ * `etichetta_pronta`. For `etichetta_pronta` without tracking: `detail` only. Not ready / failed:
+ * backoff (never an error); after 24 h the automatic retries stop (status unchanged, UI notice).
+ * Jobs cancelled (`annullato`): nothing downloaded or written.
+ * Emails, once each: pickup with `printerRequired` → "Ecco l'etichetta" with the PDF
+ * (`customerLabelSentAt`); return with its first tracking → "In viaggio" (`customerNotifiedAt`).
+ */
+async function labelStep(db: Db, id: string, client: PaccofacileClient, actor: string, deps: Deps): Promise<LabelStepResult> {
+  let s = load(db, id);
+  const j = loadJob(db, s.jobId);
+  if (j.status === "annullato" || s.labelPurgedAt || !s.pfShipmentId) return { shipment: s, emailSent: false };
+  const needLabel = s.status === "pagata";
+  const needTracking = s.status === "etichetta_pronta" && s.trackingNumbers.length === 0;
+  const labelEmailDue = s.direction === "ritiro" && s.printerRequired && !s.customerLabelSentAt && s.labelFiles.length > 0 && s.status === "etichetta_pronta";
+  if (!needLabel && !needTracking && !labelEmailDue) return { shipment: s, emailSent: false };
+  const now = deps.now();
+  const attempts = s.labelAttempts + 1;
+
+  const retryLater = () => {
+    const next = nextLabelAttempt(attempts, s.purchasedAt, now);
+    if (next === null && s.labelNextAttemptAt !== null && needLabel) {
+      addSystemNote(db, s.jobId, actor, "Paccofacile non ha ancora preparato l'etichetta dopo 24 ore: aprila da Paccofacile.", now);
+    }
+    return update(db, s.id, { labelAttempts: attempts, labelNextAttemptAt: next, updatedAt: now });
+  };
+
+  let files: LabelFile[] | null = null;
+  if (needLabel) {
+    if (s.environment !== client.environment) return { shipment: retryLater(), emailSent: false };
+    try {
+      const res = await client.label(s.pfShipmentId);
+      if (res.ready) files = writeLabelFiles(s, res.documents);
+    } catch (e) {
+      console.error(`[shipments] etichetta non disponibile per ${s.id}:`, e instanceof Error ? e.message : e);
+    }
+    if (!files || files.length === 0) return { shipment: retryLater(), emailSent: false };
+  }
+
+  let tracking = s.trackingNumbers;
+  if (needLabel || needTracking) {
+    try {
+      const d = await client.detail(s.pfShipmentId);
+      if (d.trackingNumbers.length) tracking = d.trackingNumbers;
+    } catch (e) {
+      console.error(`[shipments] dettaglio non disponibile per ${s.id}:`, e instanceof Error ? e.message : e);
+    }
+    const firstTracking = s.trackingNumbers.length === 0 && tracking.length > 0;
+    s = update(db, s.id, {
+      ...(files ? { status: "etichetta_pronta" as const, labelFiles: files } : {}),
+      trackingNumbers: tracking,
+      labelAttempts: attempts,
+      labelNextAttemptAt: tracking.length ? null : nextLabelAttempt(attempts, s.purchasedAt, now),
+      updatedAt: now,
+    });
+    if (files) addSystemNote(db, s.jobId, actor, `Etichetta pronta: ${NOTE_SUBJECT[s.direction].toLowerCase()} con ${s.carrier ?? "il corriere"}${tracking.length ? `, tracking ${tracking.join(", ")}` : ""}`, now);
+    else if (firstTracking) addSystemNote(db, s.jobId, actor, `Tracking ${OF_SHIPMENT[s.direction]}: ${tracking.join(", ")}`, now);
+
+    if (s.direction === "ritorno" && firstTracking && !s.customerNotifiedAt) {
+      if (await sendShipmentEmail(db, s, "in_viaggio", deps, actor)) {
+        s = update(db, s.id, { customerNotifiedAt: deps.now() });
+        addSystemNote(db, s.jobId, actor, "Email «In viaggio» inviata al cliente", deps.now());
+        return { shipment: s, emailSent: true };
+      }
+      return { shipment: s, emailSent: false };
+    }
+  }
+
+  if (s.direction === "ritiro" && s.printerRequired && !s.customerLabelSentAt && s.labelFiles.length > 0) {
+    const docs = labelAttachments(s, loadJob(db, s.jobId).code);
+    if (docs.length && (await sendShipmentEmail(db, s, "etichetta", deps, actor, docs))) {
+      s = update(db, s.id, { customerLabelSentAt: deps.now() });
+      addSystemNote(db, s.jobId, actor, "Etichetta inviata al cliente via email", deps.now());
+      return { shipment: s, emailSent: true };
+    }
+  }
+  return { shipment: s, emailSent: false };
+}
+
+/** The stored label PDFs as email attachments (missing files are skipped). */
+function labelAttachments(s: Shipment, code: string): { filename: string; content: Buffer }[] {
+  const out: { filename: string; content: Buffer }[] = [];
+  s.labelFiles.forEach((f, i) => {
+    const abs = labelAbsPath(f);
+    if (!abs) return;
+    try {
+      out.push({ filename: `etichetta-${code}${s.labelFiles.length > 1 ? `-${i + 1}` : ""}.pdf`, content: readFileSync(abs) });
+    } catch {
+      // file removed meanwhile: nothing to attach
+    }
+  });
+  return out;
+}
+
+/** Absolute path of a stored label, or null when it would leave the uploads dir. */
+export function labelAbsPath(f: LabelFile): string | null {
+  const root = uploadsDir();
+  const abs = path.resolve(root, f.path);
+  return abs.startsWith(root + path.sep) ? abs : null;
+}
+
+const refreshInput = z.object({ shipmentId: idInput }).strict();
+export type RefreshLabelInput = z.input<typeof refreshInput>;
+
+/** "Riprova ora" (and every opening of the card): one label / tracking attempt now. */
+export async function refreshLabel(db: Db, raw: RefreshLabelInput, byUserId: string, deps: Deps): Promise<ShipmentResult> {
+  const v = refreshInput.parse(raw);
+  return withLock(v.shipmentId, async () => {
+    const s = recoverInterrupted(db, load(db, v.shipmentId), deps.now(), byUserId);
+    if (loadJob(db, s.jobId).status === "annullato") throw new UserError("La pratica è annullata: l'etichetta non si scarica più.");
+    const client = requireClient(db, deps);
+    const r = await labelStep(db, s.id, client, byUserId, deps);
+    return { shipment: toShipmentView(r.shipment, deps.now()), emailSent: r.emailSent, creditCents: null };
+  });
+}
+
+/**
+ * Worker: one attempt for a due shipment, unless a request on it is running (then it is left for
+ * the next tick). Returns whether an attempt was made.
+ */
+export async function workerLabelAttempt(db: Db, id: string, client: PaccofacileClient, deps: Deps): Promise<boolean> {
+  if (isShipmentBusy(id)) return false;
+  await withLock(id, () => labelStep(db, id, client, SYSTEM_ACTOR, deps));
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Delivered / cancelled
+// ---------------------------------------------------------------------------------------------
+
+const idOnly = z.object({ shipmentId: idInput }).strict();
+
+/** "Pacco arrivato" / "Segna come consegnata": only a paid shipment (UX §5.4). */
+export async function markDelivered(db: Db, raw: { shipmentId: string }, byUserId: string, deps: Deps): Promise<ShipmentView> {
+  const v = idOnly.parse(raw);
+  return withLock(v.shipmentId, async () => {
+    const s = load(db, v.shipmentId);
+    if (s.status === "consegnata") throw new UserError("La spedizione è già consegnata.");
+    if (!s.purchasedAt || s.status === "annullata") throw new UserError("Si può segnare come consegnata solo una spedizione pagata.");
+    const now = deps.now();
+    const row = update(db, s.id, { status: "consegnata", deliveredAt: now, labelNextAttemptAt: null, updatedAt: now });
+    addSystemNote(db, s.jobId, byUserId, s.direction === "ritiro" ? "Ritiro consegnato: pacco arrivato in laboratorio" : "Spedizione al cliente consegnata", now);
+    return toShipmentView(row, now);
+  });
+}
+
+/**
+ * Cancels the shipment here (Paccofacile has no cancellation API). Before the purchase nothing was
+ * charged; after it the refund is asked on Paccofacile (`refundOnPaccofacile`).
+ */
+export async function cancelShipment(
+  db: Db,
+  raw: { shipmentId: string },
+  byUserId: string,
+  deps: Deps,
+): Promise<{ shipment: ShipmentView; refundOnPaccofacile: boolean }> {
+  const v = idOnly.parse(raw);
+  return withLock(v.shipmentId, async () => {
+    const s = load(db, v.shipmentId);
+    if (s.status === "consegnata" || s.status === "annullata") throw new UserError("La spedizione è conclusa.");
+    const now = deps.now();
+    const row = update(db, s.id, { status: "annullata", labelNextAttemptAt: null, updatedAt: now });
+    const paid = !!s.purchasedAt || (!!s.buyStartedAt && s.status === "errore");
+    addSystemNote(
+      db,
+      s.jobId,
+      byUserId,
+      paid ? `${subjectDone(s.direction, "annullato")} qui: per il rimborso chiedi l'annullamento su Paccofacile` : subjectDone(s.direction, "annullato"),
+      now,
+    );
+    return { shipment: toShipmentView(row, now), refundOnPaccofacile: paid };
+  });
+}
