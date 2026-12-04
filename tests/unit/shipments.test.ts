@@ -992,6 +992,32 @@ describe("review regressions", () => {
     }
   });
 
+  it("pickup today still bookable, then the payment fails → the reason, not 'date passed'", async () => {
+    const s = setup();
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", payLater: true }, "u1", s.deps);
+    const day = row(s, d.id).pickupDate!;
+    s.advance(new Date(`${day}T07:00:00Z`).getTime() - s.now.getTime()); // 8:00 in Rome, that day
+    const base = s.deps.shipping(s.db)!;
+    s.deps.shipping = () => ({
+      ...base,
+      // the carrier still picks up today, but Paccofacile does not answer on the credit
+      quote: async (body) => {
+        const q = await base.quote(body);
+        return { ...q, services: q.services.map((x) => (x.serviceId === 108 ? { ...x, pickupDate: day, pickupRange: "AM" as const } : x)) };
+      },
+      credit: async () => {
+        throw new PaccofacileError("rete", []);
+      },
+    });
+    const e = await payShipment(s.db, { shipmentId: d.id }, "u1", s.deps).catch((x) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(e.message).not.toContain(REBOOK_FAILED);
+    expect(row(s, d.id).lastError ?? "").not.toContain(REBOOK_FAILED);
+    expect(row(s, d.id).status).toBe("creata");
+    expect(s.paccofacile.calls.buy ?? 0).toBe(0);
+  });
+
   it("the pickup day passes between save and buy → nothing paid, the next 'Paga' rebooks", async () => {
     const s = setup();
     const d = draft(s);

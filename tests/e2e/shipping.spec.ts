@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "./global-setup";
@@ -41,7 +41,8 @@ async function publicLink(email: string): Promise<string> {
   let link = "";
   await expect
     .poll(() => {
-      for (const f of readdirSync(outbox).filter((x) => x.endsWith(".json"))) {
+      // the outbox folder appears with the first email
+      for (const f of existsSync(outbox) ? readdirSync(outbox).filter((x) => x.endsWith(".json")) : []) {
         const m = JSON.parse(readFileSync(path.join(outbox, f), "utf8")) as { to: string; text: string };
         const hit = m.to === email ? m.text.match(/https?:\/\/\S+\/s\/[\w-]+/) : null;
         if (hit) link = hit[0];

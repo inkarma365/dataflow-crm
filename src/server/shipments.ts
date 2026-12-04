@@ -955,10 +955,13 @@ async function rebookExpired(
   byUserId: string,
   deps: Deps,
 ): Promise<ShipmentResult> {
+  const stage = { stillValid: false };
   try {
-    return await rebookQuoted(db, s, ctx, byUserId, deps);
+    return await rebookQuoted(db, s, ctx, byUserId, deps, stage);
   } catch (e) {
     if (!(e instanceof UserError || e instanceof PaccofacileError)) throw e;
+    // the day turned out to be still bookable: a failure in the plain payment is not about the date
+    if (stage.stillValid) throw e;
     const cur = load(db, s.id);
     // after the new `save` started (or the service vanished) the failure is already recorded
     if (cur.status !== "creata" || cur.pfShipmentId !== s.pfShipmentId || cur.buyStartedAt) throw e;
@@ -977,6 +980,7 @@ async function rebookQuoted(
   ctx: PurchaseCtx & { accept: { pickupDate: string; pickupRange: PickupRange; costCents: number } | null; payLater: boolean },
   byUserId: string,
   deps: Deps,
+  stage: { stillValid: boolean },
 ): Promise<ShipmentResult> {
   const { client, settings, billing, accept, notify, payLater } = ctx;
   const p = await shippingParties(db, s.jobId, s.direction, client, settings);
@@ -986,6 +990,7 @@ async function rebookQuoted(
   const now = deps.now();
   const first = service?.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? ("AM" as const) } : null;
   if (service && s.pickupDate && pickupStillValid({ date: s.pickupDate, range: s.pickupRange ?? "AM" }, first, now)) {
+    stage.stillValid = true;
     return payLocked(db, s, client, billing, byUserId, deps, notify, payLater);
   }
   if (!service || !first) return abandonExpired(db, s, byUserId, deps);
