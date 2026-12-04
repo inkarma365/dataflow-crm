@@ -1,7 +1,7 @@
 # Deploy in produzione (CloudPanel, pm2)
 
 Runbook completo del CRM in produzione: prima installazione, deploy, rollback, backup e ripristino,
-email, rotazione delle chiavi e controlli dopo il deploy.
+email, spedizioni, indirizzi, rotazione delle chiavi e controlli dopo il deploy.
 
 Nel repository (pubblico) non ci sono indirizzi, utenti o segreti del server. Nei comandi:
 
@@ -155,6 +155,9 @@ SMTP_USER=
 SMTP_PASS=
 MAIL_FROM=
 
+# --- indirizzi (senza: l'indirizzo si scrive a mano), vedi «Autocompletamento indirizzi» ---
+GOOGLE_PLACES_API_KEY=
+
 # TRUSTED_PROXY_HOPS=   # vuota con nginx di CloudPanel: vedi sotto
 ```
 
@@ -172,6 +175,10 @@ MAIL_FROM=
 | `MAIL_TRANSPORT` | no | **non** impostarla in produzione: `outbox` scrive le email in `DATA_DIR/outbox` invece di spedirle |
 | `TRUSTED_PROXY_HOPS` | no | da dove leggere l'IP del cliente, vedi sotto |
 | `AUTH_RATE_LIMIT_DISABLED` | no | solo test e2e: in produzione il controllo la rifiuta |
+| `GOOGLE_PLACES_API_KEY` | no | autocompletamento degli indirizzi, vedi [sotto](#autocompletamento-indirizzi-google-places). Mai con prefisso `NEXT_PUBLIC_` (il controllo la rifiuta) |
+| `PACCOFACILE_TRANSPORT`, `PLACES_TRANSPORT` | no | **non** impostarle: `fake` dà risposte finte ed è rifiutato dal controllo |
+| `PACCOFACILE_ALLOW_LIVE_IN_DEV` | no | solo sviluppo (in produzione l'ambiente «Reale» è già permesso) |
+| `SHIPPING_WORKER` | no | lasciala vuota; `off` ferma il recupero automatico delle etichette (il controllo avvisa) |
 
 `TRUSTED_PROXY_HOPS` sceglie **una** fonte per l'IP del cliente (limite ai tentativi di login,
 IP registrato su firme e risposte ai preventivi):
@@ -316,8 +323,9 @@ DEPLOY_HOST=<alias-ssh> DEPLOY_DIR=htdocs/<dominio> bash scripts/deploy.sh --rol
 Riattiva l'archivio registrato in `~/crm-releases/PREVIOUS` (con un nuovo snapshot
 `pre-rollback-*.sqlite`) e scambia `CURRENT` e `PREVIOUS`. Rilanciato, torna alla release annullata.
 
-Il database **non** torna indietro da solo. Finora le migrazioni hanno solo creato tabelle e
-indici (nessun `DROP` né `ALTER`), quindi il codice precedente funziona anche con il database migrato.
+Il database **non** torna indietro da solo. Finora le migrazioni hanno solo aggiunto tabelle,
+indici e colonne facoltative (nessun `DROP`), quindi il codice precedente funziona anche con il
+database migrato.
 Se invece la release annullata aveva cambiato dati o schema in modo incompatibile, ripristina lo
 snapshot preso prima di quel deploy. Si perde ciò che è stato inserito dopo:
 
@@ -394,6 +402,72 @@ con il motivo. Gli avvisi al team arrivano comunque via push.
    della pratica («inviata») e la posta, anche lo spam.
 5. Per la consegna, il dominio di `MAIL_FROM` deve autorizzare il server SMTP (SPF, DKIM).
 
+## Spedizioni (Paccofacile)
+
+Nel `.env` non c'è nulla da aggiungere: le credenziali si inseriscono dal CRM e sono salvate nel
+database cifrate con `SECRETS_KEY` (che quindi serve, identica, anche dopo un ripristino).
+
+### Configurazione (amministratore, Impostazioni › Spedizioni)
+
+1. Nell'area Paccofacile, sezione API, genera le chiavi. Nel CRM incolla **Account number**,
+   **Token** e **API key**, scegli l'ambiente **Prova** e premi **Salva**.
+2. **Verifica collegamento**: mostra il nome dell'account e il credito.
+3. **Laboratorio**: nome sul pacco, telefono, email e indirizzo completo (mittente dei ritorni,
+   destinatario dei ritiri). Senza, non si richiedono spedizioni.
+4. Controlla **Colli per tipo di dispositivo**, **Corriere preferito** e il prezzo predefinito al
+   cliente per ritiro e ritorno.
+5. Prima di passare a **Reale** scegli **Documento d'acquisto** e **Frequenza fattura**, poi cambia
+   ambiente, incolla le chiavi di produzione se sono diverse, salva e verifica di nuovo. In
+   «Reale» ogni acquisto scala credito vero.
+
+L'integrazione è stata provata solo con il simulato: prima di usarla con i clienti fai la prova con
+l'API vera (voce aperta nel README).
+
+### Ricarica del credito
+
+Ogni acquisto si paga con il credito prepagato Paccofacile. Il CRM lo mostra (Impostazioni ›
+Spedizioni, pagina **Spedizioni**, foglio di acquisto) ma **non lo ricarica**: si ricarica
+dall'area Paccofacile («Ricarica su Paccofacile»), poi **Aggiorna credito**. Con credito
+insufficiente la spedizione si salva come «Da pagare» e si paga dopo con **Paga**; la data di ritiro
+non è garantita finché non è pagata (se scade, il CRM propone quella nuova prima di pagare).
+
+### Etichette e worker
+
+L'etichetta e il tracking possono arrivare qualche minuto dopo il pagamento. Un worker dentro il
+processo dell'app (nessun cron, nessun processo pm2 in più) gira ogni 2 minuti: riprova dopo 1, 2,
+5, 10 e poi ogni 30 minuti, per 24 ore dall'acquisto; segna «Da controllare» gli acquisti interrotti
+a metà (per esempio da un riavvio); cancella i PDF delle etichette 90 giorni dopo la consegna o
+l'annullamento. Oltre le 24 ore la pratica avvisa di aprire l'etichetta da Paccofacile; «Riprova
+ora» forza un controllo. Le etichette stanno in `DATA_DIR/uploads`, quindi nei backup.
+
+`SHIPPING_WORKER=off` lo spegne: serve ai test, non in produzione. Il CRM va eseguito in **una sola
+istanza** (come fa `ecosystem.config.cjs`).
+
+## Autocompletamento indirizzi (Google Places)
+
+Facoltativo. Con `GOOGLE_PLACES_API_KEY` il campo «Via» suggerisce gli indirizzi italiani; senza,
+si scrivono a mano e nulla viene inviato a Google. Le richieste partono solo dal server
+(`/api/places/*`, riservate agli utenti collegati, al massimo 30 ogni 10 secondi per utente): la
+chiave non arriva mai al browser.
+
+Nella console Google Cloud:
+
+1. Crea (o scegli) un progetto, attiva la fatturazione e abilita **Places API (New)**.
+2. **API e servizi → Credenziali → Crea chiave API**, una chiave dedicata al CRM.
+3. Restrizioni consigliate della chiave:
+   - **applicazione: indirizzi IP**, con l'IP pubblico di uscita del server (IPv4 e, se il server
+     esce anche in IPv6, anche quello). Non usare la restrizione per referrer: le chiamate sono
+     del server;
+   - **API: limita la chiave** a «Places API (New)» soltanto.
+4. In **Quote** imposta un limite giornaliero e in **Fatturazione → Budget e avvisi** un avviso di
+   spesa. Prezzi e soglie gratuite: vedi il listino Google al momento dell'attivazione.
+5. Metti la chiave nel `.env` del server, poi `pm2 reload ecosystem.config.cjs --update-env`.
+
+Prova: in una nuova presa in carico scrivi una via nell'indirizzo del cliente: compaiono i
+suggerimenti con la scritta «Google Maps». Se compare «Suggerimenti non disponibili», `pm2 logs
+dataflow-crm` mostra `[places] Google Places HTTP <codice>` (403: restrizioni della chiave, API non
+abilitata o fatturazione; 429: quota esaurita). Senza chiave, Impostazioni › Azienda lo segnala.
+
 ## Rotazione delle chiavi
 
 Si modifica il `.env`, poi `pm2 reload ecosystem.config.cjs --update-env` nella cartella dell'app.
@@ -404,6 +478,8 @@ Si modifica il `.env`, poi `pm2 reload ecosystem.config.cjs --update-env` nella 
 | `SECRETS_KEY` | **le password e le chiavi di cifratura dei clienti già salvate non si possono più leggere**, nemmeno dai backup. Non esiste uno strumento di ricifratura | non cambiarla. Se è compromessa, avvisa i clienti interessati. Conservala nel gestore di password |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | le iscrizioni push esistenti non valgono più: al primo invio il server le riconosce e le **cancella** | ogni utente riattiva le notifiche da Profilo su ogni dispositivo. Lascia vuota `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, oppure aggiornala allo stesso valore |
 | `SMTP_PASS` | nessuna | aggiorna e ricarica |
+| `GOOGLE_PLACES_API_KEY` | nessuna | crea la nuova chiave con le stesse restrizioni, aggiorna, ricarica, poi elimina la vecchia |
+| Chiavi Paccofacile | nessuna sulle spedizioni già acquistate nello stesso account | si sostituiscono da Impostazioni › Spedizioni, poi «Verifica collegamento» |
 | `PUBLIC_BASE_URL` / dominio | i QR e i link già stampati o inviati puntano al vecchio indirizzo | non cambiarlo. Se proprio serve, tieni un redirect permanente dal vecchio dominio |
 
 Le password degli utenti non dipendono da queste chiavi.
@@ -449,6 +525,22 @@ Da fare a mano dopo la prima installazione e dopo i deploy che toccano le parti 
       Regole, Messaggi.
 - [ ] Annulla la pratica di prova (stato «Annullato»).
 
+**Spedizioni e indirizzi** (prima volta, e dopo deploy che li toccano)
+
+- [ ] `node scripts/check-env.mjs` nella cartella dell'app: nessun errore; gli avvisi su
+      `GOOGLE_PLACES_API_KEY` e `SHIPPING_WORKER` sono quelli attesi.
+- [ ] Impostazioni › Spedizioni: chiavi salvate, «Verifica collegamento» mostra account e credito,
+      laboratorio completo, ambiente quello voluto (Prova o Reale), documento d'acquisto scelto.
+- [ ] In «Prova»: presa in carico con Ingresso = Corriere, «Salva e richiedi ritiro», i corrieri
+      hanno un prezzo, il pagamento va a buon fine, l'etichetta compare entro qualche minuto.
+- [ ] La pagina Spedizioni elenca il ritiro e la pagina `/s/…` del cliente mostra il riquadro
+      «Spedizione», senza indirizzi né costi.
+- [ ] Il link «Traccia» di una spedizione vera apre il sito del corriere con il numero già inserito.
+- [ ] Con la chiave Google: suggerimenti nell'indirizzo e scelta che compila i campi.
+- [ ] L'informativa privacy nelle condizioni (Impostazioni → Condizioni) nomina Paccofacile, il
+      corriere e Google. Se le condizioni erano state modificate a mano, il testo nuovo non entra da
+      solo: aggiungi le frasi.
+
 ## Verifica locale della release (senza server)
 
 Per provare la release prima di un deploy (Windows con Git Bash o Linux):
@@ -492,6 +584,8 @@ deploy, rollback e ripristino.
 | healthz non risponde dopo il deploy | `pm2 logs dataflow-crm --lines 100`; se serve `bash scripts/deploy.sh --rollback` |
 | Pagine senza stile o JavaScript | un `location` statico nel vhost intercetta `/_next/static` (vedi nginx) |
 | «Rate limiting could not determine a client IP» | manca `proxy_set_header X-Real-IP $remote_addr;` nel vhost |
+| Etichette che non arrivano | `SHIPPING_WORKER=off` nel `.env`, oppure Paccofacile in ritardo: «Riprova ora» sulla pratica, `pm2 logs dataflow-crm` |
+| «Suggerimenti non disponibili» nell'indirizzo | chiave Google rifiutata o quota esaurita: righe `[places]` in `pm2 logs` (vedi «Autocompletamento indirizzi») |
 | Upload rifiutato con 413 da nginx | `client_max_body_size 10m;` mancante nel vhost |
 | Disco pieno | `du -sh ~/backups ~/crm-releases ~/crm-data/pre-restore-* ~/.npm ~/.cache 2>/dev/null`; abbassa `DEPLOY_KEEP`, sposta i backup altrove |
 | Dopo il riavvio del server il CRM è giù | manca `@reboot … pm2 resurrect` nel crontab, oppure `pm2 save` non è stato eseguito |

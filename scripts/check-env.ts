@@ -4,7 +4,7 @@
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
-import { deployEnvReport } from "../src/lib/deploy-env.ts";
+import { DEPLOY_ENV_KEYS, deployEnvReport } from "../src/lib/deploy-env.ts";
 
 const appDir = process.cwd();
 const envFile = path.join(appDir, ".env");
@@ -29,12 +29,7 @@ console.log(`[env] ok (${warnings.length} avvisi)`);
 
 /** Only the variables the CRM reads, so the login shell's environment does not hide .env problems. */
 function pickSet(env: NodeJS.ProcessEnv): Record<string, string> {
-  const keys = [
-    "DATA_DIR", "BETTER_AUTH_SECRET", "BETTER_AUTH_URL", "SECRETS_KEY", "PUBLIC_BASE_URL", "PORT",
-    "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "NEXT_PUBLIC_VAPID_PUBLIC_KEY", "SMTP_HOST", "MAIL_FROM",
-    "MAIL_TRANSPORT", "TRUSTED_PROXY_HOPS", "AUTH_RATE_LIMIT_DISABLED",
-  ];
   const out: Record<string, string> = {};
-  for (const k of keys) if (env[k] !== undefined) out[k] = env[k] as string;
+  for (const k of DEPLOY_ENV_KEYS) if (env[k] !== undefined) out[k] = env[k] as string;
   return out;
 }

@@ -12,6 +12,15 @@ function isInside(child: string, parent: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+/** The variables the CRM reads: scripts/check-env.ts takes these from the process environment too. */
+export const DEPLOY_ENV_KEYS = [
+  "DATA_DIR", "BETTER_AUTH_SECRET", "BETTER_AUTH_URL", "SECRETS_KEY", "PUBLIC_BASE_URL", "PORT",
+  "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "NEXT_PUBLIC_VAPID_PUBLIC_KEY", "SMTP_HOST", "MAIL_FROM",
+  "MAIL_TRANSPORT", "TRUSTED_PROXY_HOPS", "AUTH_RATE_LIMIT_DISABLED",
+  "GOOGLE_PLACES_API_KEY", "NEXT_PUBLIC_GOOGLE_PLACES_API_KEY", "PLACES_TRANSPORT",
+  "PACCOFACILE_TRANSPORT", "PACCOFACILE_ALLOW_LIVE_IN_DEV", "SHIPPING_WORKER",
+] as const;
+
 /**
  * Checks of the server's .env for a deploy (scripts/check-env.ts, run in the app folder before
  * every deploy and by hand). Messages name variables and problems, never values.
@@ -53,6 +62,9 @@ export function deployEnvReport(env: Env, opts: { appDir: string; envMode: numbe
     if (val(k) === "fake") errors.push(`${k}=fake è solo per test ed e2e: toglila (in produzione le risposte sarebbero finte).`);
   }
   if (val("PACCOFACILE_ALLOW_LIVE_IN_DEV")) warnings.push("PACCOFACILE_ALLOW_LIVE_IN_DEV serve solo in sviluppo: in produzione è inutile, toglila.");
+  if (val("SHIPPING_WORKER") === "off") {
+    warnings.push("SHIPPING_WORKER=off: etichette e tracking non si scaricano da soli. Toglila in produzione.");
+  }
 
   if (val("AUTH_RATE_LIMIT_DISABLED") === "1") errors.push("AUTH_RATE_LIMIT_DISABLED=1 è solo per i test e2e: toglilo (limite ai tentativi di login).");
 

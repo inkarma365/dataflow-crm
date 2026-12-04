@@ -108,6 +108,11 @@ Le specifiche sono in `docs/superpowers/specs/2026-12-04-spedizioni-indirizzi-*.
   - `PACCOFACILE_FAKE_CREDIT` e `PACCOFACILE_FAKE_LABEL_AFTER`: credito iniziale e ritardo dell'etichetta, solo con il simulato.
   - `PACCOFACILE_ALLOW_LIVE_IN_DEV=1`: permette l'ambiente "Reale" fuori dalla produzione.
   - `SHIPPING_WORKER=off`: spegne il recupero automatico delle etichette, che di norma gira ogni 2 minuti.
+  - `GOOGLE_PLACES_API_KEY`: autocompletamento degli indirizzi (Google Places, chiamato solo dal server). Senza, l'indirizzo si scrive a mano.
+  - `PLACES_TRANSPORT=fake`: suggerimenti finti, senza rete. Solo per sviluppo e test; il controllo pre-deploy lo rifiuta.
+
+La messa in produzione (chiavi, credito, worker, restrizioni della chiave Google, checklist) è in
+[docs/deploy.md](docs/deploy.md#spedizioni-paccofacile).
 
 ### Da fare
 
@@ -118,11 +123,11 @@ Le specifiche sono in `docs/superpowers/specs/2026-12-04-spedizioni-indirizzi-*.
   - "SNC" come civico;
   - l'assicurazione con i decimali;
   - l'URL della ricarica.
-- [ ] **Link di tracking dei corrieri** (`src/domain/tracking-links.ts`): mancano ancora alcuni corrieri.
-- [ ] **Autocompletamento dell'indirizzo con Google Places.** Oggi l'indirizzo si inserisce a mano. La ricerca preliminare è in `docs/superpowers/specs/2026-12-04-google-places-ricerca.md`.
-- [ ] **Test E2E delle spedizioni.** Ci sono solo i test unitari.
-- [ ] **Documentazione e deploy.** Aggiornare `docs/deploy.md` (configurazione, ricarica del credito, worker) prima di andare in produzione.
-- [ ] **Riproposta della data di ritiro.** Se la riproposta di una data scaduta fallisce una seconda volta (nuovo cambio di prezzo o errore), l'operatore torna al foglio senza una spiegazione chiara. Non si spende credito; vedi `rebookExpired` in `src/server/shipments.ts`.
+- [x] **Link di tracking dei corrieri** (`src/domain/tracking-links.ts`): GLS, BRT, SDA, Poste, InPost, UPS, DHL, FedEx e TNT; DPD resta senza link. Da riprovare con un numero vero (FedEx e DHL sono i formati verificati più debolmente).
+- [x] **Autocompletamento dell'indirizzo con Google Places.** Serve `GOOGLE_PLACES_API_KEY`; provato solo con il simulato, la corrispondenza dei campi va controllata su indirizzi veri.
+- [x] **Test E2E delle spedizioni** (`tests/e2e/shipping.spec.ts`, `places.spec.ts`), sul simulato.
+- [x] **Documentazione e deploy** (`docs/deploy.md`, controllo del `.env`).
+- [x] **Riproposta della data di ritiro.** Se fallisce di nuovo, l'operatore riceve il motivo o una nuova proposta; non si paga mai una data passata o un prezzo non confermato.
 
 ### Decisioni da confermare
 

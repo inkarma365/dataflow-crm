@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { deployEnvReport } from "@/lib/deploy-env";
+import { DEPLOY_ENV_KEYS, deployEnvReport } from "@/lib/deploy-env";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "crm-deploy-env-"));
 const appDir = path.join(root, "htdocs", "crm.example.it");
@@ -34,6 +34,13 @@ describe("deployEnvReport", () => {
   it("warns without the Places key and refuses it as a NEXT_PUBLIC_ variable", () => {
     expect(deployEnvReport({ ...good, GOOGLE_PLACES_API_KEY: "" }, opts).warnings.join()).toMatch(/autocompletamento indirizzi spento/);
     expect(deployEnvReport({ ...good, NEXT_PUBLIC_GOOGLE_PLACES_API_KEY: "k" }, opts).errors.join()).toMatch(/NEXT_PUBLIC_GOOGLE_PLACES_API_KEY/);
+  });
+
+  it("warns when the label worker is off, and knows every shipping variable", () => {
+    expect(deployEnvReport({ ...good, SHIPPING_WORKER: "off" }, opts).warnings.join()).toMatch(/SHIPPING_WORKER=off/);
+    for (const k of ["PACCOFACILE_TRANSPORT", "PLACES_TRANSPORT", "PACCOFACILE_ALLOW_LIVE_IN_DEV", "SHIPPING_WORKER", "GOOGLE_PLACES_API_KEY"]) {
+      expect(DEPLOY_ENV_KEYS).toContain(k);
+    }
   });
 
   it("refuses a missing .env without looking further", () => {
