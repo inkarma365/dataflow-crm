@@ -265,9 +265,33 @@ describe("rankServices", () => {
 describe("trackingUrl", () => {
   it("builds the carrier page with the encoded number", () => {
     expect(trackingUrl("UPS", "1Z 99")).toBe("https://www.ups.com/track?loc=it_IT&tracknum=1Z%2099");
-    expect(trackingUrl("gls", "123")).toContain("123");
-    expect(trackingUrl("Poste Italiane", "AB1")).toContain("poste.it");
-    expect(trackingUrl("FedEx", "7")).toContain("fedex.com");
+    expect(trackingUrl("Poste Italiane", "AB1")).toBe("https://www.poste.it/cerca/index.html#/risultati-spedizioni/AB1");
+    expect(trackingUrl("InPost", "7")).toBe("https://inpost.it/trova-il-tuo-pacco?number=7");
+  });
+  it.each([
+    ["gls", "gls-group.com/IT/"],
+    ["GLS Italy", "gls-group.com/IT/"],
+    ["Poste Delivery", "poste.it/cerca/"],
+    ["SDA", "poste.it/cerca/"],
+    ["SDA Express Courier", "poste.it/cerca/"],
+    ["UPS", "ups.com/track"],
+    ["DHL Express", "dhl.com/it-it/"],
+    ["FedEx", "fedex.com/apps/fedextrack/"],
+    ["TNT", "tnt.com/track?cons="],
+    ["BRT Bartolini", "vas.brt.it/vas/"],
+    ["INPOST", "inpost.it/"],
+  ])("knows %s", (carrier, part) => {
+    const url = trackingUrl(carrier, "AB123")!;
+    expect(url).toContain(part);
+    expect(url).toContain("AB123");
+  });
+  it("BRT: a BRTcode and a shipment number go to their own search", () => {
+    expect(trackingUrl("BRT", "12345678901234")).toContain("sped_det_show.htm?referer=sped_numspe_par.htm&brtCode=12345678901234");
+    expect(trackingUrl("BRT", "123456789012")).toContain("sped_det_show.hsm?referer=sped_numspe_par.htm&Nspediz=123456789012");
+  });
+  it("carriers without a verified page show the number only", () => {
+    expect(trackingUrl("DPD", "1")).toBeNull();
+    expect(trackingUrl("Nexive", "1")).toBeNull();
   });
   it("is null for an unknown carrier or an empty number", () => {
     expect(trackingUrl("Piccione", "1")).toBeNull();
