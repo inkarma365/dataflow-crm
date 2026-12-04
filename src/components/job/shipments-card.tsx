@@ -298,12 +298,13 @@ function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, 
   const cost = costText(s);
   const action = s.nextAction;
 
-  async function run<T>(key: string, call: () => Promise<({ ok: true } & T) | { ok: false; error: string }>, ok: (r: T) => void) {
+  async function run<T>(key: string, call: () => Promise<({ ok: true } & T) | { ok: false; error: string }>, ok: (r: T) => void, failed?: () => void) {
     if (busy) return;
     setBusy(key);
     try {
       const r = await call();
       if (!r.ok) {
+        failed?.();
         toast.error(r.error);
         router.refresh();
         return;
@@ -331,6 +332,8 @@ function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, 
         setRequote(null);
         announceBooked(r.shipment);
       },
+      // the proposal on screen is no longer good: close it, the reason is in the toast and on the card
+      () => setRequote(null),
     );
 
   const delivered = () => run("delivered", () => markDeliveredAction(s.id), () => toast.success(s.direction === "ritiro" ? "Pacco arrivato in laboratorio." : "Spedizione consegnata."));

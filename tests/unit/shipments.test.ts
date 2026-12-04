@@ -14,10 +14,13 @@ import { createJob, intakeInput } from "@/server/jobs";
 import { loadJobPage } from "@/server/job-page";
 import { PaccofacileError } from "@/server/paccofacile/errors";
 import { createFakePaccofacileClient } from "@/server/paccofacile/fake";
+import type { QuoteResult } from "@/server/paccofacile/types";
 import { getSettings, updateSettings } from "@/server/settings";
 import {
   BILLING_MISSING,
   BUY_UNCERTAIN,
+  PICKUP_GONE_NO_SERVICE,
+  REBOOK_FAILED,
   cancelShipment,
   confirmShipment,
   createDraft,
@@ -689,6 +692,75 @@ describe("open points: expired pickup day and the way out of errore", () => {
     expect(paid.shipment.pfShipmentId).not.toBe(oldPf);
     expect(s.paccofacile.calls).toMatchObject({ save: 2, buy: 1 });
     expect(notes(s).some((n) => n.startsWith("Data di ritiro passata: nuova richiesta a Paccofacile per lunedì 7 dicembre in mattinata.") && n.includes(`n. ${oldPf}, mai pagata`))).toBe(true);
+  });
+
+  /** A saved, unpaid shipment whose pickup day is gone; `second` changes the quote asked by the rebooking `save`. */
+  async function expired() {
+    const s = setup();
+    s.paccofacile.creditCents = 0;
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "costo" }, "u1", s.deps);
+    s.paccofacile.creditCents = 5000;
+    s.advance(2 * DAY);
+    const oldPf = row(s, d.id).pfShipmentId!;
+    const accept = { pickupDate: "2026-12-07", pickupRange: "AM" as const, costCents: 679 };
+    const second = (change: (q: QuoteResult) => QuoteResult | Promise<QuoteResult>) => {
+      const base = s.deps.shipping(s.db)!;
+      let n = 0;
+      s.deps.shipping = () => ({ ...base, quote: async (body) => (++n === 2 ? change(await base.quote(body)) : base.quote(body)) });
+    };
+    const pay = () => payShipment(s.db, { shipmentId: d.id, accept }, "u1", s.deps);
+    return { s, id: d.id, oldPf, pay, second };
+  }
+  const change108 = (set: Partial<QuoteResult["services"][number]>) => (q: QuoteResult) => ({
+    ...q,
+    services: q.services.map((x) => (x.serviceId === 108 ? { ...x, ...set } : x)),
+  });
+
+  it.each([
+    ["price", { priceTotalCents: 720 }, { pickupDate: "2026-12-07", costCents: 720 }],
+    ["pickup day", { pickupDate: "2026-12-08" }, { pickupDate: "2026-12-08", costCents: 679 }],
+  ])("rebooking: the %s moves again → new proposal, still creata, nothing saved or paid", async (_, set, next) => {
+    const t = await expired();
+    t.second(change108(set));
+    const r = await t.pay();
+    expect(r.requote).toMatchObject({ previous: { pickupDate: "2026-12-03", costCents: 679 }, next });
+    expect(r.shipment.status).toBe("creata");
+    expect(row(t.s, t.id)).toMatchObject({ status: "creata", pfShipmentId: t.oldPf, pickupDate: "2026-12-03", costCents: 679 });
+    expect(t.s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
+    expect(notes(t.s).some((n) => n.startsWith("Data di ritiro passata: nuova richiesta"))).toBe(false);
+  });
+
+  it("rebooking: an address error on the second check → clear message on the row, still payable later", async () => {
+    const t = await expired();
+    t.second(() => {
+      throw new ShipmentAddressError("Nessun corriere per questa località. Controlla CAP e città del cliente.", { customer: { city: "Controlla la città." } });
+    });
+    const e = await t.pay().catch((x) => x);
+    expect(e).toBeInstanceOf(ShipmentAddressError);
+    expect(e.message).toBe(`${REBOOK_FAILED} Nessun corriere per questa località. Controlla CAP e città del cliente.`);
+    expect(e.fields.customer.city).toBeTruthy();
+    expect(row(t.s, t.id)).toMatchObject({ status: "creata", pfShipmentId: t.oldPf, lastError: e.message });
+    expect(t.s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
+    const again = await t.pay();
+    expect(again.shipment).toMatchObject({ status: "pagata", pickupDate: "2026-12-07", lastError: null });
+  });
+
+  it("rebooking: Paccofacile does not answer before the new save → nothing changes but the reason", async () => {
+    const t = await expired();
+    t.s.paccofacile.failures.push({ op: "credit", network: true }, { op: "credit", network: true }, { op: "credit", network: true });
+    await expect(t.pay()).rejects.toThrow(REBOOK_FAILED);
+    expect(row(t.s, t.id)).toMatchObject({ status: "creata", pfShipmentId: t.oldPf });
+    expect(t.s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
+  });
+
+  it("rebooking: the carrier disappears on the second quote → bozza with the reason, and 'Paga' repeats it", async () => {
+    const t = await expired();
+    t.second((q) => ({ ...q, services: q.services.filter((x) => x.serviceId !== 108) }));
+    await expect(t.pay()).rejects.toThrow(PICKUP_GONE_NO_SERVICE);
+    expect(row(t.s, t.id)).toMatchObject({ status: "bozza", pfShipmentId: null, saveStartedAt: null, lastError: PICKUP_GONE_NO_SERVICE });
+    await expect(t.pay()).rejects.toThrow(`La spedizione è tornata in bozza, da richiedere di nuovo. ${PICKUP_GONE_NO_SERVICE}`);
+    expect(t.s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
   });
 
   it("confirm with a chosen day that is past or earlier than the first one offered → requote, no save", async () => {

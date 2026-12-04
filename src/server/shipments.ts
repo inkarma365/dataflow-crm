@@ -726,11 +726,20 @@ function assertSameSaved(s: Shipment, v: ConfirmValues, insuranceGiven: boolean,
   const samePrice = pickupCheck || v.expectedCostCents == null || v.expectedCostCents === s.costCents;
   if (v.serviceId !== s.serviceId || !sameParcels || !sameInsurance || !samePrice) throw new UserError(SAVED_DIFFERENT);
 }
-type PurchaseCtx = { client: PaccofacileClient; settings: Settings; billing: Pick<BuyBody, "billing_type" | "billing_date">; notify: boolean };
+type PurchaseCtx = {
+  client: PaccofacileClient;
+  settings: Settings;
+  billing: Pick<BuyBody, "billing_type" | "billing_date">;
+  notify: boolean;
+  /** Rebooking an expired pickup: the `creata` row stays untouched until the new `save` starts. */
+  rebook?: { note: string };
+};
 
 /**
  * `save` (once ever) then `buy`, on a `bozza` (lock held). A chosen pickup that is past, or earlier
  * than the first slot the fresh quote offers, is not sent: the result carries `requote` instead.
+ * With `ctx.rebook` the row is a `creata` one whose pickup expired: a changed price is a new
+ * `requote` too (the operator is on a confirmation, not on a sheet with live prices).
  */
 async function saveAndBuy(
   db: Db,
@@ -749,23 +758,21 @@ async function saveAndBuy(
     if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
     const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels, insuranceCents }));
     const service = quote.services.find((x) => x.serviceId === v.serviceId);
+    if (!service && ctx.rebook) return abandonExpired(db, s, byUserId, deps);
     if (!service) throw new UserError("Il corriere scelto non è più disponibile per questa spedizione: scegline un altro.");
     const cost = service.priceTotalCents;
     const first = service.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? ("AM" as const) } : null;
     if (v.pickupDate && !first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, null, deps.now())) {
       throw new UserError("La data di ritiro scelta è passata: scegline un'altra.");
     }
-    if (v.pickupDate && first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, first, deps.now())) {
+    const gone = !!v.pickupDate && !!first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, first, deps.now());
+    const repriced = v.expectedCostCents != null && v.expectedCostCents !== cost;
+    if (first && (gone || (ctx.rebook && repriced))) {
       // never book a day that is gone: propose the first one available now (UX §8.6)
-      return {
-        shipment: viewOf(db, s, deps),
-        emailSent: false,
-        creditCents: null,
-        requote: {
-          previous: { pickupDate: v.pickupDate, pickupRange: v.pickupRange ?? "AM", costCents: v.expectedCostCents ?? null },
-          next: { serviceId: service.serviceId, carrier: service.carrier, pickupDate: first.date, pickupRange: first.range, costCents: cost },
-        },
-      };
+      const previous = ctx.rebook
+        ? { pickupDate: s.pickupDate, pickupRange: s.pickupRange, costCents: s.costCents }
+        : { pickupDate: v.pickupDate!, pickupRange: v.pickupRange ?? ("AM" as const), costCents: v.expectedCostCents ?? null };
+      return requoteResult(db, s, previous, service, first, deps);
     }
     if (v.expectedCostCents != null && v.expectedCostCents !== cost) {
       throw new UserError(`Il prezzo è cambiato: ora ${formatEuro(cost)} (prima ${formatEuro(v.expectedCostCents)}).`);
@@ -792,8 +799,15 @@ async function saveAndBuy(
     s = db.transaction((txn) => {
       const tx = txn as unknown as Db;
       const cur = load(tx, s.id);
-      if (cur.status !== "bozza" || cur.saveStartedAt || cur.pfShipmentId) throw new UserError(SHIPMENT_BUSY);
+      const expected = ctx.rebook
+        ? cur.status === "creata" && cur.pfShipmentId === draftRow.pfShipmentId && !cur.buyStartedAt
+        : cur.status === "bozza" && !cur.saveStartedAt && !cur.pfShipmentId;
+      if (!expected) throw new UserError(SHIPMENT_BUSY);
+      if (ctx.rebook) addSystemNote(tx, cur.jobId, byUserId, ctx.rebook.note, now);
       return update(tx, s.id, {
+        status: "bozza",
+        pfShipmentId: null,
+        buyStartedAt: null,
         saveStartedAt: now,
         environment: client.environment,
         sender,
@@ -871,6 +885,8 @@ export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: strin
   const v = payInput.parse(raw);
   return withLock(v.shipmentId, async () => {
     const s = recoverInterrupted(db, load(db, v.shipmentId), deps.now(), byUserId);
+    // a stale tab may still offer "Paga" on a shipment that went back to draft: say why
+    if (s.status === "bozza" && s.lastError) throw new UserError(`La spedizione è tornata in bozza, da richiedere di nuovo. ${s.lastError}`);
     if (s.status !== "creata" || !s.pfShipmentId) throw new UserError(statusError(s));
     const client = requireClient(db, deps);
     assertSameEnvironment(s, client);
@@ -885,6 +901,7 @@ export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: strin
 }
 
 export const PICKUP_GONE_NO_SERVICE = "La data di ritiro è passata e il corriere scelto non è più disponibile: scegli di nuovo il corriere.";
+export const REBOOK_FAILED = "La data di ritiro è passata e non ho pagato nulla.";
 
 /**
  * A `creata` shipment whose pickup day is today or past (lock held). Re-quotes the same service:
@@ -893,8 +910,33 @@ export const PICKUP_GONE_NO_SERVICE = "La data di ritiro è passata e il corrier
  * - otherwise → `requote` (no write) until `accept` matches the fresh first pickup and price; then
  *   the unpaid Paccofacile shipment is left behind (no cost: never bought) and a new one is saved
  *   with the new day and bought. This is the only case where a shipment saves a second time.
+ * Until that new `save` starts the row stays `creata`: a day or price that moved again gives a new
+ * `requote`, any other failure is recorded on the row and says that nothing was paid.
  */
 async function rebookExpired(
+  db: Db,
+  s: Shipment,
+  ctx: PurchaseCtx & { accept: { pickupDate: string; pickupRange: PickupRange; costCents: number } | null; payLater: boolean },
+  byUserId: string,
+  deps: Deps,
+): Promise<ShipmentResult> {
+  try {
+    return await rebookQuoted(db, s, ctx, byUserId, deps);
+  } catch (e) {
+    if (!(e instanceof UserError || e instanceof PaccofacileError)) throw e;
+    const cur = load(db, s.id);
+    // after the new `save` started (or the service vanished) the failure is already recorded
+    if (cur.status !== "creata" || cur.pfShipmentId !== s.pfShipmentId || cur.buyStartedAt) throw e;
+    // `payLocked` records its own message (credit): keep it as it is
+    if (cur.lastError && cur.lastError === errorText(e)) throw e;
+    const message = `${REBOOK_FAILED} ${errorText(e)}`;
+    update(db, s.id, { lastError: message, updatedAt: deps.now() });
+    if (e instanceof ShipmentAddressError) throw new ShipmentAddressError(message, e.fields);
+    throw new UserError(message);
+  }
+}
+
+async function rebookQuoted(
   db: Db,
   s: Shipment,
   ctx: PurchaseCtx & { accept: { pickupDate: string; pickupRange: PickupRange; costCents: number } | null; payLater: boolean },
@@ -911,35 +953,15 @@ async function rebookExpired(
   if (service && s.pickupDate && pickupStillValid({ date: s.pickupDate, range: s.pickupRange ?? "AM" }, first, now)) {
     return payLocked(db, s, client, billing, byUserId, deps, notify, payLater);
   }
-  const oldId = s.pfShipmentId;
-  if (!service || !first) {
-    resetToDraft(db, s, now);
-    addSystemNote(db, s.jobId, byUserId, `${NOTE_SUBJECT[s.direction]} da rifare: data di ritiro passata e ${s.carrier ?? "il corriere"} non più disponibile. ${unpaidLeftBehind(oldId)}`, now);
-    throw new UserError(PICKUP_GONE_NO_SERVICE);
-  }
+  if (!service || !first) return abandonExpired(db, s, byUserId, deps);
   const cost = service.priceTotalCents;
   if (!accept || accept.pickupDate !== first.date || accept.pickupRange !== first.range || accept.costCents !== cost) {
-    return {
-      shipment: viewOf(db, s, deps),
-      emailSent: false,
-      creditCents: null,
-      requote: {
-        previous: { pickupDate: s.pickupDate, pickupRange: s.pickupRange, costCents: s.costCents },
-        next: { serviceId: service.serviceId, carrier: service.carrier, pickupDate: first.date, pickupRange: first.range, costCents: cost },
-      },
-    };
+    return requoteResult(db, s, { pickupDate: s.pickupDate, pickupRange: s.pickupRange, costCents: s.costCents }, service, first, deps);
   }
-  const draftRow = resetToDraft(db, s, now);
-  addSystemNote(
-    db,
-    s.jobId,
-    byUserId,
-    `Data di ritiro passata: nuova richiesta a Paccofacile per ${longPickupDate(first.date)} ${PICKUP_RANGE_TEXT[first.range]}. ${unpaidLeftBehind(oldId)}`,
-    now,
-  );
+  const note = `Data di ritiro passata: nuova richiesta a Paccofacile per ${longPickupDate(first.date)} ${PICKUP_RANGE_TEXT[first.range]}. ${unpaidLeftBehind(s.pfShipmentId)}`;
   return saveAndBuy(
     db,
-    draftRow,
+    s,
     {
       shipmentId: s.id,
       serviceId: service.serviceId,
@@ -954,10 +976,38 @@ async function rebookExpired(
       payLater,
     },
     true,
-    { client, settings, billing, notify },
+    { client, settings, billing, notify, rebook: { note } },
     byUserId,
     deps,
   );
+}
+
+function requoteResult(
+  db: Db,
+  s: Shipment,
+  previous: PickupProposal["previous"],
+  service: QuoteService,
+  first: { date: string; range: PickupRange },
+  deps: Deps,
+): ShipmentResult {
+  return {
+    shipment: viewOf(db, s, deps),
+    emailSent: false,
+    creditCents: null,
+    requote: {
+      previous,
+      next: { serviceId: service.serviceId, carrier: service.carrier, pickupDate: first.date, pickupRange: first.range, costCents: service.priceTotalCents },
+    },
+  };
+}
+
+/** The expired pickup cannot be proposed again: back to `bozza`, with the reason on the row. */
+function abandonExpired(db: Db, s: Shipment, byUserId: string, deps: Deps): never {
+  const now = deps.now();
+  resetToDraft(db, s, now);
+  update(db, s.id, { lastError: PICKUP_GONE_NO_SERVICE });
+  addSystemNote(db, s.jobId, byUserId, `${NOTE_SUBJECT[s.direction]} da rifare: data di ritiro passata e ${s.carrier ?? "il corriere"} non più disponibile. ${unpaidLeftBehind(s.pfShipmentId)}`, now);
+  throw new UserError(PICKUP_GONE_NO_SERVICE);
 }
 
 const unpaidLeftBehind = (pfId: number | null) =>
