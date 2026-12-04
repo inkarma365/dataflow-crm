@@ -269,3 +269,22 @@ export function emptyAddressParts(): AddressParts {
     verifiedAt: null,
   };
 }
+
+/**
+ * Inverse of `formatAddress` for an Italian one-liner ("Corso della Giovecca 47/4, 44121 Ferrara
+ * (FE)"), used by "Usa i dati di Azienda". Null when the text does not have that shape: the
+ * operator then fills the fields by hand.
+ */
+export function parseFormattedAddress(text: string): AddressParts | null {
+  const m = /^\s*(.+?)\s+(\d+[\w/-]*|SNC|snc)\s*,\s*(\d{5})\s+(.+?)\s*(?:\(\s*([A-Za-z]{2})\s*\))?\s*$/.exec(text);
+  if (!m) return null;
+  const province = m[5] ? m[5].toUpperCase() : (provinceCode(m[4]) ?? "");
+  return {
+    ...emptyAddressParts(),
+    street: m[1].replace(/,$/, "").trim(),
+    number: m[2].toUpperCase() === NO_HOUSE_NUMBER ? NO_HOUSE_NUMBER : m[2],
+    postalCode: m[3],
+    city: m[4].trim(),
+    province,
+  };
+}

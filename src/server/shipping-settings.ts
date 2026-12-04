@@ -3,7 +3,14 @@ import { z } from "@/lib/zod-it";
 import type { Db } from "@/db/client";
 import { setting } from "@/db/schema";
 import { decryptSecret, encryptSecret } from "@/domain/crypto";
+import type { ShippingSettings } from "@/domain/shipping-types";
+import { billingComplete } from "@/domain/parcel-presets";
+import type { Deps } from "./deps";
+import { UserError } from "./errors";
+import { PaccofacileError, paccofacileUserMessage } from "./paccofacile/errors";
+import type { PaccofacileClient } from "./paccofacile/types";
 import { getSecretsKey } from "./secrets";
+import { getSettings, updateSettings } from "./settings";
 
 /**
  * Paccofacile credentials, in their own `setting` row, outside the `Settings` type: `getSettings`
@@ -103,4 +110,158 @@ export function setShippingSecrets(db: Db, patch: ShippingSecretsPatch): Shippin
       .run();
   });
   return getShippingSecretsView(db);
+}
+
+// ---------------------------------------------------------------------------
+// Impostazioni › Spedizioni (UX §9)
+// ---------------------------------------------------------------------------
+
+/** Company data offered by "Usa i dati di Azienda" (already public: receipts, emails). */
+export type CompanyContact = { name: string; phone: string; email: string; address: string };
+
+/** Everything the settings page needs. Never a secret: last 4 characters only. */
+export type ShippingSettingsView = {
+  shipping: ShippingSettings;
+  secrets: ShippingSecretsView;
+  company: CompanyContact;
+  /** PACCOFACILE_TRANSPORT=fake: the fake client answers without credentials (dev, e2e). */
+  fakeTransport: boolean;
+};
+
+export function getShippingSettingsView(db: Db, env: Record<string, string | undefined> = process.env): ShippingSettingsView {
+  const s = getSettings(db);
+  return {
+    shipping: s.shipping,
+    secrets: getShippingSecretsView(db),
+    company: { name: s.company.name, phone: s.company.phone, email: s.company.email, address: s.company.address },
+    fakeTransport: env.PACCOFACILE_TRANSPORT === "fake",
+  };
+}
+
+export const BILLING_REQUIRED_FOR_LIVE = "Scegli documento d'acquisto e frequenza prima di passare a Reale.";
+
+export type SaveShippingInput = { shipping: ShippingSettings; secrets?: ShippingSecretsPatch };
+
+/**
+ * Saves the section: the replaced secrets (only the values sent) and the `shipping` settings.
+ * Reale needs the purchase document chosen first (no silent default on money). The settings are
+ * validated before anything is written, so a rejected save leaves the secrets untouched.
+ */
+export function saveShippingSettings(db: Db, input: SaveShippingInput): ShippingSecretsView {
+  if (typeof input !== "object" || input === null || typeof input.shipping !== "object" || input.shipping === null) {
+    throw new UserError("Richiesta non valida");
+  }
+  const { shipping } = input;
+  if (shipping.environment === "live" && !billingComplete(shipping.billing ?? { type: null, date: null })) {
+    throw new UserError(BILLING_REQUIRED_FOR_LIVE);
+  }
+  const secrets = input.secrets && Object.keys(input.secrets).length ? shippingSecretsPatchSchema.parse(input.secrets) : null;
+  db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    updateSettings(t, { shipping });
+    if (secrets) setShippingSecrets(t, secrets);
+  });
+  creditCache.clear();
+  return getShippingSecretsView(db);
+}
+
+// ---------------------------------------------------------------------------
+// Live reads: connection check, credit, carriers
+// ---------------------------------------------------------------------------
+
+export const NOT_CONFIGURED = "Inserisci account number, token e API key, poi salva.";
+
+const WRONG_ENVIRONMENT: Record<ShippingSettings["environment"], string> = {
+  sandbox: "Le credenziali non funzionano in Prova. Sono chiavi di Reale?",
+  live: "Le credenziali non funzionano in Reale. Sono chiavi di Prova?",
+};
+
+/** Italian message for a failed read; the 500-with-no-message of the wrong environment gets UX §12.6. */
+export function connectionErrorMessage(e: unknown, environment: ShippingSettings["environment"]): string {
+  if (e instanceof PaccofacileError) {
+    if (e.messages.includes("LIVE_BLOCKED")) return e.message;
+    if (e.kind === "credenziali") return WRONG_ENVIRONMENT[environment];
+    return paccofacileUserMessage(e);
+  }
+  if (e instanceof UserError) return e.message;
+  console.error("[shipping-settings] Paccofacile read failed", e instanceof Error ? e.name : typeof e);
+  return "Paccofacile non risponde. Riprova tra poco.";
+}
+
+function clientOrNull(db: Db, deps: Pick<Deps, "shipping">): PaccofacileClient | null {
+  return deps.shipping(db);
+}
+
+export type ConnectionResult =
+  | { ok: true; accountName: string; creditCents: number; environment: ShippingSettings["environment"] }
+  | { ok: false; error: string };
+
+/** "Verifica collegamento": account + credit with the saved credentials and environment. */
+export async function verifyShippingConnection(db: Db, deps: Pick<Deps, "shipping">): Promise<ConnectionResult> {
+  const environment = getSettings(db).shipping.environment;
+  try {
+    const client = clientOrNull(db, deps);
+    if (!client) return { ok: false, error: NOT_CONFIGURED };
+    const [account, credit] = await Promise.all([client.account(), client.credit()]);
+    creditCache.set(cacheKey(db, environment), { at: Date.now(), creditCents: credit.creditCents });
+    const person = [account.firstname, account.lastname].filter(Boolean).join(" ").trim();
+    return { ok: true, accountName: account.company?.trim() || person || account.customerId, creditCents: credit.creditCents, environment };
+  } catch (e) {
+    return { ok: false, error: connectionErrorMessage(e, environment) };
+  }
+}
+
+/** Credit is read when the list, the sheet and the settings open: 60 s server cache (UX §5.7). */
+const CREDIT_TTL_MS = 60_000;
+const creditCache = new Map<string, { at: number; creditCents: number }>();
+
+function cacheKey(db: Db, environment: string): string {
+  return `${environment}:${readStored(db)?.accountNumber ?? ""}`;
+}
+
+export type CreditResult =
+  | { ok: true; creditCents: number; environment: ShippingSettings["environment"] }
+  | { ok: false; error: string; notConfigured?: true };
+
+/** Credit for the indicator; `fresh` skips the cache ("Aggiorna credito"). */
+export async function readShippingCredit(
+  db: Db,
+  deps: Pick<Deps, "shipping">,
+  opts: { fresh?: boolean; now?: number } = {},
+): Promise<CreditResult> {
+  const environment = getSettings(db).shipping.environment;
+  const now = opts.now ?? Date.now();
+  const key = cacheKey(db, environment);
+  const hit = creditCache.get(key);
+  if (!opts.fresh && hit && now - hit.at < CREDIT_TTL_MS) return { ok: true, creditCents: hit.creditCents, environment };
+  try {
+    const client = clientOrNull(db, deps);
+    if (!client) return { ok: false, error: NOT_CONFIGURED, notConfigured: true };
+    const { creditCents } = await client.credit();
+    creditCache.set(key, { at: now, creditCents });
+    return { ok: true, creditCents, environment };
+  } catch (e) {
+    return { ok: false, error: connectionErrorMessage(e, environment) };
+  }
+}
+
+export type CarrierOption = { serviceId: number; label: string };
+
+export type CarriersResult = { ok: true; carriers: CarrierOption[] } | { ok: false; error: string; notConfigured?: true };
+
+/** National services (`dove = 1`) for "Corriere preferito", sorted by carrier then service. */
+export async function nationalCarriers(db: Db, deps: Pick<Deps, "shipping">): Promise<CarriersResult> {
+  const environment = getSettings(db).shipping.environment;
+  try {
+    const client = clientOrNull(db, deps);
+    if (!client) return { ok: false, error: NOT_CONFIGURED, notConfigured: true };
+    const seen = new Set<number>();
+    const carriers = (await client.carriers())
+      .filter((c) => c.dove === 1 && !seen.has(c.serviceId) && seen.add(c.serviceId))
+      .map((c) => ({ serviceId: c.serviceId, label: [c.carrierName, c.serviceName].filter(Boolean).join(" · ") }))
+      .sort((a, b) => a.label.localeCompare(b.label, "it"));
+    return { ok: true, carriers };
+  } catch (e) {
+    return { ok: false, error: connectionErrorMessage(e, environment) };
+  }
 }

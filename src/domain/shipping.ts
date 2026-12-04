@@ -294,3 +294,26 @@ export function rankServices(services: QuoteService[], preferredId: number | nul
   }
   return ranked;
 }
+
+// ---------------------------------------------------------------------------
+// Credit (UX §5.7)
+// ---------------------------------------------------------------------------
+
+/** "Credito basso" below this when there is no cost history yet (about 3 cheap shipments). */
+export const LOW_CREDIT_FALLBACK_CENTS = 1500;
+
+export type CreditLevel = "ok" | "basso" | "esaurito";
+
+/**
+ * esaurito at 0; basso under 3 × the average real cost (the fallback without an average);
+ * `shipmentsLeft` ("Basta per circa N spedizioni.") only with at least 3 costs in the average.
+ */
+export function creditLevel(
+  creditCents: number,
+  average: { cents: number; samples: number } | null = null,
+): { level: CreditLevel; shipmentsLeft: number | null } {
+  const avg = average && average.cents > 0 ? average : null;
+  const level: CreditLevel = creditCents <= 0 ? "esaurito" : creditCents < (avg ? avg.cents * 3 : LOW_CREDIT_FALLBACK_CENTS) ? "basso" : "ok";
+  const shipmentsLeft = avg && avg.samples >= 3 ? Math.floor(creditCents / avg.cents) : null;
+  return { level, shipmentsLeft };
+}
