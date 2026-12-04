@@ -29,6 +29,7 @@ import {
   quotePreview,
   quoteShipment,
   refreshLabel,
+  resolveShipmentError,
   SAVE_UNCERTAIN,
   SHIPMENT_BUSY,
   ShipmentAddressError,
@@ -651,5 +652,97 @@ describe("shipmentFailure (server actions)", () => {
     } finally {
       console.error = orig;
     }
+  });
+});
+
+describe("open points: expired pickup day and the way out of errore", () => {
+  const DAY = 24 * 60 * MIN;
+
+  it("pay after the pickup day passed → requote, nothing paid; accepted → new save with the new day, one buy", async () => {
+    const s = setup();
+    s.paccofacile.creditCents = 0;
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "costo" }, "u1", s.deps);
+    const oldPf = row(s, d.id).pfShipmentId!;
+    expect(row(s, d.id)).toMatchObject({ status: "creata", pickupDate: "2026-12-03" });
+    s.paccofacile.creditCents = 5000;
+    s.advance(2 * DAY); // Friday 4 December: Thursday's pickup is gone
+
+    const r = await payShipment(s.db, { shipmentId: d.id }, "u1", s.deps);
+    expect(r.requote).toEqual({
+      previous: { pickupDate: "2026-12-03", pickupRange: "AM", costCents: 679 },
+      next: { serviceId: 108, carrier: "GLS", pickupDate: "2026-12-07", pickupRange: "AM", costCents: 679 },
+    });
+    expect(row(s, d.id)).toMatchObject({ status: "creata", pfShipmentId: oldPf });
+    expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
+
+    // an accept that does not match the fresh quote is not paid either
+    const stale = await payShipment(s.db, { shipmentId: d.id, accept: { pickupDate: "2026-12-03", pickupRange: "AM", costCents: 679 } }, "u1", s.deps);
+    expect(stale.requote?.next.pickupDate).toBe("2026-12-07");
+    expect(s.paccofacile.calls.buy).toBe(0);
+
+    const paid = await payShipment(s.db, { shipmentId: d.id, accept: { pickupDate: "2026-12-07", pickupRange: "AM", costCents: 679 } }, "u1", s.deps);
+    expect(paid.requote).toBeUndefined();
+    expect(paid.shipment).toMatchObject({ status: "pagata", pickupDate: "2026-12-07", costCents: 679, customerPriceCents: 679 });
+    expect(paid.shipment.pfShipmentId).not.toBe(oldPf);
+    expect(s.paccofacile.calls).toMatchObject({ save: 2, buy: 1 });
+    expect(notes(s).some((n) => n.startsWith("Data di ritiro passata: nuova richiesta a Paccofacile per lunedì 7 dicembre in mattinata.") && n.includes(`n. ${oldPf}, mai pagata`))).toBe(true);
+  });
+
+  it("confirm with a chosen day that is past or earlier than the first one offered → requote, no save", async () => {
+    const s = setup();
+    const d = draft(s);
+    const past = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", pickupDate: "2026-12-01", pickupRange: "AM" }, "u1", s.deps);
+    expect(past.requote?.next).toMatchObject({ pickupDate: "2026-12-03", pickupRange: "AM", costCents: 679 });
+    const early = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", pickupDate: "2026-12-02", pickupRange: "PM" }, "u1", s.deps);
+    expect(early.requote).toBeDefined();
+    expect(s.paccofacile.calls.save).toBe(0);
+    expect(row(s, d.id).status).toBe("bozza");
+    const later = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", pickupDate: "2026-12-04", pickupRange: "PM" }, "u1", s.deps);
+    expect(later.shipment).toMatchObject({ status: "pagata", pickupDate: "2026-12-04", pickupRange: "PM" });
+  });
+
+  it("errore without a Paccofacile id: 'Non risulta creata' → bozza and the request can be sent again", async () => {
+    const s = setup();
+    const d = draft(s);
+    s.paccofacile.failures.push({ op: "save", network: true });
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow(SAVE_UNCERTAIN);
+    await expect(resolveShipmentError(s.db, { shipmentId: d.id, outcome: "pagata" }, "u1", s.deps)).rejects.toThrow("non ha un numero Paccofacile");
+    const r = await resolveShipmentError(s.db, { shipmentId: d.id, outcome: "non_creata" }, "u1", s.deps);
+    expect(r.shipment).toMatchObject({ status: "bozza", lastError: null });
+    expect(row(s, d.id).saveStartedAt).toBeNull();
+    expect(notes(s)).toContain("Verificato su Paccofacile: ritiro non creato. Torna in bozza: si può richiedere di nuovo.");
+    const again = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps);
+    expect(again.shipment.status).toBe("pagata");
+    expect(s.paccofacile.calls).toMatchObject({ save: 2, buy: 1 });
+  });
+
+  it("payment uncertain: 'Non risulta pagata' → creata and Paga buys without saving again", async () => {
+    const s = setup();
+    const d = draft(s, "ritorno");
+    s.paccofacile.failures.push({ op: "buy", network: true });
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow(BUY_UNCERTAIN);
+    await expect(resolveShipmentError(s.db, { shipmentId: d.id, outcome: "non_creata" }, "u1", s.deps)).rejects.toThrow("già un numero Paccofacile");
+    const r = await resolveShipmentError(s.db, { shipmentId: d.id, outcome: "non_pagata" }, "u1", s.deps);
+    expect(r.shipment).toMatchObject({ status: "creata", lastError: null });
+    expect(notes(s)).toContain("Verificato su Paccofacile: spedizione al cliente creata ma non pagata. Da pagare.");
+    const paid = await payShipment(s.db, { shipmentId: d.id }, "u1", s.deps);
+    expect(paid.shipment.status).toBe("pagata");
+    expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 2 });
+  });
+
+  it("payment uncertain: 'Risulta pagata' → pagata, label fetched, never a second buy", async () => {
+    const s = setup();
+    s.paccofacile.labelReadyAfter = 0;
+    const d = draft(s);
+    s.paccofacile.failures.push({ op: "buy", network: true });
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow(BUY_UNCERTAIN);
+    const r = await resolveShipmentError(s.db, { shipmentId: d.id, outcome: "pagata" }, "u1", s.deps);
+    expect(r.shipment.purchasedAt).not.toBeNull();
+    expect(["pagata", "etichetta_pronta"]).toContain(r.shipment.status);
+    expect(s.paccofacile.calls.buy).toBe(1);
+    expect(s.paccofacile.calls.label).toBeGreaterThanOrEqual(1);
+    expect(notes(s)).toContain("Verificato su Paccofacile: ritiro pagato. Recupero l'etichetta.");
+    await expect(resolveShipmentError(s.db, { shipmentId: d.id, outcome: "pagata" }, "u1", s.deps)).rejects.toThrow("non è più da controllare");
   });
 });

@@ -23,11 +23,13 @@ import {
   payShipment,
   quoteShipment,
   refreshLabel,
+  resolveShipmentError,
   shipmentFailure,
   type ConfirmShipmentInput,
   type CreateDraftInput,
   type PayShipmentInput,
   type QuoteShipmentInput,
+  type ResolveShipmentErrorInput,
   type ShipmentFieldErrors,
   type ShipmentQuote,
   type ShipmentResult,
@@ -386,4 +388,14 @@ export async function cancelShipmentAction(
   const user = await requireUser();
   if (!isId(shipmentId)) return BAD_REQUEST;
   return runShipmentAction(shipmentId, "cancelShipment", () => cancelShipment(getDb(), { shipmentId }, user.id, getDeps()));
+}
+
+/**
+ * "Da controllare" → the operator's check on Paccofacile: "Non risulta creata, riprova" (bozza),
+ * "Non risulta pagata" (creata) or "Risulta pagata" (pagata, label fetched). Writes a timeline note.
+ */
+export async function resolveShipmentErrorAction(input: ResolveShipmentErrorInput): Promise<ShipmentActionResult<ShipmentResult>> {
+  const user = await requireUser();
+  if (!isObject(input)) return BAD_REQUEST;
+  return runShipmentAction(input.shipmentId, "resolveShipmentError", () => resolveShipmentError(getDb(), input, user.id, getDeps()));
 }

@@ -317,3 +317,61 @@ export function creditLevel(
   const shipmentsLeft = avg && avg.samples >= 3 ? Math.floor(creditCents / avg.cents) : null;
   return { level, shipmentsLeft };
 }
+
+// ---------------------------------------------------------------------------
+// Job page helpers (UX §5.1–5.4)
+// ---------------------------------------------------------------------------
+
+/**
+ * Position on the route (UX §5.2): 0 = not booked yet (all dashed, no truck), 1 = Prenotata,
+ * 2 = In viaggio, 3 = Consegnata. `error`: drawn in destructive where it stopped.
+ */
+export function routeStage(s: DisplayStatus, purchased = false): { stage: 0 | 1 | 2 | 3; error: boolean; cancelled: boolean } {
+  switch (s) {
+    case "bozza":
+    case "creata":
+      return { stage: 0, error: false, cancelled: false };
+    case "pagata":
+    case "etichetta_pronta":
+      return { stage: 1, error: false, cancelled: false };
+    case "in_transito":
+      return { stage: 2, error: false, cancelled: false };
+    case "consegnata":
+      return { stage: 3, error: false, cancelled: false };
+    case "errore":
+      return { stage: purchased ? 1 : 0, error: true, cancelled: false };
+    case "annullata":
+      return { stage: 0, error: false, cancelled: true };
+  }
+}
+
+/** Job statuses from which a pickup still on its way is probably in the lab (UX §5.4). */
+const PAST_INTAKE = new Set(["in_diagnosi", "preventivo_inviato", "approvato", "rifiutato", "in_lavorazione", "pronto", "riconsegnato"]);
+
+/**
+ * "Segnare il ritiro come consegnato? [Sì]": the id of a paid pickup not delivered yet, when the
+ * job is in diagnosis or later; null otherwise.
+ */
+export function arrivedProposal(jobStatus: string, shipments: { id: string; direction: ShipmentDirection; status: ShipmentStatus }[]): string | null {
+  if (!PAST_INTAKE.has(jobStatus)) return null;
+  const pickup = shipments.find((s) => s.direction === "ritiro" && (s.status === "pagata" || s.status === "etichetta_pronta"));
+  return pickup?.id ?? null;
+}
+
+/** "Pronto" follow-up: the job came by courier (intake mode or a pickup shipment) → prepare the return. */
+export function returnsByCourier(intakeMode: string, shipments: { direction: ShipmentDirection; status: ShipmentStatus }[]): boolean {
+  return intakeMode === "corriere" || shipments.some((s) => s.direction === "ritiro" && s.status !== "annullata");
+}
+
+/**
+ * Ways out of `errore` after the operator checked on Paccofacile (each writes a timeline note):
+ * - no Paccofacile id: "non_creata" → bozza (the request can be sent again);
+ * - with an id: "non_pagata" → creata ("Paga"), "pagata" → pagata (the label is fetched).
+ * Cancelling here ("Annulla qui") is always possible and is a separate action.
+ */
+export type ErrorResolution = "non_creata" | "non_pagata" | "pagata";
+
+export function errorResolutions(s: { status: ShipmentStatus; pfShipmentId: number | null }): ErrorResolution[] {
+  if (s.status !== "errore") return [];
+  return s.pfShipmentId ? ["non_pagata", "pagata"] : ["non_creata"];
+}

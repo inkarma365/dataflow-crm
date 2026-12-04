@@ -6,6 +6,7 @@ import type { Db } from "@/db/client";
 import { customer, device, job, jobAssignee, jobDevice, note, shipment, user } from "@/db/schema";
 import { emptyAddressParts, validateForShipping, type AddressParts, type FieldErrors, type ShipmentParty } from "@/domain/address";
 import type { ShippingTemplateKey } from "@/domain/defaults";
+import { pickupNeedsCheck, pickupStillValid } from "@/domain/pickup-dates";
 import { romeToUtc } from "@/domain/rome-time";
 import {
   buildQuoteBody,
@@ -13,6 +14,7 @@ import {
   customerPrice,
   DIRECTION_LABELS,
   displayStatus,
+  errorResolutions,
   margin,
   nextAction,
   PICKUP_RANGE_LABELS,
@@ -23,6 +25,7 @@ import {
   SHIPMENT_DIRECTIONS,
   SHIPMENT_STATUSES,
   type DisplayStatus,
+  type ErrorResolution,
   type LabelFile,
   type NextActionKey,
   type Parcel,
@@ -650,6 +653,16 @@ export type ShipmentResult = {
   emailSent: boolean;
   /** Credit read before buying (null when not read). */
   creditCents: number | null;
+  /**
+   * Nothing was saved or paid: the pickup chosen (or saved) is gone. The operator confirms the
+   * first pickup available now and its price ("Usa questa data" / "Paga 7,20 € e prenota").
+   */
+  requote?: PickupProposal;
+};
+
+export type PickupProposal = {
+  previous: { pickupDate: string | null; pickupRange: PickupRange | null; costCents: number | null };
+  next: { serviceId: number; carrier: string; pickupDate: string; pickupRange: PickupRange; costCents: number };
 };
 
 /**
@@ -662,7 +675,7 @@ export type ShipmentResult = {
 export async function confirmShipment(db: Db, raw: ConfirmShipmentInput, byUserId: string, deps: Deps): Promise<ShipmentResult> {
   const v = confirmInput.parse(raw);
   return withLock(v.shipmentId, async () => {
-    let s = recoverInterrupted(db, load(db, v.shipmentId), deps.now(), byUserId);
+    const s = recoverInterrupted(db, load(db, v.shipmentId), deps.now(), byUserId);
     if (s.status !== "bozza" && s.status !== "creata") throw new UserError(statusError(s));
     const settings = getSettings(db);
     const client = requireClient(db, deps);
@@ -673,18 +686,56 @@ export async function confirmShipment(db: Db, raw: ConfirmShipmentInput, byUserI
       // already saved: only the customer price may change, then pay (never a second save)
       assertSameEnvironment(s, client);
       const cost = s.costCents ?? 0;
-      s = update(db, s.id, { pricingMode: v.pricingMode, customerPriceCents: customerPrice(v.pricingMode, cost, v.customerPriceCents ?? null), updatedAt: deps.now() });
-      return payLocked(db, s, client, billing, byUserId, deps, notify, v.payLater === true);
+      const priced = update(db, s.id, { pricingMode: v.pricingMode, customerPriceCents: customerPrice(v.pricingMode, cost, v.customerPriceCents ?? null), updatedAt: deps.now() });
+      if (pickupNeedsCheck(priced.pickupDate, deps.now())) {
+        const accept = v.pickupDate && v.expectedCostCents != null ? { pickupDate: v.pickupDate, pickupRange: v.pickupRange ?? "AM", costCents: v.expectedCostCents } : null;
+        return rebookExpired(db, priced, { client, settings, billing, accept, notify, payLater: v.payLater === true }, byUserId, deps);
+      }
+      return payLocked(db, priced, client, billing, byUserId, deps, notify, v.payLater === true);
     }
+    return saveAndBuy(db, s, v, raw.insuranceCents !== undefined, { client, settings, billing, notify }, byUserId, deps);
+  });
+}
 
+type ConfirmValues = z.output<typeof confirmInput>;
+type PurchaseCtx = { client: PaccofacileClient; settings: Settings; billing: Pick<BuyBody, "billing_type" | "billing_date">; notify: boolean };
+
+/**
+ * `save` (once ever) then `buy`, on a `bozza` (lock held). A chosen pickup that is past, or earlier
+ * than the first slot the fresh quote offers, is not sent: the result carries `requote` instead.
+ */
+async function saveAndBuy(
+  db: Db,
+  draftRow: Shipment,
+  v: ConfirmValues,
+  insuranceGiven: boolean,
+  ctx: PurchaseCtx,
+  byUserId: string,
+  deps: Deps,
+): Promise<ShipmentResult> {
+  let s = draftRow;
+  const { client, settings, billing, notify } = ctx;
     const parcels = v.parcels ?? s.parcels;
-    const insuranceCents = raw.insuranceCents !== undefined ? v.insuranceCents : s.insuranceCents;
+    const insuranceCents = insuranceGiven ? v.insuranceCents : s.insuranceCents;
     const p = await shippingParties(db, s.jobId, s.direction, client, settings);
     if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
     const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels, insuranceCents }));
     const service = quote.services.find((x) => x.serviceId === v.serviceId);
     if (!service) throw new UserError("Il corriere scelto non è più disponibile per questa spedizione: scegline un altro.");
     const cost = service.priceTotalCents;
+    const first = service.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? ("AM" as const) } : null;
+    if (v.pickupDate && first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, first, deps.now())) {
+      // never book a day that is gone: propose the first one available now (UX §8.6)
+      return {
+        shipment: toShipmentView(s, deps.now()),
+        emailSent: false,
+        creditCents: null,
+        requote: {
+          previous: { pickupDate: v.pickupDate, pickupRange: v.pickupRange ?? "AM", costCents: v.expectedCostCents ?? null },
+          next: { serviceId: service.serviceId, carrier: service.carrier, pickupDate: first.date, pickupRange: first.range, costCents: cost },
+        },
+      };
+    }
     if (v.expectedCostCents != null && v.expectedCostCents !== cost) {
       throw new UserError(`Il prezzo è cambiato: ora ${formatEuro(cost)} (prima ${formatEuro(v.expectedCostCents)}).`);
     }
@@ -762,13 +813,29 @@ export async function confirmShipment(db: Db, raw: ConfirmShipmentInput, byUserI
       return { shipment: toShipmentView(s, deps.now()), emailSent: false, creditCents: null };
     }
     return buyLocked(db, s, client, billing, byUserId, deps, notify, credit);
-  });
 }
 
-const payInput = z.object({ shipmentId: idInput, notifyCustomer: z.boolean().optional() }).strict();
+const slotInput = {
+  pickupDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data di ritiro non valida"),
+  pickupRange: z.enum(PICKUP_RANGES),
+};
+
+const payInput = z
+  .object({
+    shipmentId: idInput,
+    notifyCustomer: z.boolean().optional(),
+    /** The new pickup and price of a `requote` the operator accepted ("Paga 7,20 € e prenota"). */
+    accept: z.object({ ...slotInput, costCents: z.number().int().min(0) }).strict().optional(),
+  })
+  .strict();
 export type PayShipmentInput = z.input<typeof payInput>;
 
-/** "Paga" on a `creata` shipment: `buy` only (never `save`), after a credit check. */
+/**
+ * "Paga" on a `creata` shipment: `buy` only (never `save`), after a credit check. When the pickup
+ * day saved on Paccofacile is today or past, a fresh quote decides: still bookable → pay; gone →
+ * `requote` with the first pickup and price available now, and nothing is paid until the operator
+ * accepts them (`accept`). Never pays a pickup day that is gone.
+ */
 export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: string, deps: Deps): Promise<ShipmentResult> {
   const v = payInput.parse(raw);
   return withLock(v.shipmentId, async () => {
@@ -776,9 +843,98 @@ export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: strin
     if (s.status !== "creata" || !s.pfShipmentId) throw new UserError(statusError(s));
     const client = requireClient(db, deps);
     assertSameEnvironment(s, client);
-    const billing = billingFor(getSettings(db), client.environment);
-    return payLocked(db, s, client, billing, byUserId, deps, v.notifyCustomer ?? true, false);
+    const settings = getSettings(db);
+    const billing = billingFor(settings, client.environment);
+    const notify = v.notifyCustomer ?? true;
+    if (pickupNeedsCheck(s.pickupDate, deps.now())) {
+      return rebookExpired(db, s, { client, settings, billing, accept: v.accept ?? null, notify, payLater: false }, byUserId, deps);
+    }
+    return payLocked(db, s, client, billing, byUserId, deps, notify, false);
   });
+}
+
+export const PICKUP_GONE_NO_SERVICE = "La data di ritiro è passata e il corriere scelto non è più disponibile: scegli di nuovo il corriere.";
+
+/**
+ * A `creata` shipment whose pickup day is today or past (lock held). Re-quotes the same service:
+ * - the saved pickup is still bookable → normal payment;
+ * - the service is gone → back to `bozza` (nothing was paid) and an error asking for a new choice;
+ * - otherwise → `requote` (no write) until `accept` matches the fresh first pickup and price; then
+ *   the unpaid Paccofacile shipment is left behind (no cost: never bought) and a new one is saved
+ *   with the new day and bought. This is the only case where a shipment saves a second time.
+ */
+async function rebookExpired(
+  db: Db,
+  s: Shipment,
+  ctx: PurchaseCtx & { accept: { pickupDate: string; pickupRange: PickupRange; costCents: number } | null; payLater: boolean },
+  byUserId: string,
+  deps: Deps,
+): Promise<ShipmentResult> {
+  const { client, settings, billing, accept, notify, payLater } = ctx;
+  const p = await shippingParties(db, s.jobId, s.direction, client, settings);
+  if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
+  const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels: s.parcels, insuranceCents: s.insuranceCents }));
+  const service = quote.services.find((x) => x.serviceId === s.serviceId);
+  const now = deps.now();
+  const first = service?.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? ("AM" as const) } : null;
+  if (service && s.pickupDate && pickupStillValid({ date: s.pickupDate, range: s.pickupRange ?? "AM" }, first, now)) {
+    return payLocked(db, s, client, billing, byUserId, deps, notify, payLater);
+  }
+  const oldId = s.pfShipmentId;
+  if (!service || !first) {
+    resetToDraft(db, s, now);
+    addSystemNote(db, s.jobId, byUserId, `${NOTE_SUBJECT[s.direction]} da rifare: data di ritiro passata e ${s.carrier ?? "il corriere"} non più disponibile. ${unpaidLeftBehind(oldId)}`, now);
+    throw new UserError(PICKUP_GONE_NO_SERVICE);
+  }
+  const cost = service.priceTotalCents;
+  if (!accept || accept.pickupDate !== first.date || accept.pickupRange !== first.range || accept.costCents !== cost) {
+    return {
+      shipment: toShipmentView(s, now),
+      emailSent: false,
+      creditCents: null,
+      requote: {
+        previous: { pickupDate: s.pickupDate, pickupRange: s.pickupRange, costCents: s.costCents },
+        next: { serviceId: service.serviceId, carrier: service.carrier, pickupDate: first.date, pickupRange: first.range, costCents: cost },
+      },
+    };
+  }
+  const draftRow = resetToDraft(db, s, now);
+  addSystemNote(
+    db,
+    s.jobId,
+    byUserId,
+    `Data di ritiro passata: nuova richiesta a Paccofacile per ${longPickupDate(first.date)} ${PICKUP_RANGE_TEXT[first.range]}. ${unpaidLeftBehind(oldId)}`,
+    now,
+  );
+  return saveAndBuy(
+    db,
+    draftRow,
+    {
+      shipmentId: s.id,
+      serviceId: service.serviceId,
+      pickupDate: first.date,
+      pickupRange: first.range,
+      pricingMode: s.pricingMode,
+      customerPriceCents: s.pricingMode === "libero" ? s.customerPriceCents : null,
+      parcels: s.parcels,
+      insuranceCents: s.insuranceCents,
+      expectedCostCents: cost,
+      notifyCustomer: notify,
+      payLater,
+    },
+    true,
+    { client, settings, billing, notify },
+    byUserId,
+    deps,
+  );
+}
+
+const unpaidLeftBehind = (pfId: number | null) =>
+  pfId ? `La spedizione Paccofacile n. ${pfId}, mai pagata, resta lì senza costi.` : "";
+
+/** Back to an editable draft: the Paccofacile id and the markers are cleared (only for unpaid shipments). */
+function resetToDraft(db: Db, s: Shipment, now: Date): Shipment {
+  return update(db, s.id, { status: "bozza", pfShipmentId: null, saveStartedAt: null, buyStartedAt: null, lastError: null, updatedAt: now });
 }
 
 async function payLocked(
@@ -1126,6 +1282,70 @@ export async function cancelShipment(
       now,
     );
     return { shipment: toShipmentView(row, now), refundOnPaccofacile: paid };
+  });
+}
+
+const resolveInput = z.object({ shipmentId: idInput, outcome: z.enum(["non_creata", "non_pagata", "pagata"]) }).strict();
+export type ResolveShipmentErrorInput = z.input<typeof resolveInput>;
+
+/** Past participle for the notes, agreeing with the subject ("pagato" / "pagata"). */
+const done = (d: ShipmentDirection, participle: string) => (d === "ritiro" ? participle : participle.replace(/o$/, "a"));
+
+/**
+ * Way out of `errore` after the operator checked the shipment on Paccofacile (never automatic):
+ * - "non_creata" (no Paccofacile id): back to `bozza`, the request can be sent again;
+ * - "non_pagata" (with an id): `creata`, so "Paga" buys it (no second save);
+ * - "pagata" (with an id): `pagata`, purchase recorded and the label fetched (worker and now).
+ * "Annulla qui" is `cancelShipment`. Each choice writes a timeline note.
+ */
+export async function resolveShipmentError(db: Db, raw: ResolveShipmentErrorInput, byUserId: string, deps: Deps): Promise<ShipmentResult> {
+  const v = resolveInput.parse(raw);
+  const outcome: ErrorResolution = v.outcome;
+  return withLock(v.shipmentId, async () => {
+    const s = load(db, v.shipmentId);
+    if (s.status !== "errore") throw new UserError("La spedizione non è più da controllare: aggiorna la pagina.");
+    if (!errorResolutions(s).includes(outcome)) {
+      throw new UserError(
+        outcome === "non_creata"
+          ? "Questa spedizione ha già un numero Paccofacile: indica se risulta pagata o no."
+          : "Questa spedizione non ha un numero Paccofacile: non può risultare creata o pagata qui.",
+      );
+    }
+    const now = deps.now();
+    const d = s.direction;
+    const subject = NOTE_SUBJECT[d];
+    if (outcome === "non_creata") {
+      const row = update(db, s.id, { status: "bozza", saveStartedAt: null, buyStartedAt: null, lastError: null, updatedAt: now });
+      addSystemNote(db, s.jobId, byUserId, `Verificato su Paccofacile: ${subject.toLowerCase()} non ${done(d, "creato")}. Torna in bozza: si può richiedere di nuovo.`, now);
+      return { shipment: toShipmentView(row, now), emailSent: false, creditCents: null };
+    }
+    if (outcome === "non_pagata") {
+      const row = update(db, s.id, { status: "creata", buyStartedAt: null, lastError: null, updatedAt: now });
+      addSystemNote(db, s.jobId, byUserId, `Verificato su Paccofacile: ${subject.toLowerCase()} ${done(d, "creato")} ma non ${done(d, "pagato")}. Da pagare.`, now);
+      return { shipment: toShipmentView(row, now), emailSent: false, creditCents: null };
+    }
+    let row = update(db, s.id, {
+      status: "pagata",
+      purchasedAt: s.buyStartedAt ?? now,
+      labelAttempts: 0,
+      labelNextAttemptAt: now,
+      lastError: null,
+      updatedAt: now,
+    });
+    addSystemNote(db, s.jobId, byUserId, `Verificato su Paccofacile: ${subject.toLowerCase()} ${done(d, "pagato")}. Recupero l'etichetta.`, now);
+    if (row.direction === "ritorno") createReturnEvent(db, row, byUserId, deps);
+    let emailSent = false;
+    const client = deps.shipping(db);
+    if (client && client.environment === row.environment) {
+      try {
+        const r = await labelStep(db, row.id, client, byUserId, deps);
+        row = r.shipment;
+        emailSent = r.emailSent;
+      } catch (e) {
+        console.error(`[shipments] etichetta non scaricata dopo la verifica per ${row.id}:`, e instanceof Error ? e.message : e);
+      }
+    }
+    return { shipment: toShipmentView(row, deps.now()), emailSent, creditCents: null };
   });
 }
 
