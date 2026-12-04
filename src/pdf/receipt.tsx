@@ -293,7 +293,8 @@ function Conditions({ text }: { text: string }) {
   const col = { flex: 1 };
   return (
     <Section title="Condizioni di servizio">
-      <View style={{ fontSize: 7.5, lineHeight: 1.28, color: "#222222" }}>
+      {/* 7.35 pt: at 7.5 a fully filled 4-disk NAS intake with the default conditions needs a second page */}
+      <View style={{ fontSize: 7.35, lineHeight: 1.28, color: "#222222" }}>
         {lead.map((p, i) => (
           <Paragraph key={`l${i}`} text={p} />
         ))}
