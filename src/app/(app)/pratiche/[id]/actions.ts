@@ -26,6 +26,7 @@ import {
   quoteShipment,
   refreshLabel,
   resolveShipmentError,
+  sendShipmentNotice,
   shipmentFailure,
   type ConfirmShipmentInput,
   type CreateDraftInput,
@@ -397,6 +398,13 @@ export async function refreshLabelAction(shipmentId: string): Promise<ShipmentAc
   const user = await requireUser();
   if (!isId(shipmentId)) return BAD_REQUEST;
   return runShipmentAction(shipmentId, "refreshLabel", () => refreshLabel(getDb(), { shipmentId }, user.id, getDeps()));
+}
+
+/** "Invia etichetta al cliente" / "Invia di nuovo l'email". */
+export async function sendShipmentEmailAction(shipmentId: string): Promise<ShipmentActionResult<ShipmentResult>> {
+  const user = await requireUser();
+  if (!isId(shipmentId)) return BAD_REQUEST;
+  return runShipmentAction(shipmentId, "sendShipmentEmail", () => sendShipmentNotice(getDb(), { shipmentId }, user.id, getDeps()));
 }
 
 export async function markDeliveredAction(shipmentId: string): Promise<ShipmentActionResult<{ shipment: ShipmentView }>> {

@@ -34,6 +34,8 @@ export function ShipmentRoute({
   status,
   purchased = false,
   variant = "full",
+  ends,
+  label: spoken,
   className,
 }: {
   direction: ShipmentDirection;
@@ -41,12 +43,16 @@ export function ShipmentRoute({
   /** Paid at some point (places an error after the purchase on the first stop). */
   purchased?: boolean;
   variant?: "full" | "mini";
+  /** Names of the two ends (default "Cliente" and "Laboratorio"): the public page says "Tu". */
+  ends?: { customer: string; lab: string };
+  /** Sentence for screen readers (default: the operator's wording). */
+  label?: string;
   className?: string;
 }) {
   const { stage, error, cancelled } = routeStage(status, purchased);
   const { at, travelled } = geometry(stage);
   const tone = error ? "destructive" : "brand";
-  const label = routeLabel(direction, status, stage);
+  const label = spoken ?? routeLabel(direction, status, stage);
   const showMarker = !cancelled && (stage > 0 || error);
 
   const line = (
@@ -113,8 +119,10 @@ export function ShipmentRoute({
     );
   }
 
-  const customer = <span>Cliente</span>;
-  const lab = (
+  const customer = <span>{ends?.customer ?? "Cliente"}</span>;
+  const lab = ends ? (
+    <span className="block max-w-28 truncate sm:max-w-48">{ends.lab}</span>
+  ) : (
     <span>
       <span className="sm:hidden">Lab</span>
       <span className="hidden sm:inline">Laboratorio</span>

@@ -253,7 +253,7 @@ export function loadJobPage(db: Db, id: string, baseUrl: string, now: Date = new
      * "Spedizioni" card, oldest first. Internal page: cost and margin included; never credentials,
      * label file paths or the raw Paccofacile quote.
      */
-    shipments: listJobShipments(db, id, now),
+    shipments: listJobShipments(db, id, now, baseUrl),
   };
 }
 

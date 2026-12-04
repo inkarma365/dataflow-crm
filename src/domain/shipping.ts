@@ -5,6 +5,7 @@
 import type { AddressParts, ShipmentParty } from "./address";
 import { shippingPhone } from "./address";
 import { DEVICE_TYPES } from "./catalog";
+import type { ShippingTemplateKey } from "./defaults";
 import { romeDateKey } from "./rome-time";
 import type {
   Parcel,
@@ -53,6 +54,21 @@ export function displayStatus(s: StatusInput, now: Date): DisplayStatus {
     return "in_transito";
   }
   return s.status;
+}
+
+/**
+ * The customer email that makes sense for a shipment now (the card's "Invia etichetta al cliente" /
+ * "Invia di nuovo l'email"), or null. The label goes out only when the customer has to print it.
+ */
+export function customerEmailKind(
+  s: StatusInput & { direction: ShipmentDirection; printerRequired: boolean; hasLabel: boolean },
+  now: Date,
+): ShippingTemplateKey | null {
+  if (s.status !== "pagata" && s.status !== "etichetta_pronta") return null;
+  if (s.direction === "ritorno") return s.trackingNumbers.length > 0 ? "in_viaggio" : null;
+  // picked up already: nothing left to announce
+  if (displayStatus(s, now) === "in_transito") return null;
+  return s.status === "etichetta_pronta" && s.printerRequired && s.hasLabel ? "etichetta" : "ritiro_prenotato";
 }
 
 export type NextActionKey = "completa" | "paga" | "riprova" | "stampa" | "invia_etichetta" | "traccia" | "dettagli";

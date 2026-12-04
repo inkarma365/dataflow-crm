@@ -480,6 +480,9 @@ function SheetBody({
           </div>
         )}
         {direction === "ritiro" && !canEmail && <p className="text-xs text-muted-foreground">Il cliente non ha un&apos;email.</p>}
+        {direction === "ritiro" && canEmail && !notify && (
+          <p className="text-xs text-muted-foreground">Se il cliente deve stampare l&apos;etichetta, la riceve comunque via email.</p>
+        )}
 
         <p className="sr-only" aria-live="polite">
           {announce}
@@ -580,14 +583,17 @@ export function announceBooked(s: ShipmentView, payLater = false): void {
     toast(payLater ? "Spedizione salvata: da pagare." : "Credito insufficiente: spedizione salvata, da pagare.");
     return;
   }
+  const wa = s.whatsappUrl;
+  const whatsapp = wa ? { label: "Avvisa su WhatsApp", onClick: () => window.open(wa, "_blank", "noopener") } : undefined;
   if (s.direction === "ritiro") {
     const when = s.pickupDate ? `, ${longDay(s.pickupDate)}${s.pickupRange ? ` ${RANGE_IN_SENTENCE[s.pickupRange]}` : ""}` : "";
-    toast.success(`Ritiro prenotato: ${s.carrier ?? "corriere"}${when}.`);
+    toast.success(`Ritiro prenotato: ${s.carrier ?? "corriere"}${when}.`, { action: whatsapp });
     return;
   }
   const day = s.pickupDate ? ` ${longDay(s.pickupDate)}${s.pickupRange ? `, ${PICKUP_RANGE_LABELS[s.pickupRange]}` : ""}` : "";
   const label = s.labelUrl;
   toast.success(`Spedizione prenotata: ${s.carrier ?? "il corriere"} passa in laboratorio${day}.`, {
-    action: label ? { label: "Stampa etichetta", onClick: () => window.open(label, "_blank", "noopener") } : undefined,
+    // printing comes first; WhatsApp stays in the card's menu
+    action: label ? { label: "Stampa etichetta", onClick: () => window.open(label, "_blank", "noopener") } : whatsapp,
   });
 }

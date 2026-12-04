@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, ChevronDown, Copy, ExternalLink, Loader2, MoreHorizontal, Plus, Printer, ReceiptText } from "lucide-react";
+import { AlertTriangle, ChevronDown, Copy, ExternalLink, Loader2, Mail, MessageCircle, MoreHorizontal, Plus, Printer, ReceiptText } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -9,6 +9,7 @@ import {
   markDeliveredAction,
   payShipmentAction,
   resolveShipmentErrorAction,
+  sendShipmentEmailAction,
 } from "@/app/(app)/pratiche/[id]/actions";
 import { QuoteDialog } from "@/components/job/quote-card";
 import type { QuoteShippingSource } from "@/components/job/quote-shipping-rows";
@@ -339,6 +340,9 @@ function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, 
       toast.success(outcome === "pagata" ? "Segnata come pagata. Recupero l'etichetta." : outcome === "non_pagata" ? "Spedizione da pagare." : "Spedizione tornata in bozza.");
     });
 
+  const sendEmail = () =>
+    run("email", () => sendShipmentEmailAction(s.id), () => toast.success(s.emailKind === "etichetta" ? "Etichetta inviata al cliente." : "Email inviata al cliente."));
+
   const copyTracking = async (n: string) => {
     try {
       await navigator.clipboard.writeText(n);
@@ -350,7 +354,13 @@ function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, 
 
   const canCancel = !closed && s.status !== "consegnata" && s.status !== "annullata";
   const canDeliver = !closed && (s.status === "pagata" || s.status === "etichetta_pronta");
-  const menu = canCancel || canDeliver || s.pfShipmentId !== null;
+  // the customer has to print the label and has not received it: that is the next thing to do
+  const labelDue = !closed && s.emailKind === "etichetta" && s.printerRequired && !s.customerLabelSentAt;
+  const resend = !closed && canEmail && s.emailKind !== null && !labelDue;
+  const sentBefore = !!(s.emailKind === "etichetta" ? s.customerLabelSentAt : s.customerNotifiedAt);
+  const whatsapp = closed ? null : s.whatsappUrl;
+  const labelPrimary = s.status === "etichetta_pronta" && !(labelDue && canEmail);
+  const menu = canCancel || canDeliver || resend || whatsapp !== null || s.pfShipmentId !== null;
 
   return (
     <div className="grid gap-3">
@@ -441,8 +451,20 @@ function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, 
             {action.label}
           </Button>
         )}
+        {labelDue && canEmail && (
+          <Button
+            type="button"
+            className="h-11 bg-brand text-brand-foreground hover:bg-brand/90 md:h-9"
+            onClick={() => void sendEmail()}
+            disabled={busy !== null}
+            aria-busy={busy === "email" || undefined}
+          >
+            {busy === "email" ? <Loader2 className="animate-spin" aria-hidden /> : <Mail aria-hidden />}
+            Invia etichetta al cliente
+          </Button>
+        )}
         {s.labelUrl && (
-          <Button asChild variant={s.status === "etichetta_pronta" ? "default" : "outline"} className={cn("h-11 md:h-9", s.status === "etichetta_pronta" && "bg-brand text-brand-foreground hover:bg-brand/90")}>
+          <Button asChild variant={labelPrimary ? "default" : "outline"} className={cn("h-11 md:h-9", labelPrimary && "bg-brand text-brand-foreground hover:bg-brand/90")}>
             <a href={s.labelUrl} target="_blank" rel="noopener noreferrer">
               <Printer aria-hidden />
               Etichetta
@@ -472,6 +494,20 @@ function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, 
                   {s.direction === "ritiro" ? "Pacco arrivato" : "Segna come consegnata"}
                 </DropdownMenuItem>
               )}
+              {resend && (
+                <DropdownMenuItem className="min-h-11 md:min-h-8" onSelect={() => void sendEmail()}>
+                  {sentBefore ? "Invia di nuovo l'email" : "Invia email al cliente"}
+                  <Mail className="ml-auto" aria-hidden />
+                </DropdownMenuItem>
+              )}
+              {whatsapp && (
+                <DropdownMenuItem asChild className="min-h-11 md:min-h-8">
+                  <a href={whatsapp} target="_blank" rel="noopener noreferrer">
+                    Avvisa su WhatsApp
+                    <MessageCircle className="ml-auto" aria-hidden />
+                  </a>
+                </DropdownMenuItem>
+              )}
               {s.pfShipmentId !== null && (
                 <DropdownMenuItem asChild className="min-h-11 md:min-h-8">
                   <a href={PACCOFACILE_AREA_URL} target="_blank" rel="noopener noreferrer">
@@ -492,6 +528,11 @@ function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, 
           </DropdownMenu>
         )}
       </div>
+
+      {s.customerLabelSentAt && <p className="text-xs text-muted-foreground">Etichetta inviata al cliente il {formatDate(s.customerLabelSentAt)}.</p>}
+      {labelDue && !canEmail && (
+        <p className="text-xs text-muted-foreground">Il cliente deve stampare l&apos;etichetta ma non ha un&apos;email: fagliela avere tu.</p>
+      )}
 
       {cost && <p className="text-xs text-muted-foreground tabular-nums">{cost}</p>}
       {quoteState?.kind === "inclusa" && (

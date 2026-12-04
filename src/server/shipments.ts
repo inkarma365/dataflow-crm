@@ -5,12 +5,14 @@ import { z } from "@/lib/zod-it";
 import type { Db } from "@/db/client";
 import { customer, device, job, jobAssignee, jobDevice, note, shipment, user } from "@/db/schema";
 import { emptyAddressParts, validateForShipping, type AddressParts, type FieldErrors, type ShipmentParty } from "@/domain/address";
-import type { ShippingTemplateKey } from "@/domain/defaults";
+import { SHIPPING_TEMPLATE_LABELS, type ShippingTemplateKey } from "@/domain/defaults";
+import { buildWhatsAppUrl } from "@/domain/phone";
 import { pickupNeedsCheck, pickupStillValid } from "@/domain/pickup-dates";
 import { romeToUtc } from "@/domain/rome-time";
 import {
   buildQuoteBody,
   buildSaveBody,
+  customerEmailKind,
   customerPrice,
   DIRECTION_LABELS,
   displayStatus,
@@ -184,13 +186,17 @@ export type ShipmentView = {
   busy: boolean;
   customerNotifiedAt: Date | null;
   customerLabelSentAt: Date | null;
+  /** The email the operator can (re)send now, or null. */
+  emailKind: ShippingTemplateKey | null;
+  /** wa.me message about the booked pickup / the departing parcel (needs `baseUrl`; null without a valid phone). */
+  whatsappUrl: string | null;
   createdAt: Date;
   updatedAt: Date;
   purchasedAt: Date | null;
   deliveredAt: Date | null;
 };
 
-export function toShipmentView(s: Shipment, now: Date): ShipmentView {
+export function toShipmentView(s: Shipment, now: Date, whatsappUrl: string | null = null): ShipmentView {
   const status = { status: s.status, pickupDate: s.pickupDate, trackingNumbers: s.trackingNumbers };
   const shown = displayStatus(status, now);
   const hasLabel = s.labelFiles.length > 0 && !s.labelPurgedAt;
@@ -230,6 +236,8 @@ export function toShipmentView(s: Shipment, now: Date): ShipmentView {
     busy: isShipmentBusy(s.id),
     customerNotifiedAt: s.customerNotifiedAt,
     customerLabelSentAt: s.customerLabelSentAt,
+    emailKind: customerEmailKind({ ...status, direction: s.direction, printerRequired: s.printerRequired, hasLabel }, now),
+    whatsappUrl,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
     purchasedAt: s.purchasedAt,
@@ -238,14 +246,14 @@ export function toShipmentView(s: Shipment, now: Date): ShipmentView {
 }
 
 /** Shipments of a job, oldest first. */
-export function listJobShipments(db: Db, jobId: string, now: Date = new Date()): ShipmentView[] {
+export function listJobShipments(db: Db, jobId: string, now: Date = new Date(), baseUrl?: string): ShipmentView[] {
   return db
     .select()
     .from(shipment)
     .where(eq(shipment.jobId, jobId))
     .orderBy(asc(shipment.createdAt), asc(sql`rowid`))
     .all()
-    .map((s) => toShipmentView(s, now));
+    .map((s) => toShipmentView(s, now, baseUrl ? shipmentWhatsAppUrl(db, s, baseUrl, now) : null));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -611,7 +619,7 @@ export function createDraft(db: Db, raw: CreateDraftInput, byUserId: string, dep
         .values({ id: crypto.randomUUID(), jobId: v.jobId, direction: v.direction, status: "bozza", createdById: byUserId, createdAt: now, ...values })
         .returning()
         .get();
-  return toShipmentView(row, now);
+  return viewOf(db, row, deps);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -719,7 +727,7 @@ async function saveAndBuy(
     if (v.pickupDate && first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, first, deps.now())) {
       // never book a day that is gone: propose the first one available now (UX §8.6)
       return {
-        shipment: toShipmentView(s, deps.now()),
+        shipment: viewOf(db, s, deps),
         emailSent: false,
         creditCents: null,
         requote: {
@@ -798,11 +806,11 @@ async function saveAndBuy(
       const message = `Credito insufficiente: hai ${formatEuro(credit)}, servono ${formatEuro(cost)}.`;
       s = update(db, s.id, { lastError: message });
       addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} su Paccofacile, da pagare: ${s.carrier}, ${costText(s)}. ${message}`, deps.now());
-      return { shipment: toShipmentView(s, deps.now()), emailSent: false, creditCents: credit };
+      return { shipment: viewOf(db, s, deps), emailSent: false, creditCents: credit };
     }
     if (v.payLater) {
       addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} su Paccofacile, da pagare: ${s.carrier}, ${costText(s)}`, deps.now());
-      return { shipment: toShipmentView(s, deps.now()), emailSent: false, creditCents: null };
+      return { shipment: viewOf(db, s, deps), emailSent: false, creditCents: null };
     }
     return buyLocked(db, s, client, billing, byUserId, deps, notify, credit);
 }
@@ -881,7 +889,7 @@ async function rebookExpired(
   const cost = service.priceTotalCents;
   if (!accept || accept.pickupDate !== first.date || accept.pickupRange !== first.range || accept.costCents !== cost) {
     return {
-      shipment: toShipmentView(s, now),
+      shipment: viewOf(db, s, deps),
       emailSent: false,
       creditCents: null,
       requote: {
@@ -940,7 +948,7 @@ async function payLocked(
   payLater: boolean,
 ): Promise<ShipmentResult> {
   if (isTerminal(loadJob(db, s.jobId).status)) throw new UserError(JOB_CLOSED);
-  if (payLater) return { shipment: toShipmentView(s, deps.now()), emailSent: false, creditCents: null };
+  if (payLater) return { shipment: viewOf(db, s, deps), emailSent: false, creditCents: null };
   const credit = (await client.credit()).creditCents;
   const cost = s.costCents ?? 0;
   if (credit < cost) {
@@ -995,7 +1003,7 @@ async function buyLocked(
     if (emailSent) paid = update(db, paid.id, { customerNotifiedAt: deps.now() });
   }
   const label = await labelStep(db, paid.id, client, byUserId, deps);
-  return { shipment: toShipmentView(label.shipment, deps.now()), emailSent: emailSent || label.emailSent, creditCents: credit };
+  return { shipment: viewOf(db, label.shipment, deps), emailSent: emailSent || label.emailSent, creditCents: credit };
 }
 
 /**
@@ -1033,8 +1041,54 @@ function createReturnEvent(db: Db, s: Shipment, byUserId: string, deps: Deps) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Emails
+// Emails and WhatsApp
 // ---------------------------------------------------------------------------------------------
+
+/**
+ * "Avvisa su WhatsApp": date and time slot of a booked pickup, or the departure and tracking of a
+ * return ("in arrivo" until the carrier gives one). Null otherwise, or without a valid phone.
+ */
+export function shipmentWhatsAppUrl(db: Db, s: Shipment, baseUrl: string, now: Date): string | null {
+  if (s.status !== "pagata" && s.status !== "etichetta_pronta") return null;
+  if (s.direction === "ritiro" && displayStatus(s, now) === "in_transito") return null;
+  const text = getSettings(db).shippingTemplates[s.direction === "ritiro" ? "ritiro_prenotato" : "in_viaggio"].whatsapp;
+  const ctx = jobMessageContext(db, s.jobId, baseUrl);
+  if (!text || !ctx) return null;
+  const vars = { ...ctx.vars, ...shippingVars(s, ctx.vars.link) };
+  return buildWhatsAppUrl(ctx.customer.phone, renderTemplate(text, { ...vars, tracking: vars.tracking || "in arrivo" }));
+}
+
+/** The view returned by a request, with its WhatsApp link. */
+function viewOf(db: Db, s: Shipment, deps: Deps): ShipmentView {
+  const now = deps.now();
+  return toShipmentView(s, now, shipmentWhatsAppUrl(db, s, deps.baseUrl, now));
+}
+
+export const NO_SHIPMENT_EMAIL = "Per questa spedizione non c'è un'email da inviare ora.";
+export const CUSTOMER_WITHOUT_EMAIL = "Il cliente non ha un'email.";
+
+/**
+ * "Invia etichetta al cliente" / "Invia di nuovo l'email": the email that fits the shipment now
+ * (`customerEmailKind`), the label PDF attached only to the label one. A failed send is an error.
+ */
+export async function sendShipmentNotice(db: Db, raw: { shipmentId: string }, byUserId: string, deps: Deps): Promise<ShipmentResult> {
+  const v = idOnly.parse(raw);
+  return withLock(v.shipmentId, async () => {
+    const s = load(db, v.shipmentId);
+    const j = loadJob(db, s.jobId);
+    if (j.status === "annullato") throw new UserError("La pratica è annullata.");
+    const kind = toShipmentView(s, deps.now()).emailKind;
+    if (!kind) throw new UserError(NO_SHIPMENT_EMAIL);
+    if (!j.customer.email?.trim()) throw new UserError(CUSTOMER_WITHOUT_EMAIL);
+    const docs = kind === "etichetta" ? labelAttachments(s, j.code) : undefined;
+    if (docs && docs.length === 0) throw new UserError("Il file dell'etichetta non c'è più: scaricala da Paccofacile.");
+    if (!(await sendShipmentEmail(db, s, kind, deps, byUserId, docs))) throw new UserError("Email non inviata. Riprova tra poco.");
+    const at = deps.now();
+    const row = update(db, s.id, kind === "etichetta" ? { customerLabelSentAt: at } : { customerNotifiedAt: at });
+    addSystemNote(db, s.jobId, byUserId, `Email «${SHIPPING_TEMPLATE_LABELS[kind]}» inviata al cliente`, at);
+    return { shipment: viewOf(db, row, deps), emailSent: true, creditCents: null };
+  });
+}
 
 /** Shipping placeholders: never cost or margin. `{{link_tracking}}` falls back to the public page. */
 export function shippingVars(s: Pick<Shipment, "carrier" | "pickupDate" | "pickupRange" | "trackingNumbers">, publicLink: string): Record<string, string> {
@@ -1215,7 +1269,7 @@ export async function refreshLabel(db: Db, raw: RefreshLabelInput, byUserId: str
     if (loadJob(db, s.jobId).status === "annullato") throw new UserError("La pratica è annullata: l'etichetta non si scarica più.");
     const client = requireClient(db, deps);
     const r = await labelStep(db, s.id, client, byUserId, deps);
-    return { shipment: toShipmentView(r.shipment, deps.now()), emailSent: r.emailSent, creditCents: null };
+    return { shipment: viewOf(db, r.shipment, deps), emailSent: r.emailSent, creditCents: null };
   });
 }
 
@@ -1245,7 +1299,7 @@ export async function markDelivered(db: Db, raw: { shipmentId: string }, byUserI
     const now = deps.now();
     const row = update(db, s.id, { status: "consegnata", deliveredAt: now, labelNextAttemptAt: null, updatedAt: now });
     addSystemNote(db, s.jobId, byUserId, s.direction === "ritiro" ? "Ritiro consegnato: pacco arrivato in laboratorio" : "Spedizione al cliente consegnata", now);
-    return toShipmentView(row, now);
+    return viewOf(db, row, deps);
   });
 }
 
@@ -1273,7 +1327,7 @@ export async function cancelShipment(
       paid ? `${subjectDone(s.direction, "annullato")} qui: per il rimborso chiedi l'annullamento su Paccofacile` : subjectDone(s.direction, "annullato"),
       now,
     );
-    return { shipment: toShipmentView(row, now), refundOnPaccofacile: paid };
+    return { shipment: viewOf(db, row, deps), refundOnPaccofacile: paid };
   });
 }
 
@@ -1309,12 +1363,12 @@ export async function resolveShipmentError(db: Db, raw: ResolveShipmentErrorInpu
     if (outcome === "non_creata") {
       const row = update(db, s.id, { status: "bozza", saveStartedAt: null, buyStartedAt: null, lastError: null, updatedAt: now });
       addSystemNote(db, s.jobId, byUserId, `Verificato su Paccofacile: ${subject.toLowerCase()} non ${done(d, "creato")}. Torna in bozza: si può richiedere di nuovo.`, now);
-      return { shipment: toShipmentView(row, now), emailSent: false, creditCents: null };
+      return { shipment: viewOf(db, row, deps), emailSent: false, creditCents: null };
     }
     if (outcome === "non_pagata") {
       const row = update(db, s.id, { status: "creata", buyStartedAt: null, lastError: null, updatedAt: now });
       addSystemNote(db, s.jobId, byUserId, `Verificato su Paccofacile: ${subject.toLowerCase()} ${done(d, "creato")} ma non ${done(d, "pagato")}. Da pagare.`, now);
-      return { shipment: toShipmentView(row, now), emailSent: false, creditCents: null };
+      return { shipment: viewOf(db, row, deps), emailSent: false, creditCents: null };
     }
     let row = update(db, s.id, {
       status: "pagata",
@@ -1337,7 +1391,7 @@ export async function resolveShipmentError(db: Db, raw: ResolveShipmentErrorInpu
         console.error(`[shipments] etichetta non scaricata dopo la verifica per ${row.id}:`, e instanceof Error ? e.message : e);
       }
     }
-    return { shipment: toShipmentView(row, deps.now()), emailSent, creditCents: null };
+    return { shipment: viewOf(db, row, deps), emailSent, creditCents: null };
   });
 }
 

@@ -32,7 +32,8 @@ export type Settings = {
   shippingTemplates: Record<ShippingTemplateKey, ShippingTemplate>;
 };
 
-export type ShippingTemplate = { subject: string; body: string };
+/** `whatsapp`: the short text of "Avvisa su WhatsApp" (the label email has none: the PDF goes by email). */
+export type ShippingTemplate = { subject: string; body: string; whatsapp?: string };
 
 /**
  * - ritiro_prenotato: at the purchase of a pickup (date, time slot, packing instructions);
@@ -211,6 +212,8 @@ const SHIPPING_TEMPLATES: Record<ShippingTemplateKey, ShippingTemplate> = {
     body:
       "Gentile {{cliente}},\n\nil corriere {{corriere}} passerà a ritirare il pacco {{data_ritiro}}, {{fascia}}, all'indirizzo che ci ha indicato.\n\nImballi il dispositivo con cura: per i dischi usi una scatola rigida e almeno 5 cm di imbottitura su ogni lato.\n\nPuò seguire la pratica qui: {{link}}" +
       SIGN,
+    whatsapp:
+      "Buongiorno {{cliente}}, il corriere {{corriere}} passerà a ritirare il pacco {{data_ritiro}}, {{fascia}} (pratica {{codice}}). Lo imballi con cura. Può seguire la pratica qui: {{link}} — {{azienda}}",
   },
   etichetta: {
     subject: "Ecco l'etichetta per il ritiro — pratica {{codice}}",
@@ -223,6 +226,8 @@ const SHIPPING_TEMPLATES: Record<ShippingTemplateKey, ShippingTemplate> = {
     body:
       "Gentile {{cliente}},\n\nil suo {{dispositivo}} (pratica {{codice}}) parte {{data_ritiro}} con {{corriere}}.\n\nTracking: {{tracking}}\nSegua la spedizione qui: {{link_tracking}}" +
       SIGN,
+    whatsapp:
+      "Buongiorno {{cliente}}, il suo {{dispositivo}} (pratica {{codice}}) parte {{data_ritiro}} con {{corriere}}. Tracking: {{tracking}}. Segua la spedizione qui: {{link_tracking}} — {{azienda}}",
   },
 };
 

@@ -79,7 +79,7 @@ const patchSchema = z
     workCopyDays: daysField("workCopyDays"),
     shipping: shippingPatchSchema,
     shippingTemplates: z
-      .object(Object.fromEntries(SHIPPING_TEMPLATE_KEYS.map((k) => [k, z.object({ subject, body }).partial().strict().optional()])))
+      .object(Object.fromEntries(SHIPPING_TEMPLATE_KEYS.map((k) => [k, z.object({ subject, body, whatsapp: templateText(MESSAGE_KEYS, WHATSAPP_MAX) }).partial().strict().optional()])))
       .strict(),
   })
   .partial()

@@ -68,9 +68,13 @@ export async function saveConditionsAction(input: {
 export async function saveMessagesAction(input: {
   templates: Settings["templates"];
   quoteTemplate: Settings["quoteTemplate"];
+  shippingTemplates: Settings["shippingTemplates"];
 }): Promise<SettingsResult> {
   await requireAdmin();
-  return save({ templates: input.templates, quoteTemplate: input.quoteTemplate }, "settings:messages");
+  return save(
+    { templates: input.templates, quoteTemplate: input.quoteTemplate, shippingTemplates: input.shippingTemplates },
+    "settings:messages",
+  );
 }
 
 export async function saveRulesAction(rules: RuleInput[]): Promise<SettingsResult> {
