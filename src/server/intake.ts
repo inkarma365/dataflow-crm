@@ -52,7 +52,16 @@ export function toSerialCheckDto(c: SerialCheck): SerialCheckDto {
 }
 
 export function toCustomerOption(c: Customer): CustomerOption {
-  return { id: c.id, kind: c.kind, name: c.name, companyName: c.companyName, phone: c.phone, email: c.email };
+  return {
+    id: c.id,
+    kind: c.kind,
+    name: c.name,
+    companyName: c.companyName,
+    phone: c.phone,
+    email: c.email,
+    addressParts: c.addressParts ?? null,
+    addressText: c.address ?? null,
+  };
 }
 
 /**

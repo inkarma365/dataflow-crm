@@ -1,9 +1,10 @@
 import { eq } from "drizzle-orm";
-import { ChevronLeft, Mail, MapPin, Phone } from "lucide-react";
+import { ChevronLeft, Mail, Phone } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import { AddressSummary } from "@/components/address/address-summary";
 import { CustomerEditDialog } from "@/components/customer/customer-edit-dialog";
 import { JobsTable } from "@/components/job/jobs-table";
 import { Card, CardContent } from "@/components/ui/card";
@@ -69,18 +70,15 @@ export default async function ClientePage({ params }: { params: Promise<{ id: st
               <span className="truncate">{c.email}</span>
             </a>
           )}
-          {c.address && (
-            <span className="inline-flex min-h-11 items-center gap-1.5 md:min-h-0">
-              <MapPin className="size-4 text-muted-foreground" aria-hidden />
-              {c.address}
-            </span>
-          )}
         </div>
       </div>
 
       <Card className="mb-6">
         <CardContent>
           <dl className="space-y-2 text-sm">
+            <Row label="Indirizzo">
+              <AddressSummary parts={c.addressParts} legacyText={c.address} empty="Nessun indirizzo" />
+            </Row>
             {c.taxCode && <Row label={company ? "P. IVA / CF" : "Codice fiscale"}>{c.taxCode}</Row>}
             <Row label="Privacy">
               {c.privacyAcceptedAt ? (

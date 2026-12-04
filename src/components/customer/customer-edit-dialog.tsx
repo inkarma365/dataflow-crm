@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useId, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { updateCustomerAction, type CustomerFormField } from "@/app/(app)/clienti/[id]/actions";
+import { AddressField, addressInputId, type AddressFieldErrors } from "@/components/address/address-field";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -12,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { addressFieldErrors, emptyAddressParts, type AddressParts } from "@/domain/address";
 import { customerFormPayload, type CustomerFormValues } from "@/domain/customer-form";
 import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -26,6 +28,7 @@ export type EditableCustomer = {
   phone: string | null;
   email: string | null;
   address: string | null;
+  addressParts: AddressParts | null;
   notes: string | null;
   privacyAcceptedAt: Date | null;
 };
@@ -39,7 +42,9 @@ const toForm = (c: EditableCustomer): Form => ({
   taxCode: c.taxCode ?? "",
   phone: c.phone ?? "",
   email: c.email ?? "",
-  address: c.address ?? "",
+  // the free text only for a legacy customer: with a structured address it is derived on the server
+  address: c.addressParts ? "" : (c.address ?? ""),
+  addressParts: c.addressParts ?? emptyAddressParts(),
   notes: c.notes ?? "",
   privacyAccepted: !!c.privacyAcceptedAt,
 });
@@ -87,6 +92,7 @@ function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone
   const [opened] = useState(() => customer.privacyAcceptedAt);
   const [f, setF] = useState<Form>(() => toForm(customer));
   const [error, setError] = useState<{ field: CustomerFormField | null; message: string } | null>(null);
+  const [addressErrors, setAddressErrors] = useState<AddressFieldErrors>({});
   const [pending, start] = useTransition();
   const uid = useId();
   const id = (k: string) => `${uid}-${k}`;
@@ -101,9 +107,22 @@ function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone
   function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    const addrErrors = addressFieldErrors(f.addressParts);
+    const firstAddr = Object.keys(addrErrors)[0] as keyof AddressParts | undefined;
+    setAddressErrors(addrErrors);
+    if (firstAddr) {
+      document.getElementById(addressInputId(id("addr"), firstAddr))?.focus();
+      return;
+    }
     start(async () => {
       const r = await updateCustomerAction(customer.id, customerFormPayload(f, !!opened));
       if (!r.ok) {
+        if (r.field === "addressParts") {
+          const k = r.addressField ?? "street";
+          setAddressErrors({ [k]: r.error });
+          requestAnimationFrame(() => document.getElementById(addressInputId(id("addr"), k))?.focus());
+          return;
+        }
         setError({ field: r.field, message: r.error });
         if (r.field) document.getElementById(id(r.field))?.focus();
         else router.refresh(); // e.g. removed meanwhile: show the current state
@@ -121,7 +140,7 @@ function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone
       </p>
     );
 
-  const text = (k: "name" | "companyName" | "taxCode" | "phone" | "email" | "address", label: string, extra: React.ComponentProps<typeof Input> = {}) => (
+  const text = (k: "name" | "companyName" | "taxCode" | "phone" | "email", label: string, extra: React.ComponentProps<typeof Input> = {}) => (
     <div className="grid gap-2">
       <Label htmlFor={id(k)}>{label}</Label>
       <Input
@@ -176,7 +195,17 @@ function CustomerForm({ customer, onDone }: { customer: EditableCustomer; onDone
         {text("email", "Email", { type: "email", inputMode: "email", autoComplete: "email" })}
       </div>
       {text("taxCode", azienda ? "P. IVA / Codice fiscale" : "Codice fiscale", { autoComplete: "off", className: "h-11 font-mono uppercase placeholder:font-sans md:h-9" })}
-      {text("address", "Indirizzo", { autoComplete: "street-address" })}
+      <AddressField
+        idPrefix={id("addr")}
+        value={f.addressParts}
+        onChange={(p) => {
+          set("addressParts", p);
+          if (Object.keys(addressErrors).length) setAddressErrors({});
+        }}
+        errors={addressErrors}
+        legacyText={f.address}
+        disabled={pending}
+      />
       <div className="grid gap-2">
         <Label htmlFor={id("notes")}>Note</Label>
         <Textarea id={id("notes")} rows={3} value={f.notes} onChange={(e) => set("notes", e.target.value)} disabled={pending} />

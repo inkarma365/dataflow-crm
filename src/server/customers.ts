@@ -2,6 +2,7 @@ import { z } from "@/lib/zod-it";
 import { count, desc, eq, inArray, max, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { customer, job } from "@/db/schema";
+import { customerAddressSchema, formatAddress, isAddressEmpty, type AddressParts } from "@/domain/address";
 import { nationalDigits, phoneDigits } from "@/domain/phone";
 import { UserError } from "@/server/errors";
 
@@ -24,7 +25,16 @@ export const customerInput = z
       .union([z.literal(""), z.string().trim().email("Email non valida")])
       .optional()
       .transform((v) => (v ? v : undefined)),
+    /** Free text: kept only on legacy customers without `addressParts` (see toRow). */
     address: opt,
+    /**
+     * Structured address. Absent = keep the stored one (callers that do not know it); null or an
+     * empty address = none; otherwise the server derives `address` from it.
+     */
+    addressParts: customerAddressSchema
+      .nullable()
+      .optional()
+      .transform((p) => (p === undefined ? undefined : isAddressEmpty(p) ? null : p)),
     notes: opt,
     privacyAccepted: z.boolean().optional(),
   })
@@ -54,11 +64,22 @@ export function customerFormInput(raw: unknown): CustomerInput {
     const v = str(r[k]);
     if (v !== undefined) input[k] = v;
   }
+  // an object or null; its keys and types are checked strictly by customerAddressSchema
+  if (r.addressParts === null || (typeof r.addressParts === "object" && !Array.isArray(r.addressParts))) {
+    input.addressParts = r.addressParts as AddressParts | null;
+  }
   if (typeof r.privacyAccepted === "boolean") input.privacyAccepted = r.privacyAccepted;
   return input;
 }
 
-function toRow(i: ParsedCustomerInput) {
+/**
+ * Row values. With a structured address, `address` is always its formatted text (receipts,
+ * signature and the customer page keep reading `address`); without one, the free text is kept as
+ * typed (legacy customers, shown as "Da completare" when shipping). `prevParts`: the stored
+ * address, used when the input does not carry `addressParts`.
+ */
+function toRow(i: ParsedCustomerInput, prevParts: AddressParts | null = null) {
+  const parts = i.addressParts === undefined ? prevParts : i.addressParts;
   return {
     kind: i.kind,
     name: i.name,
@@ -66,7 +87,8 @@ function toRow(i: ParsedCustomerInput) {
     taxCode: i.taxCode ?? null,
     phone: i.phone ?? null,
     email: i.email ?? null,
-    address: i.address ?? null,
+    address: parts ? formatAddress(parts) : (i.address ?? null),
+    addressParts: parts,
     notes: i.notes ?? null,
   };
 }
@@ -92,7 +114,7 @@ export function updateCustomer(db: Db, id: string, input: CustomerInput, now: Da
   const row = db
     .update(customer)
     .set({
-      ...toRow(i),
+      ...toRow(i, prev.addressParts ?? null),
       privacyAcceptedAt: i.privacyAccepted === undefined ? prev.privacyAcceptedAt : i.privacyAccepted ? (prev.privacyAcceptedAt ?? now) : null,
     })
     .where(eq(customer.id, id))

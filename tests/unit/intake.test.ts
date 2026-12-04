@@ -25,7 +25,7 @@ beforeAll(() => {
   process.env.SECRETS_KEY = Buffer.alloc(32, 7).toString("base64");
 });
 
-const customer = { id: "c1", kind: "privato" as const, name: "Mario", companyName: null, phone: "333", email: null };
+const customer = { id: "c1", kind: "privato" as const, name: "Mario", companyName: null, phone: "333", email: null, addressParts: null, addressText: null };
 
 function filled(o: Partial<IntakeDraft> = {}): IntakeDraft {
   const d = emptyDraft("rd");

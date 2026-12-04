@@ -1,13 +1,15 @@
 "use client";
 
-import { Building2, Loader2, Plus, UserRound } from "lucide-react";
+import { Building2, Loader2, MapPin, Plus, UserRound } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { createCustomerAction, searchCustomersAction } from "@/app/(app)/w/[ws]/nuova/actions";
+import { AddressField, addressInputId, type AddressFieldErrors } from "@/components/address/address-field";
 import { Button } from "@/components/ui/button";
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { addressFieldErrors, emptyAddressParts, isAddressEmpty, type AddressParts } from "@/domain/address";
 import type { CustomerOption, FieldErrors } from "@/domain/intake";
 import { cn } from "@/lib/utils";
 
@@ -20,12 +22,19 @@ function contactLine(c: CustomerOption): string {
   return [c.phone, c.email].filter(Boolean).join(" · ");
 }
 
-type NewCustomer = { kind: "privato" | "azienda"; name: string; companyName: string; phone: string; email: string };
+type NewCustomer = {
+  kind: "privato" | "azienda";
+  name: string;
+  companyName: string;
+  phone: string;
+  email: string;
+  addressParts: AddressParts;
+};
 
 /** Guess which field the search text belongs to. */
 function fromQuery(q: string): NewCustomer {
   const t = q.trim();
-  const base: NewCustomer = { kind: "privato", name: "", companyName: "", phone: "", email: "" };
+  const base: NewCustomer = { kind: "privato", name: "", companyName: "", phone: "", email: "", addressParts: emptyAddressParts() };
   if (t.includes("@")) return { ...base, email: t };
   if (/^[+\d][\d\s./()-]{5,}$/.test(t)) return { ...base, phone: t };
   return { ...base, name: t };
@@ -191,7 +200,15 @@ function NewCustomerForm({
   const [v, setV] = useState(initial);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [pending, setPending] = useState(false);
+  // optional and collapsed by default: the intake form stays short (UX §2.5)
+  const [showAddress, setShowAddress] = useState(false);
   const azienda = v.kind === "azienda";
+  const addrPrefix = "nc-addr";
+  const addressErrors: AddressFieldErrors = Object.fromEntries(
+    Object.entries(errors)
+      .filter(([k]) => k.startsWith("addressParts."))
+      .map(([k, m]) => [k.slice("addressParts.".length), m]),
+  );
   const set = (patch: Partial<NewCustomer>) => {
     setV((p) => ({ ...p, ...patch }));
     setErrors((e) => {
@@ -203,6 +220,14 @@ function NewCustomerForm({
 
   async function create() {
     if (pending) return;
+    const addrErrors = addressFieldErrors(v.addressParts);
+    if (Object.keys(addrErrors).length) {
+      setShowAddress(true);
+      setErrors(Object.fromEntries(Object.entries(addrErrors).map(([k, m]) => [`addressParts.${k}`, m])));
+      const first = Object.keys(addrErrors)[0] as keyof AddressParts;
+      requestAnimationFrame(() => document.getElementById(addressInputId(addrPrefix, first))?.focus());
+      return;
+    }
     setPending(true);
     try {
       const r = await createCustomerAction({
@@ -211,6 +236,7 @@ function NewCustomerForm({
         companyName: azienda ? v.companyName : "",
         phone: v.phone,
         email: v.email,
+        addressParts: isAddressEmpty(v.addressParts) ? null : v.addressParts,
       });
       if (r.ok) onCreated(r.customer);
       else setErrors(r.fieldErrors);
@@ -223,7 +249,9 @@ function NewCustomerForm({
 
   // Inside the intake <form>: Enter in a text field creates the customer. Enter on a
   // button (Annulla, Privato/Azienda) keeps its own meaning.
-  const onKeyDown = (e: KeyboardEvent) => {
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    // keys from portaled popups (the country Select) bubble here through React: not ours
+    if (!e.currentTarget.contains(e.target as Node)) return;
     if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
       e.preventDefault();
       void create();
@@ -286,6 +314,34 @@ function NewCustomerForm({
           {field("email", "Email", { type: "email", inputMode: "email", autoComplete: "email" })}
         </div>
         <p className="-mt-2 text-xs text-muted-foreground">Serve almeno il telefono o l&apos;email.</p>
+        {showAddress ? (
+          <AddressField
+            idPrefix={addrPrefix}
+            label="Indirizzo (per le spedizioni)"
+            value={v.addressParts}
+            onChange={(addressParts) => {
+              setV((p) => ({ ...p, addressParts }));
+              if (Object.keys(addressErrors).length) {
+                setErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !k.startsWith("addressParts."))));
+              }
+            }}
+            errors={addressErrors}
+          />
+        ) : (
+          <Button
+            type="button"
+            variant="ghost"
+            className="-ml-2 h-11 w-fit text-muted-foreground md:h-8"
+            aria-expanded={false}
+            onClick={() => {
+              setShowAddress(true);
+              requestAnimationFrame(() => document.getElementById(addressInputId(addrPrefix, "street"))?.focus());
+            }}
+          >
+            <MapPin aria-hidden />
+            Aggiungi indirizzo (per le spedizioni)
+          </Button>
+        )}
         {errors.form && <FieldError>{errors.form}</FieldError>}
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <Button type="button" variant="ghost" className="h-11 md:h-9" onClick={onCancel}>

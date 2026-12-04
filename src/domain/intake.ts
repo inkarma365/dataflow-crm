@@ -1,3 +1,4 @@
+import { addressPartsSchema, type AddressParts } from "./address";
 import { DEVICE_TYPES, type Workspace } from "./catalog";
 import { isNoSerial, normalizeSerial } from "./serial";
 
@@ -37,6 +38,10 @@ export type CustomerOption = {
   companyName: string | null;
   phone: string | null;
   email: string | null;
+  /** Structured address (null on customers created before shipping or without one). */
+  addressParts: AddressParts | null;
+  /** `customer.address`: formatted text, or the free text of a legacy customer. */
+  addressText: string | null;
 };
 
 /** A job the RE intake can link to ("Collega a pratica di recupero"). */
@@ -198,6 +203,13 @@ export function serializeDraft(d: IntakeDraft, savedAt: Date, o: { ignoredOnce?:
 export type StoredDraft = { draft: IntakeDraft; savedAt: Date; ignoredOnce: boolean };
 
 const isStr = (v: unknown): v is string => typeof v === "string";
+
+/** The customer's address saved in a draft: valid or dropped (the server is the source of truth). */
+function draftAddress(v: unknown): AddressParts | null {
+  if (v === null || v === undefined) return null;
+  const r = addressPartsSchema.safeParse(v);
+  return r.success ? r.data : null;
+}
 const str = (v: unknown) => (isStr(v) ? v : "");
 
 /** Parses a stored draft; null when missing, corrupt, old or for another workspace. */
@@ -246,6 +258,8 @@ export function parseDraft(raw: string | null, ws: Workspace): StoredDraft | nul
             companyName: isStr(c.companyName) ? c.companyName : null,
             phone: isStr(c.phone) ? c.phone : null,
             email: isStr(c.email) ? c.email : null,
+            addressParts: draftAddress(c.addressParts),
+            addressText: isStr(c.addressText) && c.addressText ? c.addressText : null,
           }
         : null,
     deviceType: isStr(draft.deviceType) && types.includes(draft.deviceType) ? draft.deviceType : "",

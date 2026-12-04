@@ -88,7 +88,7 @@ const addressShape = {
       const code = provinceCode(v);
       if (code) return code;
       if (/^[A-Za-z]{2}$/.test(v)) return v.toUpperCase(); // foreign region codes
-      ctx.addIssue({ code: "custom", message: "Provincia non riconosciuta: usa la sigla (es. FE)" });
+      ctx.addIssue({ code: "custom", message: "Scrivi la sigla della provincia, es. FE." });
       return z.NEVER;
     }),
   country: z
@@ -195,6 +195,61 @@ export function validateForShipping(party: ShipmentParty): FieldErrors {
   if (phone.replace("+", "").length < 6) e.phone = "Il corriere ha bisogno di un numero di telefono.";
   else if (phone.length > ADDRESS_LIMITS.phone) e.phone = `Telefono troppo lungo (massimo ${ADDRESS_LIMITS.phone} cifre).`;
   return e;
+}
+
+/**
+ * True when nothing that locates the address was typed (street, number, km, postal code, city):
+ * such an address is stored as `null` (the customer simply has no structured address).
+ */
+export function isAddressEmpty(p: AddressParts | null | undefined): boolean {
+  if (!p) return true;
+  return ![p.street, p.number, p.kmNumber, p.postalCode, p.city].some((v) => v && v.trim());
+}
+
+/**
+ * Two display lines: "Corso della Giovecca 47/4" and "44121 Ferrara (FE)" (abroad:
+ * "8001 Zürich, Svizzera"). Empty strings for missing parts.
+ */
+export function addressLines(p: AddressParts): [string, string] {
+  const country = (p.country || "IT").toUpperCase();
+  const place = [p.postalCode.trim(), p.city.trim()].filter(Boolean).join(" ");
+  const prov = country === "IT" && p.province.trim() ? `(${p.province.trim()})` : "";
+  const second = country === "IT" ? [place, prov].filter(Boolean).join(" ") : [place, countryName(country)].filter(Boolean).join(", ");
+  return [streetLine(p), second];
+}
+
+const POSTAL_CODE_IT = "Il CAP ha 5 cifre.";
+
+/** An Italian postal code, when typed, has 5 digits. */
+function postalCodeError(p: { country: string; postalCode: string }): string | null {
+  const country = (p.country || "IT").trim().toUpperCase();
+  const cap = p.postalCode.trim();
+  return country === "IT" && cap && !/^\d{5}$/.test(cap) ? POSTAL_CODE_IT : null;
+}
+
+/**
+ * The customer's optional address (customer form, intake): the shared schema plus the format of
+ * what was typed: an Italian postal code has 5 digits. Completeness is checked only when shipping
+ * (`validateForShipping`), never here.
+ */
+export const customerAddressSchema = addressPartsSchema.superRefine((p, ctx) => {
+  const msg = postalCodeError(p);
+  if (msg) ctx.addIssue({ code: "custom", path: ["postalCode"], message: msg });
+});
+
+/** Per-field messages of `customerAddressSchema` for the form (first message per field, all fields). */
+export function addressFieldErrors(p: AddressParts): Partial<Record<keyof AddressParts, string>> {
+  const out: Partial<Record<keyof AddressParts, string>> = {};
+  const r = addressPartsSchema.safeParse(p);
+  if (!r.success) {
+    for (const i of r.error.issues) {
+      const k = String(i.path[0] ?? "street") as keyof AddressParts;
+      out[k] ??= i.message;
+    }
+  }
+  const cap = postalCodeError(p);
+  if (cap) out.postalCode ??= cap;
+  return out;
 }
 
 /** An empty manual address (country IT), the starting value of a form. */

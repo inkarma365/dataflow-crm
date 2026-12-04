@@ -1,0 +1,299 @@
+"use client";
+
+import { Info, Pencil } from "lucide-react";
+import { useId, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { addressFieldErrors, isAddressEmpty, provinceCode, type AddressParts } from "@/domain/address";
+import { cn } from "@/lib/utils";
+import { AddressSourceBadge, AddressSummary, addressState } from "./address-summary";
+
+export type AddressFieldErrors = Partial<Record<keyof AddressParts, string>>;
+
+/** One suggestion of a future autocomplete provider (Google Places, deferred). */
+export type AddressSuggestion = { id: string; mainText: string; secondaryText: string };
+
+/**
+ * Hook for the address autocomplete (Google Places, deferred: see the design spec, "Ambito della
+ * prima consegna"). When a provider is passed, the "Via" input will become a combobox that calls
+ * `search` and fills the fields with `resolve` (source "google"). Today it is accepted and ignored:
+ * the field is manual only.
+ */
+export type AddressSuggestProvider = {
+  search: (query: string, signal: AbortSignal) => Promise<AddressSuggestion[]>;
+  resolve: (s: AddressSuggestion, signal: AbortSignal) => Promise<AddressParts>;
+};
+
+/** Changing these after a Places pick turns the address into "Inserito a mano" (UX §2.1). */
+const LOCATING_KEYS: (keyof AddressParts)[] = ["street", "postalCode", "city", "province", "country"];
+
+const COUNTRIES = ["IT", "SM", "VA", "CH", "AT", "FR", "DE", "ES", "PT", "BE", "NL", "LU", "SI", "HR", "GB"];
+
+function countryLabel(code: string): string {
+  try {
+    return new Intl.DisplayNames(["it"], { type: "region" }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** DOM id of a part's input, to focus the first invalid one from the parent form. */
+export function addressInputId(idPrefix: string, key: keyof AddressParts): string {
+  return `${idPrefix}-${key === "kmNumber" ? "number" : key}`;
+}
+
+/** "47", "km 12" (road kilometre) or "". */
+function numberText(p: AddressParts): string {
+  if (p.number !== null) return p.number;
+  return p.kmNumber ? `km ${p.kmNumber}` : "";
+}
+
+/**
+ * Structured address (UX §2): Via + Civico, CAP + Città + Provincia (sigla, a long name becomes
+ * its code on blur) + Nazione, and the courier notes, always visible. Manual entry only for now;
+ * `suggest` is the hook for the deferred autocomplete.
+ * - A complete, valid address starts collapsed as a two-line summary with "Modifica";
+ *   an empty, invalid or legacy one starts with the fields open.
+ * - Format errors (CAP of 5 digits, province code, lengths) show on blur with the shared zod
+ *   schema; `errors` from the server win. Completeness is not checked here: the address is
+ *   optional for a customer and required only when shipping.
+ * - `legacyText`: the free-text address of a customer created before shipping ("Da completare").
+ */
+export function AddressField({
+  value,
+  onChange,
+  label = "Indirizzo",
+  idPrefix: idPrefixProp,
+  errors,
+  disabled,
+  legacyText,
+  suggest,
+  className,
+}: {
+  value: AddressParts;
+  onChange: (next: AddressParts) => void;
+  label?: string;
+  /** Prefix of the input ids (see `addressInputId`); generated when omitted. */
+  idPrefix?: string;
+  errors?: AddressFieldErrors;
+  disabled?: boolean;
+  legacyText?: string | null;
+  suggest?: AddressSuggestProvider;
+  className?: string;
+}) {
+  const uid = useId();
+  const idPrefix = idPrefixProp ?? `addr${uid.replace(/[^a-zA-Z0-9]/g, "")}`;
+  const id = (k: keyof AddressParts) => addressInputId(idPrefix, k);
+  const [editing, setEditing] = useState(() => isAddressEmpty(value) || Object.keys(addressFieldErrors(value)).length > 0);
+  const [blurErrors, setBlurErrors] = useState<AddressFieldErrors>({});
+  const streetRef = useRef<HTMLInputElement>(null);
+  const hasServerErrors = !!errors && Object.values(errors).some(Boolean);
+  const open = editing || hasServerErrors;
+  const empty = isAddressEmpty(value);
+  const legacy = empty && legacyText?.trim() ? legacyText.trim() : null;
+  const badgeId = `${idPrefix}-badge`;
+  const countries = useMemo(() => (COUNTRIES.includes(value.country) ? COUNTRIES : [value.country, ...COUNTRIES]), [value.country]);
+
+  function set(patch: Partial<AddressParts>) {
+    const next = { ...value, ...patch };
+    if (value.source === "google" && LOCATING_KEYS.some((k) => k in patch && patch[k] !== value[k])) {
+      Object.assign(next, { source: "manuale", placeId: null, verifiedAt: null } satisfies Partial<AddressParts>);
+    }
+    onChange(next);
+    const keys = Object.keys(patch) as (keyof AddressParts)[];
+    if (keys.some((k) => blurErrors[k])) setBlurErrors((e) => ({ ...e, ...Object.fromEntries(keys.map((k) => [k, undefined])) }));
+  }
+
+  function validateOnBlur(key: keyof AddressParts, v: AddressParts = value) {
+    const msg = addressFieldErrors(v)[key];
+    setBlurErrors((e) => (e[key] === msg ? e : { ...e, [key]: msg }));
+  }
+
+  function onNumberChange(raw: string) {
+    const km = /^km\s*(\d+)$/i.exec(raw.trim());
+    if (km) set({ number: null, kmNumber: km[1] });
+    else set({ number: raw === "" ? null : raw, kmNumber: null });
+  }
+
+  function onProvinceBlur() {
+    const raw = value.province.trim();
+    const code = provinceCode(raw) ?? (/^[a-z]{2}$/i.test(raw) ? raw.toUpperCase() : null);
+    const next = code && code !== value.province ? { ...value, province: code } : value;
+    if (next !== value) set({ province: next.province });
+    validateOnBlur("province", next);
+  }
+
+  const err = (k: keyof AddressParts) => errors?.[k] ?? blurErrors[k];
+  const numberErr = err("number") ?? err("kmNumber");
+
+  const text = (
+    k: "street" | "postalCode" | "city" | "province",
+    labelNode: React.ReactNode,
+    cls: string,
+    extra: React.ComponentProps<typeof Input> = {},
+  ) => (
+    <div className={cn("grid min-w-0 content-start gap-1.5", cls)} data-invalid={!!err(k) || undefined}>
+      <Label htmlFor={id(k)} className="text-xs font-normal text-muted-foreground">
+        {labelNode}
+      </Label>
+      <Input
+        ref={k === "street" ? streetRef : undefined}
+        id={id(k)}
+        value={value[k]}
+        onChange={(e) => set({ [k]: e.target.value })}
+        onBlur={() => validateOnBlur(k)}
+        aria-invalid={!!err(k) || undefined}
+        aria-describedby={err(k) ? `${id(k)}-error` : undefined}
+        className="h-11 md:h-9"
+        autoComplete="off"
+        disabled={disabled}
+        {...extra}
+      />
+      {err(k) && (
+        <FieldError id={`${id(k)}-error`} className="text-xs">
+          {err(k)}
+        </FieldError>
+      )}
+    </div>
+  );
+
+  const notesField = (
+    <div className="grid min-w-0 gap-1.5" data-invalid={!!err("notes") || undefined}>
+      <Label htmlFor={id("notes")} className="text-xs font-normal text-muted-foreground">
+        Citofono o note per il corriere
+      </Label>
+      <Input
+        id={id("notes")}
+        value={value.notes ?? ""}
+        onChange={(e) => set({ notes: e.target.value === "" ? null : e.target.value })}
+        onBlur={() => validateOnBlur("notes")}
+        placeholder="Es. scala B, citofono Rossi"
+        aria-invalid={!!err("notes") || undefined}
+        aria-describedby={err("notes") ? `${id("notes")}-error` : undefined}
+        className="h-11 md:h-9"
+        autoComplete="off"
+        disabled={disabled}
+      />
+      {err("notes") && (
+        <FieldError id={`${id("notes")}-error`} className="text-xs">
+          {err("notes")}
+        </FieldError>
+      )}
+    </div>
+  );
+
+  if (!open) {
+    return (
+      <div className={cn("grid gap-3", className)} data-suggest={suggest ? "on" : "off"}>
+        <div className="grid gap-2">
+          <p className="text-sm leading-snug font-medium" id={`${idPrefix}-label`}>
+            {label}
+          </p>
+          <div className="rounded-lg border bg-muted/30 px-3 py-2.5 text-sm" role="group" aria-labelledby={`${idPrefix}-label`}>
+            <AddressSummary
+              parts={value}
+              showNotes={false}
+              action={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="-my-1 -mr-2 h-11 shrink-0 text-brand hover:text-brand md:h-8"
+                  aria-expanded={false}
+                  aria-label={`Modifica ${label.toLowerCase()}`}
+                  disabled={disabled}
+                  onClick={() => {
+                    setEditing(true);
+                    requestAnimationFrame(() => streetRef.current?.focus());
+                  }}
+                >
+                  <Pencil aria-hidden />
+                  Modifica
+                </Button>
+              }
+            />
+          </div>
+        </div>
+        {notesField}
+      </div>
+    );
+  }
+
+  return (
+    <fieldset
+      className={cn("relative min-w-0 space-y-3", className)}
+      aria-describedby={!empty ? badgeId : undefined}
+      disabled={disabled}
+      data-suggest={suggest ? "on" : "off"}
+    >
+      <legend className="flex min-h-6 items-center pr-36 text-sm leading-snug font-medium">{label}</legend>
+      {!empty && <AddressSourceBadge id={badgeId} state={addressState(value)} className="absolute top-0 right-0 m-0!" />}
+      {legacy && (
+        <div className="flex gap-2 rounded-lg border border-amber-500/30 bg-amber-500/8 px-3 py-2 text-sm">
+          <Info className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden />
+          <p className="min-w-0 break-words">
+            <span className="font-medium">Da completare:</span> «{legacy}». Compila i campi qui sotto per poter spedire.
+          </p>
+        </div>
+      )}
+      <div className="grid grid-cols-12 gap-x-3 gap-y-3">
+        {text("street", "Via", "col-span-8 md:col-span-9", { placeholder: "Via e nome", enterKeyHint: "next" })}
+        <div className="col-span-4 grid min-w-0 content-start gap-1.5 md:col-span-3" data-invalid={!!numberErr || undefined}>
+          <Label htmlFor={id("number")} className="text-xs font-normal text-muted-foreground">
+            Civico
+          </Label>
+          <Input
+            id={id("number")}
+            value={numberText(value)}
+            onChange={(e) => onNumberChange(e.target.value)}
+            onBlur={() => validateOnBlur(value.kmNumber ? "kmNumber" : "number")}
+            placeholder="47"
+            aria-invalid={!!numberErr || undefined}
+            aria-describedby={numberErr ? `${id("number")}-error` : undefined}
+            className="h-11 md:h-9"
+            autoComplete="off"
+            enterKeyHint="next"
+          />
+          {numberErr && (
+            <FieldError id={`${id("number")}-error`} className="text-xs">
+              {numberErr}
+            </FieldError>
+          )}
+        </div>
+        {text("postalCode", "CAP", "col-span-4 md:col-span-3", { inputMode: "numeric", placeholder: "44121", enterKeyHint: "next" })}
+        {text("city", "Città", "col-span-5 md:col-span-4", { enterKeyHint: "next" })}
+        {text(
+          "province",
+          <>
+            <span aria-hidden>Prov.</span>
+            <span className="sr-only">Provincia</span>
+          </>,
+          "col-span-3 md:col-span-2",
+          { placeholder: "FE", autoCapitalize: "characters", onBlur: onProvinceBlur, className: "h-11 uppercase placeholder:normal-case md:h-9" },
+        )}
+        <div className="col-span-12 grid min-w-0 content-start gap-1.5 md:col-span-3">
+          <Label htmlFor={id("country")} className="text-xs font-normal text-muted-foreground">
+            Nazione
+          </Label>
+          <Select value={value.country || "IT"} onValueChange={(c) => set({ country: c })} disabled={disabled}>
+            <SelectTrigger id={id("country")} className="h-11! w-full min-w-0 md:h-9!">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {countries.map((c) => (
+                <SelectItem key={c} value={c}>
+                  {countryLabel(c)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {err("country") && <FieldError className="text-xs">{err("country")}</FieldError>}
+        </div>
+      </div>
+      {notesField}
+    </fieldset>
+  );
+}

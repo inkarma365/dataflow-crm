@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
 import { assignmentRule, customer as customerTable, job, jobAssignee, note, user } from "@/db/schema";
+import { emptyAddressParts } from "@/domain/address";
 import { customerFormPayload } from "@/domain/customer-form";
 import { describeJobChanges } from "@/domain/job-changes";
 import { createCustomer, customerFormInput, updateCustomer } from "@/server/customers";
@@ -340,7 +341,7 @@ describe("customer form: privacy sent only when changed (fix M-4)", () => {
 });
 
 describe("customer dialog payload (fix N-2)", () => {
-  const form = { kind: "privato" as const, name: "Mario Rossi", companyName: "ACME", taxCode: "", phone: "333 1234567", email: "", address: "", notes: "", privacyAccepted: false };
+  const form = { kind: "privato" as const, name: "Mario Rossi", companyName: "ACME", taxCode: "", phone: "333 1234567", email: "", address: "", addressParts: emptyAddressParts(), notes: "", privacyAccepted: false };
 
   it("compares the checkbox with the value captured when the dialog opened, not with fresher data", () => {
     // opened without consent, untouched: nothing sent even if the customer signed meanwhile
