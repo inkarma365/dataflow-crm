@@ -203,6 +203,11 @@ function locality(body: Json) {
   const search = String(body.search ?? "").trim();
   const cap = String(body.postal_code ?? "").trim();
   if (!search || search.toUpperCase() === "NONSERVITA") return ok({ items: [] });
+  // the CAP as search lists its localities (live: 44029 → Lido degli Estensi, Lido di Spina, Porto Garibaldi)
+  if (/^\d{5}$/.test(search)) {
+    const names = search === "44029" ? ["LIDO DEGLI ESTENSI", "LIDO DI SPINA", "PORTO GARIBALDI"] : search === "00000" ? [] : ["FERRARA"];
+    return ok({ items: names.map((n, i) => ({ cap: search, postal_code: search, locality: n, StateOrProvinceCode: CAP_PROVINCE[search.slice(0, 2)] ?? "FE", iso_code: "it", locality_id: String(i + 1) })) });
+  }
   const province = CAP_PROVINCE[cap.slice(0, 2)] ?? "FE";
   return ok({
     items: [{ cap: cap || "44121", postal_code: cap || "44121", locality: search.toUpperCase(), StateOrProvinceCode: province, iso_code: String(body.iso_code ?? "it").toLowerCase(), locality_id: "1" }],

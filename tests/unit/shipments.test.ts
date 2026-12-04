@@ -19,6 +19,8 @@ import { getSettings, updateSettings } from "@/server/settings";
 import {
   BILLING_MISSING,
   BUY_UNCERTAIN,
+  LOCALITY_MISMATCH,
+  PICKUP_EXPIRED_BEFORE_BUY,
   PICKUP_GONE_NO_SERVICE,
   REBOOK_FAILED,
   cancelShipment,
@@ -175,8 +177,18 @@ describe("quotes", () => {
     const s = setup({}, { address: { ...CUSTOMER_ADDRESS, city: "NONSERVITA" } });
     const e = await quoteShipment(s.db, { jobId: s.job.id, direction: "ritiro", parcels: draft(s).parcels }, s.deps).catch((x) => x);
     expect(e).toBeInstanceOf(ShipmentAddressError);
-    expect(e.message).toBe("CAP e città del cliente non corrispondono, o la località non è servita. Controllali.");
+    expect(e.message).toBe("CAP e città del cliente non corrispondono. Per il CAP 00184 il corriere conosce: Ferrara. Correggi la città.");
     expect(s.paccofacile.calls.quote).toBe(0);
+  });
+
+  it("CAP of a frazione with the comune as city → the CAP's localities in the message", async () => {
+    const s = setup({}, { address: { ...CUSTOMER_ADDRESS, city: "NONSERVITA", postalCode: "44029" } });
+    const e = await quoteShipment(s.db, { jobId: s.job.id, direction: "ritiro", parcels: draft(s).parcels }, s.deps).catch((x) => x);
+    expect(e.message).toBe("CAP e città del cliente non corrispondono. Per il CAP 44029 il corriere conosce: Lido degli Estensi, Lido di Spina, Porto Garibaldi. Correggi la città.");
+    expect(e.fields.customer.city).toBe("Per il CAP 44029: Lido degli Estensi, Lido di Spina, Porto Garibaldi.");
+    const s2 = setup({}, { address: { ...CUSTOMER_ADDRESS, city: "NONSERVITA", postalCode: "00000" } });
+    const e2 = await quoteShipment(s2.db, { jobId: s2.job.id, direction: "ritiro", parcels: draft(s2).parcels }, s2.deps).catch((x) => x);
+    expect(e2.message).toBe(LOCALITY_MISMATCH);
   });
 
   it("quotePreview needs no job: localities and parcels only, to the lab by default", async () => {
@@ -754,6 +766,14 @@ describe("open points: expired pickup day and the way out of errore", () => {
     expect(t.s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
   });
 
+  it("rebooking: the carrier keeps the price but offers no pickup day → bozza, nothing saved or paid", async () => {
+    const t = await expired();
+    t.second(change108({ pickupDate: null, pickupRange: null }));
+    await expect(t.pay()).rejects.toThrow(PICKUP_GONE_NO_SERVICE);
+    expect(row(t.s, t.id)).toMatchObject({ status: "bozza", pfShipmentId: null });
+    expect(t.s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
+  });
+
   it("rebooking: the carrier disappears on the second quote → bozza with the reason, and 'Paga' repeats it", async () => {
     const t = await expired();
     t.second((q) => ({ ...q, services: q.services.filter((x) => x.serviceId !== 108) }));
@@ -970,5 +990,25 @@ describe("review regressions", () => {
       expect(s.paccofacile.calls.save).toBe(0);
       expect(row(s, d.id).status).toBe("bozza");
     }
+  });
+
+  it("the pickup day passes between save and buy → nothing paid, the next 'Paga' rebooks", async () => {
+    const s = setup();
+    const d = draft(s);
+    const base = s.deps.shipping(s.db)!;
+    const deps = {
+      ...s.deps,
+      shipping: () => ({
+        ...base,
+        save: async (body: Parameters<typeof base.save>[0]) => {
+          const r = await base.save(body);
+          s.advance(2 * 24 * 60 * 60_000);
+          return r;
+        },
+      }),
+    } as Deps;
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", deps)).rejects.toThrow(PICKUP_EXPIRED_BEFORE_BUY);
+    expect(row(s, d.id).status).toBe("creata");
+    expect(s.paccofacile.calls.buy ?? 0).toBe(0);
   });
 });

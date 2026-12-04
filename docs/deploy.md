@@ -448,7 +448,12 @@ istanza** (come fa `ecosystem.config.cjs`).
 Facoltativo. Con `GOOGLE_PLACES_API_KEY` il campo «Via» suggerisce gli indirizzi italiani; senza,
 si scrivono a mano e nulla viene inviato a Google. Le richieste partono solo dal server
 (`/api/places/*`, riservate agli utenti collegati, al massimo 30 ogni 10 secondi per utente): la
-chiave non arriva mai al browser.
+chiave non arriva mai al browser. Sono richieste `POST` con il testo nel corpo JSON, quindi gli
+indirizzi digitati non finiscono nell'access log di nginx (che registra solo l'URL).
+
+Se CAP e città non corrispondono per Paccofacile (succede con le frazioni: Google dà il comune,
+Paccofacile vuole a volte la frazione, per esempio Porto Garibaldi 44029 e non Comacchio), il
+messaggio elenca le località che Paccofacile conosce per quel CAP: basta correggere la città.
 
 Nella console Google Cloud:
 

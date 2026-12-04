@@ -124,6 +124,7 @@ export function StreetCombobox({
     close();
     if (!item) {
       manual.current = true;
+      suggest.reset?.();
       return;
     }
     const controller = new AbortController();

@@ -11,6 +11,8 @@ import type { AddressSuggestion } from "./street-combobox";
 export type AddressSuggestProvider = {
   search: (query: string, signal: AbortSignal) => Promise<AddressSuggestion[]>;
   resolve: (s: AddressSuggestion, signal: AbortSignal) => Promise<AddressParts>;
+  /** The search was abandoned ("Inserisci a mano"): the next one starts a new Google session. */
+  reset?: () => void;
 };
 
 /** The server has no Places key: the field stays manual, silently. */
@@ -23,10 +25,14 @@ export function PlacesEnabledProvider({ enabled, children }: { enabled: boolean;
   return <Enabled.Provider value={enabled}>{children}</Enabled.Provider>;
 }
 
+/** Google ends an autocomplete session after a few minutes: a token older than this is not reused. */
+const SESSION_TTL_MS = 2 * 60_000;
+
 const newToken = () => globalThis.crypto?.randomUUID?.() ?? `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
 
-async function get<T>(url: string, signal: AbortSignal): Promise<T> {
-  const res = await fetch(url, { signal, headers: { Accept: "application/json" } });
+/** POST with a JSON body: the typed address never goes in a URL (access logs keep URLs). */
+async function post<T>(url: string, body: Record<string, string>, signal: AbortSignal): Promise<T> {
+  const res = await fetch(url, { method: "POST", signal, headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (res.status === 503) throw new SuggestDisabledError();
   if (!res.ok) throw new Error(`places ${res.status}`);
   return (await res.json()) as T;
@@ -36,18 +42,25 @@ async function get<T>(url: string, signal: AbortSignal): Promise<T> {
  * Client of `/api/places/*`. One session token covers a search and the pick that ends it (billed as
  * one session by Google); the next search gets a new one.
  */
-export function createPlacesSuggest(): AddressSuggestProvider {
+export function createPlacesSuggest(now: () => number = Date.now): AddressSuggestProvider {
   let token: string | null = null;
+  let startedAt = 0;
   return {
     async search(query, signal) {
-      token ??= newToken();
-      const q = new URLSearchParams({ q: query.slice(0, 120), s: token });
-      return (await get<{ suggestions: AddressSuggestion[] }>(`/api/places/autocomplete?${q}`, signal)).suggestions;
+      // an old session (abandoned search) would be billed request by request: start a new one
+      if (!token || now() - startedAt > SESSION_TTL_MS) {
+        token = newToken();
+        startedAt = now();
+      }
+      return (await post<{ suggestions: AddressSuggestion[] }>("/api/places/autocomplete", { q: query.slice(0, 120), s: token }, signal)).suggestions;
+    },
+    reset() {
+      token = null;
     },
     async resolve(suggestion, signal) {
-      const q = new URLSearchParams({ id: suggestion.id, s: token ?? newToken() });
+      const s = token ?? newToken();
       token = null;
-      return (await get<{ address: AddressParts }>(`/api/places/details?${q}`, signal)).address;
+      return (await post<{ address: AddressParts }>("/api/places/details", { id: suggestion.id, s }, signal)).address;
     },
   };
 }

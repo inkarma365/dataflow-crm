@@ -116,7 +116,8 @@ test("courier intake: request the pickup, pick the carrier, pay, track it", asyn
   await expect(panel).toContainText("Ritiro:");
   await expect(panel).toContainText("GLS");
   await expect(panel.getByRole("link", { name: /Segui la spedizione/ })).toHaveAttribute("href", /gls-group\.com/);
-  await expect(panel).not.toContainText("Via Roma");
-  await expect(panel).not.toContainText("6,79");
+  // nowhere on the page: not the address, not what the lab paid
+  await expect(customer.locator("body")).not.toContainText("Via Roma");
+  await expect(customer.locator("body")).not.toContainText("6,79");
   await customer.close();
 });

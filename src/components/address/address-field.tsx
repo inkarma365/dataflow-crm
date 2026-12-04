@@ -1,7 +1,7 @@
 "use client";
 
 import { Info, Pencil } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -93,6 +93,11 @@ export function AddressField({
   const badgeId = `${idPrefix}-badge`;
   const countries = useMemo(() => (COUNTRIES.includes(value.country) ? COUNTRIES : [value.country, ...COUNTRIES]), [value.country]);
 
+  const latest = useRef(value);
+  useEffect(() => {
+    latest.current = value;
+  });
+
   function set(patch: Partial<AddressParts>) {
     const next = { ...value, ...patch };
     if (value.source === "google" && LOCATING_KEYS.some((k) => k in patch && patch[k] !== value[k])) {
@@ -105,7 +110,9 @@ export function AddressField({
 
   /** A suggestion was picked: its fields replace the address, the courier notes stay. */
   function pick(found: AddressParts) {
-    const next = { ...found, intercom: value.intercom, notes: value.notes };
+    // the details answer may arrive after the operator typed in the notes: keep the latest ones
+    const now = latest.current;
+    const next = { ...found, intercom: now.intercom, notes: now.notes };
     onChange(next);
     const missing = missingParts(next);
     const invalid = addressFieldErrors(next);

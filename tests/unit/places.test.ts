@@ -3,6 +3,7 @@ import { addressState } from "@/components/address/address-summary";
 import { addressFieldErrors } from "@/domain/address";
 import { missingParts, placeToAddress, type PlaceComponent } from "@/domain/places-mapping";
 import { answersUnauthorizedJson, isPublicPath } from "@/lib/public-paths";
+import { bodyParams } from "@/server/places-route";
 import {
   AUTOCOMPLETE_FIELD_MASK,
   autocompleteRequest,
@@ -133,10 +134,17 @@ describe("/api/places requests", () => {
     log.mockRestore();
   });
 
+  it("reads the text from a small JSON body, never from the URL", async () => {
+    const post = (body: string, url = "http://x/api/places/autocomplete") => new Request(url, { method: "POST", body });
+    expect(Object.fromEntries((await bodyParams(post(JSON.stringify({ q: "via roma", s: TOKEN, x: "y", id: 3 }))))!)).toEqual({ q: "via roma", s: TOKEN });
+    expect(Object.fromEntries((await bodyParams(post("{}", "http://x/api/places/autocomplete?q=via+roma")))!)).toEqual({});
+    for (const bad of ["", "nope", "[1]", "null", JSON.stringify({ q: "a".repeat(3000) })]) expect(await bodyParams(post(bad))).toBeNull();
+  });
+
   it("is not public, and without a session the proxy answers 401 JSON", () => {
     for (const path of ["/api/places/autocomplete", "/api/places/details"]) {
       expect(isPublicPath(path)).toBe(false);
-      expect(answersUnauthorizedJson("GET", path)).toBe(true);
+      expect(answersUnauthorizedJson("POST", path)).toBe(true);
     }
   });
 });

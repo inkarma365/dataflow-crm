@@ -8,7 +8,7 @@ import { emptyAddressParts, validateForShipping, type AddressParts, type FieldEr
 import { SHIPPING_TEMPLATE_LABELS, type ShippingTemplateKey } from "@/domain/defaults";
 import { buildWhatsAppUrl } from "@/domain/phone";
 import { pickupNeedsCheck, pickupStillValid } from "@/domain/pickup-dates";
-import { romeToUtc } from "@/domain/rome-time";
+import { romeDateKey, romeToUtc } from "@/domain/rome-time";
 import {
   buildQuoteBody,
   buildSaveBody,
@@ -329,7 +329,11 @@ function assertParties(customerP: ShipmentParty, lab: ShipmentParty, direction: 
 /**
  * `locality/validation` on the customer's CAP and city (Italy). Verified live on 2026-12-04: a CAP
  * that does not belong to the city (e.g. Comacchio + 44029, Porto Garibaldi's CAP) gives no items,
- * so no result mostly means "CAP and city do not match". The province code returned by Paccofacile
+ * so no result mostly means "CAP and city do not match". Neither Google field is always right: a
+ * frazione with its own CAP passes only by its name (Porto Garibaldi 44029, not Comacchio), another
+ * only by the comune (Roma 00121, not Ostia). So on no result the CAP alone is searched (verified:
+ * `search` = the CAP lists its localities) and the names go in the message for the operator to pick.
+ * The province code returned by Paccofacile
  * replaces ours: it uses mixed Sardinian codes (Olbia SS, Carbonia SU, Sanluri VS), while the quote
  * ignores the province altogether.
  */
@@ -337,12 +341,37 @@ async function checkLocality(client: PaccofacileClient, party: ShipmentParty): P
   if ((party.country || "IT").toUpperCase() !== "IT") return party;
   const items = await client.validateLocality({ isoCode: "IT", search: party.city.trim(), postalCode: party.postalCode.trim() });
   if (items.length === 0) {
-    throw new ShipmentAddressError("CAP e città del cliente non corrispondono, o la località non è servita. Controllali.", {
+    const names = await localitiesOfCap(client, party.postalCode.trim());
+    if (names.length > 0) {
+      throw new ShipmentAddressError(`CAP e città del cliente non corrispondono. Per il CAP ${party.postalCode.trim()} il corriere conosce: ${names.join(", ")}. Correggi la città.`, {
+        customer: { city: `Per il CAP ${party.postalCode.trim()}: ${names.join(", ")}.` },
+      });
+    }
+    throw new ShipmentAddressError(LOCALITY_MISMATCH, {
       customer: { postalCode: "Controlla il CAP.", city: "Controlla la città." },
     });
   }
   const match = items.find((i) => i.postalCode === party.postalCode.trim()) ?? items[0];
   return /^[A-Z]{2}$/.test(match.province) ? { ...party, province: match.province } : party;
+}
+
+export const LOCALITY_MISMATCH = "CAP e città del cliente non corrispondono, o la località non è servita. Controllali.";
+
+/** The localities Paccofacile knows for a CAP, for the message only: a failure gives none. */
+async function localitiesOfCap(client: PaccofacileClient, cap: string): Promise<string[]> {
+  if (!/^\d{5}$/.test(cap)) return [];
+  const items = await client.validateLocality({ isoCode: "IT", search: cap, postalCode: cap }).catch(() => []);
+  const names = items.filter((i) => i.postalCode === cap).map((i) => titleCase(i.city));
+  return [...new Set(names)].slice(0, 8);
+}
+
+/** "LIDO DEGLI ESTENSI" → "Lido degli Estensi": articles and prepositions stay lower case. */
+function titleCase(s: string): string {
+  const small = new Set(["di", "del", "dei", "degli", "della", "delle", "dello", "da", "in", "al", "allo", "alla", "sul", "sulla", "e", "d", "l", "nell", "dell", "all", "sull"]);
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/\p{L}+/gu, (w, at: number) => (at > 0 && small.has(w) ? w : w[0].toUpperCase() + w.slice(1)));
 }
 
 /** `buy` billing from the settings; mandatory in live (no silent default on money), sandbox falls back to ricevuta/mensile. */
@@ -764,6 +793,8 @@ async function saveAndBuy(
     if (!service) throw new UserError("Il corriere scelto non è più disponibile per questa spedizione: scegline un altro.");
     const cost = service.priceTotalCents;
     const first = service.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? ("AM" as const) } : null;
+    // rebooking needs a confirmed day from the fresh quote: without one the accepted day is unchecked
+    if (ctx.rebook && !first) return abandonExpired(db, s, byUserId, deps);
     if (v.pickupDate && !first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, null, deps.now())) {
       throw new UserError("La data di ritiro scelta è passata: scegline un'altra.");
     }
@@ -901,6 +932,8 @@ export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: strin
     return payLocked(db, s, client, billing, byUserId, deps, notify, false);
   });
 }
+
+export const PICKUP_EXPIRED_BEFORE_BUY = "La data di ritiro è passata mentre prenotavo: niente è stato pagato. Premi di nuovo «Paga» per scegliere la nuova data.";
 
 export const PICKUP_GONE_NO_SERVICE = "La data di ritiro è passata e il corriere scelto non è più disponibile: scegli di nuovo il corriere.";
 export const REBOOK_FAILED = "La data di ritiro è passata e non ho pagato nulla.";
@@ -1060,6 +1093,8 @@ async function buyLocked(
     if (cur.status !== "creata" || !cur.pfShipmentId || cur.buyStartedAt) throw new UserError(SHIPMENT_BUSY);
     // the job may have been closed while `save` was running: never pay for a closed job
     if (isTerminal(loadJob(tx, cur.jobId).status)) throw new UserError(JOB_CLOSED);
+    // the day may have passed (midnight in Rome) during `credit` / `save`: "Paga" will re-quote it
+    if (cur.pickupDate && cur.pickupDate < romeDateKey(now)) throw new UserError(PICKUP_EXPIRED_BEFORE_BUY);
     return update(tx, saved.id, { buyStartedAt: now, lastError: null, updatedAt: now });
   });
   try {
