@@ -8,6 +8,7 @@ export const MESSAGE_VARS = [
   { key: "link", label: "Link alla pagina di stato" },
   { key: "azienda", label: "Nome dell'azienda" },
   { key: "importo", label: "Importo del preventivo" },
+  { key: "spedizione", label: "Quota di spedizione nel preventivo (vuota se non c'è)" },
   { key: "stato", label: "Stato della pratica" },
   { key: "preventivo", label: "Descrizione del preventivo" },
   { key: "corriere", label: "Corriere della spedizione" },

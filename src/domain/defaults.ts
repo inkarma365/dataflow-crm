@@ -129,8 +129,8 @@ const TEMPLATES: Record<Status, StatusTemplate> = {
   preventivo_inviato: tpl(
     true,
     "Preventivo per il suo {{dispositivo}} — pratica {{codice}}",
-    "abbiamo completato la diagnosi del suo {{dispositivo}} (pratica {{codice}}) e preparato il preventivo: {{importo}}.\n\nPuò consultare il dettaglio e approvare o rifiutare direttamente da qui: {{link}}\n\nNon procederemo con l'intervento fino alla sua risposta. Per qualsiasi dubbio siamo a disposizione.",
-    "Buongiorno {{cliente}}, il preventivo per il suo {{dispositivo}} (pratica {{codice}}) è di {{importo}}. Può approvarlo o rifiutarlo qui: {{link}} — {{azienda}}",
+    "abbiamo completato la diagnosi del suo {{dispositivo}} (pratica {{codice}}) e preparato il preventivo: {{importo}}{{spedizione}}.\n\nPuò consultare il dettaglio e approvare o rifiutare direttamente da qui: {{link}}\n\nNon procederemo con l'intervento fino alla sua risposta. Per qualsiasi dubbio siamo a disposizione.",
+    "Buongiorno {{cliente}}, il preventivo per il suo {{dispositivo}} (pratica {{codice}}) è di {{importo}}{{spedizione}}. Può approvarlo o rifiutarlo qui: {{link}} — {{azienda}}",
   ),
   approvato: tpl(
     false,
@@ -242,7 +242,7 @@ export const DEFAULT_SETTINGS: Settings = {
   templates: TEMPLATES,
   quoteTemplate: {
     subject: "Preventivo pratica {{codice}} — {{azienda}}",
-    body: "Gentile {{cliente}},\n\nil preventivo per il suo {{dispositivo}} (pratica {{codice}}) è di {{importo}}.\n\nDettaglio dell'intervento:\n{{preventivo}}\n\nPuò approvarlo o rifiutarlo da questo link: {{link}}\n\nNon procederemo con l'intervento senza la sua approvazione. Per qualsiasi chiarimento siamo a disposizione." + SIGN,
+    body: "Gentile {{cliente}},\n\nil preventivo per il suo {{dispositivo}} (pratica {{codice}}) è di {{importo}}{{spedizione}}.\n\nDettaglio dell'intervento:\n{{preventivo}}\n\nPuò approvarlo o rifiutarlo da questo link: {{link}}\n\nNon procederemo con l'intervento senza la sua approvazione. Per qualsiasi chiarimento siamo a disposizione." + SIGN,
   },
   staleDays: 7,
   custodyDays: 90,

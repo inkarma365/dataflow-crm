@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, ChevronDown, Copy, ExternalLink, Loader2, MoreHorizontal, Plus, Printer } from "lucide-react";
+import { AlertTriangle, ChevronDown, Copy, ExternalLink, Loader2, MoreHorizontal, Plus, Printer, ReceiptText } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -10,6 +10,8 @@ import {
   payShipmentAction,
   resolveShipmentErrorAction,
 } from "@/app/(app)/pratiche/[id]/actions";
+import { QuoteDialog } from "@/components/job/quote-card";
+import type { QuoteShippingSource } from "@/components/job/quote-shipping-rows";
 import { LabelStatus } from "@/components/shipping/label-status";
 import { PACCOFACILE_TOPUP_URL } from "@/components/shipping/credit-indicator";
 import { useShipmentSheetRequests } from "@/components/shipping/open-sheet";
@@ -49,8 +51,11 @@ import {
   type PricingMode,
   type ShipmentDirection,
 } from "@/domain/shipping";
+import { quotedReturnCents, shipmentQuoteState, type ShipmentQuoteState } from "@/domain/quote-shipping";
+import type { Status } from "@/domain/status";
 import { formatDate, formatEuro } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import type { JobQuote } from "@/server/job-page";
 import type { PickupProposal, ShipmentView } from "@/server/shipments";
 
 const PAID = new Set(["pagata", "etichetta_pronta", "consegnata"]);
@@ -81,7 +86,7 @@ const RESOLUTION: Record<ErrorResolution, { label: string; title: string; text: 
 
 export type ShipmentsCardProps = {
   jobId: string;
-  jobStatus: string;
+  jobStatus: Status;
   /** "corriere" shows the pickup empty state. */
   intakeMode: string;
   dataRecovery: boolean;
@@ -94,6 +99,10 @@ export type ShipmentsCardProps = {
   defaultPricing: Record<ShipmentDirection, PricingMode>;
   /** `?spedizione=ritiro|ritorno`: open the sheet once, then drop the parameter. */
   openOnLoad: ShipmentDirection | null;
+  /** The current quote and its shipping rows, for "Aggiungi al preventivo" / "Già nel preventivo". */
+  quote: JobQuote | null;
+  quoteShipping: QuoteShippingSource | null;
+  customerEmail: string | null;
 };
 
 /**
@@ -108,6 +117,9 @@ export function ShipmentsCard(props: ShipmentsCardProps) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [sheet, setSheet] = useState<{ direction: ShipmentDirection; fromUrl: boolean } | null>(null);
   const [live, setLive] = useState("");
+  /** Shipment being added to the quote (the quote dialog is open). */
+  const [adding, setAdding] = useState<string | null>(null);
+  const quoteLines = props.quote?.shippingLines ?? [];
 
   const canCreate = configured && !closed;
   const open = useCallback(
@@ -129,6 +141,7 @@ export function ShipmentsCard(props: ShipmentsCardProps) {
   }, [props.openOnLoad, open, router]);
 
   const draftFor = (d: ShipmentDirection) => shipments.find((s) => s.direction === d && s.status === "bozza") ?? null;
+  const quoteStateOf = (s: ShipmentView) => shipmentQuoteState(s.id, shipments, quoteLines, closed);
   const arrivedId = arrivedProposal(props.jobStatus, shipments);
   const onLabelReady = useCallback(() => {
     setLive("Etichetta pronta.");
@@ -185,9 +198,9 @@ export function ShipmentsCard(props: ShipmentsCardProps) {
             {shipments.map((s) => (
               <li key={s.id} className="py-4 first:pt-0 last:pb-0">
                 {s.status === "consegnata" || s.status === "annullata" ? (
-                  <ConcludedItem s={s} {...props} onComplete={() => open(s.direction)} onLabelReady={onLabelReady} arrived={false} />
+                  <ConcludedItem s={s} {...props} onComplete={() => open(s.direction)} onLabelReady={onLabelReady} arrived={false} quoteState={quoteStateOf(s)} onAddToQuote={() => setAdding(s.id)} />
                 ) : (
-                  <ShipmentItem s={s} {...props} onComplete={() => open(s.direction)} onLabelReady={onLabelReady} arrived={arrivedId === s.id} />
+                  <ShipmentItem s={s} {...props} onComplete={() => open(s.direction)} onLabelReady={onLabelReady} arrived={arrivedId === s.id} quoteState={quoteStateOf(s)} onAddToQuote={() => setAdding(s.id)} />
                 )}
               </li>
             ))}
@@ -208,14 +221,32 @@ export function ShipmentsCard(props: ShipmentsCardProps) {
           defaultPricing={props.defaultPricing[sheet.direction]}
           dataRecovery={props.dataRecovery}
           canEmail={props.canEmail}
+          quotedCents={sheet.direction === "ritorno" ? quotedReturnCents(shipments, quoteLines, draftFor("ritorno")?.id ?? null) : null}
           returnFocus={sheet.fromUrl ? () => titleRef.current?.focus() : undefined}
         />
       )}
+      <QuoteDialog
+        open={adding !== null}
+        onOpenChange={(o) => !o && setAdding(null)}
+        jobId={jobId}
+        status={props.jobStatus}
+        current={props.quote}
+        customerEmail={props.customerEmail}
+        shipping={props.quoteShipping}
+        preselect={adding}
+      />
     </Card>
   );
 }
 
-type ItemProps = ShipmentsCardProps & { s: ShipmentView; onComplete: () => void; onLabelReady: () => void; arrived: boolean };
+type ItemProps = ShipmentsCardProps & {
+  s: ShipmentView;
+  onComplete: () => void;
+  onLabelReady: () => void;
+  arrived: boolean;
+  quoteState: ShipmentQuoteState;
+  onAddToQuote: () => void;
+};
 
 /** Delivered or cancelled: one line (mini route, type, status) that expands with a tap. */
 function ConcludedItem(p: ItemProps) {
@@ -250,7 +281,7 @@ function costText(s: ShipmentView): string | null {
   return `Costo ${formatEuro(s.costCents)}, al cliente ${customer}`;
 }
 
-function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, hideHeader }: ItemProps & { hideHeader?: boolean }) {
+function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, quoteState, onAddToQuote, hideHeader }: ItemProps & { hideHeader?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [requote, setRequote] = useState<PickupProposal | null>(null);
@@ -463,6 +494,18 @@ function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, 
       </div>
 
       {cost && <p className="text-xs text-muted-foreground tabular-nums">{cost}</p>}
+      {quoteState?.kind === "inclusa" && (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+          <ReceiptText className="size-3.5 shrink-0" aria-hidden />
+          Già nel preventivo: {formatEuro(quoteState.cents)}
+        </p>
+      )}
+      {quoteState?.kind === "aggiungibile" && (
+        <Button type="button" variant="outline" className="h-11 justify-self-start md:h-8" onClick={onAddToQuote}>
+          <ReceiptText aria-hidden />
+          Aggiungi al preventivo
+        </Button>
+      )}
 
       {/* "Paga" when the saved pickup day is gone: confirm the new day and price before paying */}
       <AlertDialog open={requote !== null} onOpenChange={(o) => !o && setRequote(null)}>

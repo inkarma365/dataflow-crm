@@ -58,3 +58,9 @@ export type ShippingSettings = {
   defaultPricing: Record<ShipmentDirection, PricingMode>;
   billing: ShippingBilling;
 };
+
+/**
+ * A shipment's share of the quote total ("di cui spedizione"). `shipmentId` null: the estimate of a
+ * return not requested yet ("Spedizione al cliente (stima)").
+ */
+export type QuoteShippingLine = { shipmentId: string | null; direction: ShipmentDirection; cents: number };

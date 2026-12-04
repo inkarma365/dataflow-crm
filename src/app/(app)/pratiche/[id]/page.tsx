@@ -11,6 +11,7 @@ import { LinkedJobs } from "@/components/job/linked-jobs";
 import { NoteComposer } from "@/components/job/notes";
 import { PhotosCard } from "@/components/job/photos";
 import { QuoteCard } from "@/components/job/quote-card";
+import type { QuoteShippingSource } from "@/components/job/quote-shipping-rows";
 import { SecretReveal } from "@/components/job/secret-reveal";
 import { ShipmentsCard } from "@/components/job/shipments-card";
 import { SignatureCard } from "@/components/job/signature-card";
@@ -124,6 +125,22 @@ export default async function PraticaPage({
   const fromDevices = parcelsForJob(data.devices, shipping.parcelPresets);
   const pickupParcels = data.shipments.find((s) => s.direction === "ritiro" && s.status !== "annullata")?.parcels;
   const openShipment = SHIPMENT_DIRECTIONS.find((d) => d === spedizione) ?? null;
+  // shipping rows of the quote dialog (UX §6.2): only prices charged to the customer reach the client
+  const quoteShipping: QuoteShippingSource | null =
+    shippingConfigured || data.shipments.length > 0
+      ? {
+          shipments: data.shipments.map((s) => ({
+            id: s.id,
+            direction: s.direction,
+            status: s.status,
+            carrier: s.carrier,
+            customerPriceCents: s.customerPriceCents,
+          })),
+          byCourier: returnsByCourier(job.intakeMode, data.shipments),
+          canEstimate: shippingConfigured && !closed,
+          estimateMode: shipping.defaultPricing.ritorno,
+        }
+      : null;
 
   return (
     <JobEventsProvider
@@ -132,7 +149,11 @@ export default async function PraticaPage({
       users={data.users}
       meId={me.id}
     >
-      <JobHeader data={data} returnByCourier={shippingConfigured && returnsByCourier(job.intakeMode, data.shipments)} />
+      <JobHeader
+        data={data}
+        returnByCourier={shippingConfigured && returnsByCourier(job.intakeMode, data.shipments)}
+        quoteShipping={quoteShipping}
+      />
       <PrintPrompt
         jobId={job.id}
         code={job.code}
@@ -157,6 +178,7 @@ export default async function PraticaPage({
             quote={data.quote}
             emailEnabled={data.emailEnabled}
             customerEmail={data.customer.email}
+            shipping={quoteShipping}
           />
 
           {(shippingConfigured || data.shipments.length > 0) && (
@@ -172,6 +194,9 @@ export default async function PraticaPage({
               defaultParcels={{ ritiro: fromDevices, ritorno: pickupParcels?.length ? pickupParcels : fromDevices } satisfies Record<ShipmentDirection, unknown>}
               defaultPricing={{ ritiro: shipping.defaultPricing.ritiro, ritorno: shipping.defaultPricing.ritorno }}
               openOnLoad={openShipment}
+              quote={data.quote}
+              quoteShipping={quoteShipping}
+              customerEmail={data.customer.email}
             />
           )}
 

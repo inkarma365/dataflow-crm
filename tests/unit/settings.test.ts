@@ -136,6 +136,7 @@ describe("placeholders", () => {
       "link",
       "azienda",
       "importo",
+      "spedizione",
       "stato",
       "preventivo",
       "corriere",

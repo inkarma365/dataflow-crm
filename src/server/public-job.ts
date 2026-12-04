@@ -32,6 +32,8 @@ export type PublicJob = {
    */
   quote: {
     amountCents: number;
+    /** "di cui spedizione": what the customer pays for shipping, never costs; null without shipping. */
+    shippingCents: number | null;
     description: string;
     version: number;
     sentAt: Date | null;
@@ -74,6 +76,7 @@ export function loadPublicJob(db: Db, token: string): PublicJob | null {
     j.quoteVersion > 0 && j.quoteAmountCents != null && (canRespond || answered)
       ? {
           amountCents: j.quoteAmountCents,
+          shippingCents: j.quoteShippingCents || null,
           description: j.quoteDescription ?? "",
           version: j.quoteVersion,
           sentAt: j.quoteSentAt,

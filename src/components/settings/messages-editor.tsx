@@ -124,6 +124,7 @@ export function MessagesEditor({
     link: `${example.baseUrl}/s/esempio`,
     azienda: example.azienda,
     importo: "250,00 €",
+    spedizione: ", di cui spedizione 18,00 €",
     stato: isQuote ? labelOf("preventivo_inviato") : labelOf(item),
     preventivo: "Recupero completo dei dati e copia su disco esterno",
   };

@@ -46,6 +46,8 @@ export type ShipmentSheetProps = {
   dataRecovery: boolean;
   /** The customer has an email ("Invia email al cliente" for pickups). */
   canEmail: boolean;
+  /** What the quote already charges for this return ("Già nel preventivo"), or null. */
+  quotedCents?: number | null;
   /** Focus target after closing when the sheet opened by itself (redirect): the card title. */
   returnFocus?: () => void;
 };
@@ -109,6 +111,7 @@ function SheetBody({
   defaultPricing,
   dataRecovery,
   canEmail,
+  quotedCents = null,
   onOpenChange,
   titleRef,
   mobile,
@@ -117,10 +120,12 @@ function SheetBody({
   const id = useId();
   const [parcels, setParcels] = useState<Parcel[]>(() => (draft?.parcels.length ? draft.parcels : defaultParcels));
   const [insurance, setInsurance] = useState<InsuranceValue>(() => ({ enabled: !!draft?.insuranceCents, valueCents: draft?.insuranceCents ?? null }));
-  const [pricing, setPricing] = useState<PricingValue>(() => ({
-    mode: draft?.pricingMode ?? defaultPricing,
-    freeCents: draft?.pricingMode === "libero" ? draft.customerPriceCents : null,
-  }));
+  const [pricing, setPricing] = useState<PricingValue>(() =>
+    // the quote already settled the customer's price: the real cost becomes margin
+    quotedCents !== null
+      ? { mode: "libero", freeCents: quotedCents }
+      : { mode: draft?.pricingMode ?? defaultPricing, freeCents: draft?.pricingMode === "libero" ? draft.customerPriceCents : null },
+  );
   const [section, setSection] = useState<Section>(null);
   const [state, setState] = useState<QuoteState>({ kind: "loading" });
   const [serviceId, setServiceId] = useState<number | null>(draft?.serviceId ?? null);
@@ -355,7 +360,14 @@ function SheetBody({
             <ParcelEditor parcels={parcels} onChange={setParcels} />,
           )}
           {row("assicurazione", "Assicurazione", insuranceSummary(insurance), <InsuranceField value={insurance} onChange={setInsurance} coverage={coverage} dataRecovery={dataRecovery} />)}
-          {row("cliente", "Al cliente", pricingSummary(pricing, cost), <PricingPicker value={pricing} onChange={(v) => { setPricing(v); setPricingError(null); }} costCents={cost} error={pricingError} />)}
+          {quotedCents !== null ? (
+            <div className="flex min-h-11 items-center gap-3 py-2 text-sm">
+              <span className="w-24 shrink-0 text-muted-foreground">Al cliente</span>
+              <span className="min-w-0 flex-1 font-medium tabular-nums">Già nel preventivo: {formatEuro(quotedCents)}</span>
+            </div>
+          ) : (
+            row("cliente", "Al cliente", pricingSummary(pricing, cost), <PricingPicker value={pricing} onChange={(v) => { setPricing(v); setPricingError(null); }} costCents={cost} error={pricingError} />)
+          )}
         </div>
 
         <h3 id={listLabel} className="mb-2 text-sm font-medium">

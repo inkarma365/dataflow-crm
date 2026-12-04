@@ -4,6 +4,7 @@ import type { Db } from "@/db/client";
 import { customer, device, EMAIL_STATUSES, job, jobDevice, statusEvent } from "@/db/schema";
 import { deviceTypeLabel } from "@/domain/intake";
 import { buildWhatsAppUrl } from "@/domain/phone";
+import { quoteShippingText } from "@/domain/quote-shipping";
 import { isTerminal, STATUS_LABELS, STATUSES, type Status } from "@/domain/status";
 import { renderTemplate } from "@/domain/templates";
 import { formatEuro } from "@/lib/format";
@@ -19,7 +20,10 @@ type JobRow = typeof job.$inferSelect;
 
 /** Job columns a caller may write together with the status (quote data, see quote.ts). */
 export type JobStatusExtras = Partial<
-  Pick<typeof job.$inferInsert, "quoteAmountCents" | "quoteDescription" | "quoteVersion" | "quoteSentAt" | "quoteResponse">
+  Pick<
+    typeof job.$inferInsert,
+    "quoteAmountCents" | "quoteShippingCents" | "quoteShippingLines" | "quoteDescription" | "quoteVersion" | "quoteSentAt" | "quoteResponse"
+  >
 >;
 
 export type ChangeStatusInput = {
@@ -134,6 +138,8 @@ function buildContext(
       link: `${baseUrl.replace(/\/+$/, "")}/s/${j.publicToken}`,
       azienda: settings.company.name,
       importo: j.quoteAmountCents == null ? "" : formatEuro(j.quoteAmountCents),
+      /** ", di cui spedizione 18,00 €" after the amount, or nothing. */
+      spedizione: quoteShippingText(j.quoteShippingCents),
       /** The quote description (what the amount covers). */
       preventivo: j.quoteDescription ?? "",
       stato: STATUS_LABELS[j.status],

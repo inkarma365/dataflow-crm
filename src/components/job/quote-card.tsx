@@ -21,11 +21,13 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { centsToInput, parseEuro } from "@/domain/money";
+import { linesFromRows, quoteTotal, RETURN_ESTIMATE_KEY, shippingTotal } from "@/domain/quote-shipping";
 import { isTerminal, STATUS_LABELS, type Status } from "@/domain/status";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { formatDateTime, formatEuro, formatWhen } from "@/lib/format";
 import { HIT_44 } from "@/lib/utils";
 import type { JobQuote } from "@/server/job-page";
+import { QuoteShippingRows, useQuoteShipping, type QuoteShippingSource } from "./quote-shipping-rows";
 import { StatusBadge } from "./status-badge";
 import { showStatusToast } from "./status-toast";
 
@@ -58,9 +60,13 @@ function useOpenGeneration(open: boolean): number {
   return gen;
 }
 
+type CurrentQuote = Pick<JobQuote, "amountCents" | "shippingCents" | "shippingLines" | "description" | "version" | "response">;
+
 /**
  * Send or revise the quote: amount in euros (Italian comma, stored in cents) and description.
- * The only way to reach "Preventivo inviato" (also opened by the status menu).
+ * With shipments on the job the amount splits into "Intervento" plus one row per shipping charged
+ * to the customer, with the total below. The only way to reach "Preventivo inviato" (also opened
+ * by the status menu and by "Aggiungi al preventivo" of a shipment).
  */
 export function QuoteDialog({
   open,
@@ -69,24 +75,31 @@ export function QuoteDialog({
   status,
   current,
   customerEmail,
+  shipping = null,
+  preselect = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   jobId: string;
   status: Status;
-  current: Pick<JobQuote, "amountCents" | "description" | "version" | "response"> | null;
+  current: CurrentQuote | null;
   customerEmail: string | null;
+  shipping?: QuoteShippingSource | null;
+  /** Shipment to add: its row starts checked. */
+  preselect?: string | null;
 }) {
   const gen = useOpenGeneration(open);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
         <QuoteForm
           key={gen}
           jobId={jobId}
           status={status}
           current={current}
           customerEmail={customerEmail}
+          shipping={shipping}
+          preselect={preselect}
           onDone={() => onOpenChange(false)}
         />
       </DialogContent>
@@ -99,17 +112,28 @@ function QuoteForm({
   status,
   current,
   customerEmail,
+  shipping,
+  preselect,
   onDone,
 }: {
   jobId: string;
   status: Status;
-  current: Pick<JobQuote, "amountCents" | "description" | "version" | "response"> | null;
+  current: CurrentQuote | null;
   customerEmail: string | null;
+  shipping: QuoteShippingSource | null;
+  preselect: string | null;
   onDone: () => void;
 }) {
   const router = useRouter();
   const ids = { amount: useId(), description: useId(), error: useId() };
-  const [amount, setAmount] = useState(current ? centsToInput(current.amountCents) : "");
+  const ship = useQuoteShipping(jobId, shipping, current?.shippingLines ?? null, preselect);
+  const split = ship.rows.length > 0;
+  const [badRow, setBadRow] = useState<string | null>(null);
+  // a quoted shipment cancelled since has no row any more: say why the total differs
+  const dropped = current?.shippingLines.filter(
+    (l) => l.direction === "ritiro" && shipping?.shipments.some((s) => s.id === l.shipmentId && s.status === "annullata"),
+  );
+  const [amount, setAmount] = useState(() => (current ? centsToInput(current.amountCents - current.shippingCents) : ""));
   const [description, setDescription] = useState(current?.description ?? "");
   const [error, setError] = useState<{ field: "amount" | "description" | null; message: string } | null>(null);
   const [pending, start] = useTransition();
@@ -128,15 +152,25 @@ function QuoteForm({
           .join(" ")
       : null;
 
+  const intervention = split && !amount.trim() ? 0 : parseEuro(amount);
+  const lines = linesFromRows(ship.rows);
+  const total = intervention === null ? null : quoteTotal(intervention, lines);
+  const waitingEstimate = ship.estimating && ship.rows.some((r) => r.key === RETURN_ESTIMATE_KEY && r.checked && r.cents === null);
+
   function submit(e: React.FormEvent) {
     e.preventDefault();
-    const cents = parseEuro(amount);
-    if (cents === null) return setError({ field: "amount", message: AMOUNT_INVALID });
-    if (cents <= 0) return setError({ field: "amount", message: "L'importo deve essere maggiore di zero" });
+    setBadRow(null);
+    if (intervention === null) return setError({ field: "amount", message: AMOUNT_INVALID });
+    const missing = ship.rows.find((r) => r.checked && (r.cents === null || r.cents <= 0));
+    if (missing) {
+      setBadRow(missing.key);
+      return setError({ field: null, message: `Indica l'importo di «${missing.label}» oppure toglila dal preventivo` });
+    }
+    if (total === null || total <= 0) return setError({ field: "amount", message: "L'importo deve essere maggiore di zero" });
     if (!description.trim()) return setError({ field: "description", message: "Scrivi la descrizione del preventivo" });
     setError(null);
     start(async () => {
-      const r = await sendQuoteAction(jobId, amount, description, status, current?.version ?? 0);
+      const r = await sendQuoteAction(jobId, amount, description, status, current?.version ?? 0, lines);
       if (!r.ok) {
         setError({ field: null, message: r.error });
         router.refresh(); // e.g. changed meanwhile: the page shows the current state
@@ -169,7 +203,7 @@ function QuoteForm({
         </p>
       )}
       <div className="grid gap-2">
-        <Label htmlFor={ids.amount}>Importo</Label>
+        <Label htmlFor={ids.amount}>{split ? "Intervento" : "Importo"}</Label>
         <InputGroup className="h-11 md:h-9">
           <InputGroupInput
             id={ids.amount}
@@ -186,6 +220,22 @@ function QuoteForm({
           <InputGroupAddon align="inline-end">€</InputGroupAddon>
         </InputGroup>
       </div>
+      {split && (
+        <>
+          <QuoteShippingRows state={ship} disabled={pending} invalidKey={badRow} />
+          <p className="flex items-baseline justify-between gap-3 border-t pt-3">
+            <span className="text-sm font-medium">Totale</span>
+            <span className="text-2xl font-semibold tracking-tight tabular-nums" data-testid="quote-total">
+              {total === null ? "—" : formatEuro(total)}
+            </span>
+          </p>
+        </>
+      )}
+      {!!dropped?.length && (
+        <p className="text-xs text-muted-foreground">
+          Il ritiro annullato non è più nel preventivo (era {formatEuro(shippingTotal(dropped))}).
+        </p>
+      )}
       <div className="grid gap-2">
         <Label htmlFor={ids.description}>Descrizione</Label>
         <Textarea
@@ -213,7 +263,7 @@ function QuoteForm({
             Annulla
           </Button>
         </DialogClose>
-        <Button type="submit" className="h-11 md:h-9" disabled={pending}>
+        <Button type="submit" className="h-11 md:h-9" disabled={pending || waitingEstimate}>
           {pending ? <Loader2 className="animate-spin" aria-hidden /> : <Send aria-hidden />}
           Invia preventivo
         </Button>
@@ -395,12 +445,14 @@ export function QuoteCard({
   quote,
   emailEnabled,
   customerEmail,
+  shipping = null,
 }: {
   jobId: string;
   status: Status;
   quote: JobQuote | null;
   emailEnabled: Record<Status, boolean>;
   customerEmail: string | null;
+  shipping?: QuoteShippingSource | null;
 }) {
   const hydrated = useHydrated();
   const titleId = useId();
@@ -448,6 +500,9 @@ export function QuoteCard({
               <p className="text-2xl font-semibold tracking-tight tabular-nums">{formatEuro(quote.amountCents)}</p>
               {quote.sentAt && <p className="text-xs text-muted-foreground">Inviato il {formatDateTime(quote.sentAt)}</p>}
             </div>
+            {quote.shippingCents > 0 && (
+              <p className="-mt-2 text-muted-foreground tabular-nums">di cui spedizioni {formatEuro(quote.shippingCents)}</p>
+            )}
             <p className="break-words whitespace-pre-wrap">{quote.description}</p>
             <div className="flex flex-col gap-3 rounded-lg border bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between">
               {r ? (
@@ -505,6 +560,7 @@ export function QuoteCard({
         status={status}
         current={quote}
         customerEmail={customerEmail}
+        shipping={shipping}
       />
       {quote && (
         <RecordResponseDialog

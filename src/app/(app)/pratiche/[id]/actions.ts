@@ -11,6 +11,8 @@ import { getDeps } from "@/server/deps";
 import { userMessage } from "@/server/errors";
 import { addNote } from "@/server/notes";
 import { parseEuro } from "@/domain/money";
+import { shippingTotal, type QuoteShippingLine } from "@/domain/quote-shipping";
+import { estimateReturnShipping } from "@/server/quote-shipping";
 import { manualStatusError, recordQuoteResponse, sendQuote, type QuoteChannel, type QuoteDecision } from "@/server/quote";
 import { sendReceiptEmail } from "@/server/receipt-email";
 import { revealSecret } from "@/server/secrets";
@@ -160,6 +162,8 @@ export async function sendQuoteAction(
   expectedFrom: string,
   /** Quote version the dialog showed (0 = first quote): a double submit of a revision is refused. */
   expectedVersion?: number,
+  /** Shipping rows added to the quote: then `amount` is the intervention only (may be empty). */
+  shippingLines?: QuoteShippingLine[],
 ): Promise<ActionResult<StatusChangeOk & { version: number }>> {
   const user = await requireUser();
   if (!isId(jobId) || !isStatus(expectedFrom) || typeof amount !== "string" || typeof description !== "string") {
@@ -168,10 +172,19 @@ export async function sendQuoteAction(
   if (expectedVersion !== undefined && !(Number.isInteger(expectedVersion) && expectedVersion >= 0)) {
     return { ok: false, error: "Richiesta non valida" };
   }
-  const cents = parseEuro(amount);
+  if (shippingLines !== undefined && !(Array.isArray(shippingLines) && shippingLines.every(isObject))) {
+    return { ok: false, error: "Richiesta non valida" };
+  }
+  const lines = shippingLines?.length ? shippingLines : undefined;
+  const cents = lines && !amount.trim() ? 0 : parseEuro(amount);
   if (cents === null) return { ok: false, error: AMOUNT_INVALID };
+  const shipping = lines ? shippingTotal(lines) : 0;
   try {
-    const r = await sendQuote(getDb(), { jobId, amountCents: cents, description, byUserId: user.id, expectedFrom, expectedVersion }, getDeps());
+    const r = await sendQuote(
+      getDb(),
+      { jobId, amountCents: cents + shipping, shippingLines: lines ?? [], description, byUserId: user.id, expectedFrom, expectedVersion },
+      getDeps(),
+    );
     revalidatePath(`/pratiche/${jobId}`);
     return {
       ok: true,
@@ -327,6 +340,17 @@ async function runShipmentAction<T extends object>(
   } catch (e) {
     revalidateShipment(shipmentId);
     return { ok: false, ...shipmentFailure(e, context) };
+  }
+}
+
+/** The return not requested yet, priced for the quote dialog (no write). */
+export async function estimateReturnShippingAction(jobId: string): Promise<ShipmentActionResult<{ cents: number; carrier: string }>> {
+  await requireUser();
+  if (!isId(jobId)) return BAD_REQUEST;
+  try {
+    return { ok: true, ...(await estimateReturnShipping(getDb(), jobId, getDeps())) };
+  } catch (e) {
+    return { ok: false, ...shipmentFailure(e, "estimateReturnShipping") };
   }
 }
 

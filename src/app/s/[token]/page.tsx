@@ -97,6 +97,7 @@ export default async function PublicJobPage({ params }: Props) {
               pub.quote
                 ? {
                     amount: formatEuro(pub.quote.amountCents),
+                    shipping: pub.quote.shippingCents ? formatEuro(pub.quote.shippingCents) : null,
                     description: pub.quote.description,
                     version: pub.quote.version,
                     sentAt: pub.quote.sentAt ? formatDate(pub.quote.sentAt) : null,

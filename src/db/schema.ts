@@ -15,6 +15,7 @@ import {
   type Parcel,
   PICKUP_RANGES,
   PRICING_MODES,
+  type QuoteShippingLine,
   SHIPMENT_DIRECTIONS,
   SHIPMENT_STATUS_KEYS,
   SHIPPING_ENVIRONMENTS,
@@ -182,6 +183,8 @@ export const job = sqliteTable(
     quoteAmountCents: integer("quoteAmountCents"),
     /** Part of `quoteAmountCents` due to shipments ("di cui spedizione"); null = none. */
     quoteShippingCents: integer("quoteShippingCents"),
+    /** The rows `quoteShippingCents` is made of: which shipments (or return estimate) the quote holds. */
+    quoteShippingLines: json<QuoteShippingLine[]>("quoteShippingLines"),
     quoteDescription: text("quoteDescription"),
     quoteVersion: integer("quoteVersion").notNull().default(0),
     quoteSentAt: ts("quoteSentAt"),

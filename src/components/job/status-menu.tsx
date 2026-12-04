@@ -30,6 +30,7 @@ import { HIT_44 } from "@/lib/utils";
 import { changeStatusAction } from "@/app/(app)/pratiche/[id]/actions";
 import type { JobQuote } from "@/server/job-page";
 import { QuoteDialog, RecordResponseDialog } from "./quote-card";
+import type { QuoteShippingSource } from "./quote-shipping-rows";
 import { StatusDot } from "./status-badge";
 import { focusStatusToast, showStatusToast } from "./status-toast";
 import { useJobEvents } from "@/components/calendar/job-events";
@@ -47,6 +48,7 @@ export function StatusActions({
   customerEmail,
   clearsSecret,
   quote,
+  quoteShipping = null,
   returnByCourier = false,
 }: {
   jobId: string;
@@ -57,6 +59,8 @@ export function StatusActions({
   /** The job still holds an RD secret (cleared by terminal statuses). */
   clearsSecret: boolean;
   quote: JobQuote | null;
+  /** Shipping rows the quote dialog proposes. */
+  quoteShipping?: QuoteShippingSource | null;
   /** Courier job with Paccofacile configured: "Pronto" offers the return shipment instead of the pickup appointment. */
   returnByCourier?: boolean;
 }) {
@@ -167,6 +171,7 @@ export function StatusActions({
         status={status}
         current={quote}
         customerEmail={customerEmail}
+        shipping={quoteShipping}
       />
       {quote && (
         <RecordResponseDialog

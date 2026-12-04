@@ -3,6 +3,7 @@ import type { Db } from "@/db/client";
 import { customer, device, job, jobAssignee, jobDevice, note, statusEvent, user, type QuoteResponse, type SignatureMode } from "@/db/schema";
 import type { Workspace } from "@/domain/catalog";
 import { isTerminal, type Status } from "@/domain/status";
+import type { QuoteShippingLine } from "@/domain/quote-shipping";
 import { listAttachments } from "@/server/attachments";
 import { listJobEvents } from "@/server/events";
 import { listUsers } from "@/server/job-list";
@@ -39,6 +40,9 @@ export type TimelineItem =
 /** Operator view of the quote; null until the first sendQuote. */
 export type JobQuote = {
   amountCents: number;
+  /** Part of `amountCents` due to shipments, and the rows it is made of (0 / [] without shipping). */
+  shippingCents: number;
+  shippingLines: QuoteShippingLine[];
   description: string;
   version: number;
   sentAt: Date | null;
@@ -176,6 +180,8 @@ export function loadJobPage(db: Db, id: string, baseUrl: string, now: Date = new
     j.quoteVersion > 0 && j.quoteAmountCents != null
       ? {
           amountCents: j.quoteAmountCents,
+          shippingCents: j.quoteShippingCents ?? 0,
+          shippingLines: j.quoteShippingLines ?? [],
           description: j.quoteDescription ?? "",
           version: j.quoteVersion,
           sentAt: j.quoteSentAt,

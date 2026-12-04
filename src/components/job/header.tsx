@@ -7,13 +7,22 @@ import { cn } from "@/lib/utils";
 import type { JobPageData } from "@/server/job-page";
 import { CustomerEditDialog } from "@/components/customer/customer-edit-dialog";
 import { StatusBadge, UrgencyBadge } from "./status-badge";
+import type { QuoteShippingSource } from "./quote-shipping-rows";
 import { StatusActions } from "./status-menu";
 
 /**
  * Job page header: code, workspace, status/urgency, customer contacts, status actions.
  * `returnByCourier`: the device goes back by courier (Paccofacile configured), so "Pronto" offers the return sheet.
  */
-export function JobHeader({ data, returnByCourier = false }: { data: JobPageData; returnByCourier?: boolean }) {
+export function JobHeader({
+  data,
+  returnByCourier = false,
+  quoteShipping = null,
+}: {
+  data: JobPageData;
+  returnByCourier?: boolean;
+  quoteShipping?: QuoteShippingSource | null;
+}) {
   const { job, customer, emailEnabled } = data;
   const ws = WORKSPACES[job.workspace];
   const days = daysSince(job.statusChangedAt);
@@ -71,6 +80,7 @@ export function JobHeader({ data, returnByCourier = false }: { data: JobPageData
           customerEmail={customer.email}
           clearsSecret={job.hasSecret}
           quote={data.quote}
+          quoteShipping={quoteShipping}
           returnByCourier={returnByCourier}
         />
       </div>
