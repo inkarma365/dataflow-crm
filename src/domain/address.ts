@@ -1,0 +1,209 @@
+import { z } from "zod";
+import { provinceCode } from "./provinces";
+
+export { provinceCode, isProvinceCode } from "./provinces";
+
+/**
+ * A structured postal address (JSON column `customer.addressParts`, snapshots in `shipment`).
+ * `customer.address` keeps the formatted text (`formatAddress`) for receipts and legacy data.
+ * - `country`: ISO 3166-1 alpha-2, upper case ("IT");
+ * - `province`: two-letter plate code for Italy, "" when unknown or abroad;
+ * - `number` or `kmNumber`: house number ("47/4", "12/A", "SNC") or road kilometre;
+ * - `source`: "google" when picked from Places (deferred), "manuale" when typed;
+ * - `verifiedAt`: epoch ms of the last Places / locality check, null when never verified.
+ */
+export type AddressParts = {
+  street: string;
+  number: string | null;
+  kmNumber: string | null;
+  postalCode: string;
+  city: string;
+  province: string;
+  country: string;
+  intercom: string | null;
+  notes: string | null;
+  source: "google" | "manuale";
+  placeId: string | null;
+  verifiedAt: number | null;
+};
+
+/** Sender or recipient of a shipment: address plus the contact the courier needs. */
+export type ShipmentParty = AddressParts & {
+  /** Name printed on the parcel (person or company). */
+  name: string;
+  phone: string;
+  email: string | null;
+};
+
+/** Field → Italian message. Empty object = valid. */
+export type FieldErrors = Partial<Record<keyof ShipmentParty, string>>;
+
+/** Paccofacile limits (address book / shipment fields, setup-account-rubrica.md). */
+export const ADDRESS_LIMITS = {
+  street: 80,
+  number: 5,
+  kmNumber: 5,
+  postalCode: 15,
+  city: 30,
+  name: 50,
+  phone: 15,
+  email: 254,
+  intercom: 60,
+  notes: 200,
+} as const;
+
+/** "SNC" (senza numero civico): accepted as house number. TODO(task0): verificare che `save` lo accetti. */
+export const NO_HOUSE_NUMBER = "SNC";
+
+/** Phone as sent to the courier: digits and a leading "+", no spaces or separators. */
+export function shippingPhone(raw: string): string {
+  const t = raw.trim();
+  const digits = t.replace(/\D/g, "");
+  return t.startsWith("+") ? `+${digits}` : digits;
+}
+
+const trimmed = (max: number) => z.string().trim().max(max, `Massimo ${max} caratteri`);
+const nullableTrimmed = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max, `Massimo ${max} caratteri`)
+    .nullable()
+    .transform((v) => (v ? v : null));
+
+/**
+ * Structured address, shared by client and server. All address fields may be empty: the address is
+ * optional for a customer and becomes mandatory only for a shipment (`validateForShipping`).
+ * Normalizes: trims, upper-cases country and "snc", turns a long province name into its code.
+ */
+export const addressPartsSchema = z
+  .object({
+    street: trimmed(ADDRESS_LIMITS.street),
+    number: nullableTrimmed(ADDRESS_LIMITS.number),
+    kmNumber: nullableTrimmed(ADDRESS_LIMITS.kmNumber).refine((v) => v === null || /^\d+$/.test(v), {
+      message: "Il chilometro deve essere un numero",
+    }),
+    postalCode: trimmed(ADDRESS_LIMITS.postalCode),
+    city: trimmed(ADDRESS_LIMITS.city),
+    province: z
+      .string()
+      .trim()
+      .max(60)
+      .transform((v, ctx) => {
+        if (!v) return "";
+        const code = provinceCode(v);
+        if (code) return code;
+        if (/^[A-Za-z]{2}$/.test(v)) return v.toUpperCase(); // foreign region codes
+        ctx.addIssue({ code: "custom", message: "Provincia non riconosciuta: usa la sigla (es. FE)" });
+        return z.NEVER;
+      }),
+    country: z
+      .string()
+      .trim()
+      .transform((v) => (v || "IT").toUpperCase())
+      .refine((v) => /^[A-Z]{2}$/.test(v), { message: "Nazione non valida (codice di 2 lettere)" }),
+    intercom: nullableTrimmed(ADDRESS_LIMITS.intercom),
+    notes: nullableTrimmed(ADDRESS_LIMITS.notes),
+    source: z.enum(["google", "manuale"]),
+    placeId: z.string().trim().max(300).nullable(),
+    verifiedAt: z.number().int().nonnegative().nullable(),
+  })
+  .strict()
+  .transform((p) => ({ ...p, number: p.number && p.number.toUpperCase() === NO_HOUSE_NUMBER ? NO_HOUSE_NUMBER : p.number }));
+
+/** Contact part of a shipment party. */
+export const shipmentPartySchema = z
+  .object({
+    name: trimmed(ADDRESS_LIMITS.name),
+    phone: z
+      .string()
+      .trim()
+      .refine((v) => shippingPhone(v).length <= ADDRESS_LIMITS.phone, { message: `Telefono troppo lungo (massimo ${ADDRESS_LIMITS.phone} cifre)` }),
+    email: z
+      .string()
+      .trim()
+      .max(ADDRESS_LIMITS.email)
+      .nullable()
+      .transform((v) => (v ? v : null))
+      .refine((v) => v === null || z.email().safeParse(v).success, { message: "Email non valida" }),
+  })
+  .strict();
+
+function countryName(code: string): string {
+  try {
+    return new Intl.DisplayNames(["it"], { type: "region" }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** "Via Roma 12" / "Strada Statale 16 km 120" / "Via Roma" (no number). */
+function streetLine(p: AddressParts): string {
+  const n = p.number?.trim();
+  const km = p.kmNumber?.trim();
+  return [p.street.trim(), n || (km ? `km ${km}` : "")].filter(Boolean).join(" ");
+}
+
+/**
+ * One-line address: "Corso della Giovecca 47/4, 44121 Ferrara (FE)"; abroad
+ * "Bahnhofstrasse 1, 8001 Zürich, Svizzera". Empty parts are skipped.
+ */
+export function formatAddress(p: AddressParts): string {
+  const street = streetLine(p);
+  const country = (p.country || "IT").toUpperCase();
+  const place = [p.postalCode.trim(), p.city.trim()].filter(Boolean).join(" ");
+  if (country === "IT") {
+    const prov = p.province.trim() ? ` (${p.province.trim()})` : "";
+    return [street, place ? place + prov : prov.trim()].filter(Boolean).join(", ");
+  }
+  return [street, place, countryName(country)].filter(Boolean).join(", ");
+}
+
+/**
+ * What a courier booking needs, field by field (Italian messages, UX §12.5):
+ * street, postal code, city, province code (Italy) and country; house number or road kilometre
+ * ("SNC" when there is none); name on the parcel and a phone, both required by Paccofacile `save`.
+ * The email is recommended, not required (a customer may have only a phone).
+ */
+export function validateForShipping(party: ShipmentParty): FieldErrors {
+  const e: FieldErrors = {};
+  const country = (party.country || "").trim().toUpperCase();
+  if (!party.street.trim()) e.street = "Serve la via per richiedere il ritiro.";
+  else if (party.street.trim().length > ADDRESS_LIMITS.street) e.street = `Via troppo lunga (massimo ${ADDRESS_LIMITS.street} caratteri).`;
+  const number = party.number?.trim() ?? "";
+  const km = party.kmNumber?.trim() ?? "";
+  if (!number && !km) e.number = "Manca il civico. Se non c'è, scrivi SNC.";
+  else if (number.length > ADDRESS_LIMITS.number) e.number = `Civico troppo lungo (massimo ${ADDRESS_LIMITS.number} caratteri).`;
+  else if (!number && !/^\d{1,5}$/.test(km)) e.kmNumber = "Il chilometro deve essere un numero (massimo 5 cifre).";
+  if (!party.postalCode.trim()) e.postalCode = "Manca il CAP.";
+  else if (country === "IT" && !/^\d{5}$/.test(party.postalCode.trim())) e.postalCode = "Il CAP italiano ha 5 cifre.";
+  else if (party.postalCode.trim().length > ADDRESS_LIMITS.postalCode) e.postalCode = "CAP troppo lungo.";
+  if (!party.city.trim()) e.city = "Manca la città.";
+  else if (party.city.trim().length > ADDRESS_LIMITS.city) e.city = `Città troppo lunga (massimo ${ADDRESS_LIMITS.city} caratteri).`;
+  if (!/^[A-Z]{2}$/.test(country)) e.country = "Manca la nazione.";
+  else if (country === "IT" && !provinceCode(party.province)) e.province = "Manca la sigla della provincia (es. FE).";
+  if (!party.name.trim()) e.name = "Manca il nome da scrivere sul pacco.";
+  else if (party.name.trim().length > ADDRESS_LIMITS.name) e.name = `Nome troppo lungo (massimo ${ADDRESS_LIMITS.name} caratteri).`;
+  const phone = shippingPhone(party.phone ?? "");
+  if (phone.replace("+", "").length < 6) e.phone = "Il corriere ha bisogno di un numero di telefono.";
+  else if (phone.length > ADDRESS_LIMITS.phone) e.phone = `Telefono troppo lungo (massimo ${ADDRESS_LIMITS.phone} cifre).`;
+  return e;
+}
+
+/** An empty manual address (country IT), the starting value of a form. */
+export function emptyAddressParts(): AddressParts {
+  return {
+    street: "",
+    number: null,
+    kmNumber: null,
+    postalCode: "",
+    city: "",
+    province: "",
+    country: "IT",
+    intercom: null,
+    notes: null,
+    source: "manuale",
+    placeId: null,
+    verifiedAt: null,
+  };
+}
