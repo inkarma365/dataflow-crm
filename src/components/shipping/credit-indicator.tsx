@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, ExternalLink, Loader2, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { readCreditAction } from "@/app/(app)/spedizioni/actions";
 import { Button } from "@/components/ui/button";
 import { creditLevel } from "@/domain/shipping";
@@ -20,12 +20,16 @@ export const PACCOFACILE_TOPUP_URL = "https://www.paccofacile.it/";
 export function useShippingCredit(enabled = true) {
   const [credit, setCredit] = useState<CreditResult | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // each read gets a number: an older answer arriving late (the cached first read) is dropped
+  const seq = useRef(0);
   const load = useCallback(async (fresh: boolean) => {
+    const n = ++seq.current;
     setRefreshing(true);
     try {
-      setCredit(await readCreditAction({ fresh }));
+      const r = await readCreditAction({ fresh });
+      if (n === seq.current) setCredit(r);
     } catch {
-      setCredit({ ok: false, error: "Credito non disponibile. Riprova tra poco." });
+      if (n === seq.current) setCredit({ ok: false, error: "Credito non disponibile. Riprova tra poco." });
     } finally {
       setRefreshing(false);
     }
@@ -33,9 +37,11 @@ export function useShippingCredit(enabled = true) {
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
+    const n = ++seq.current;
+    const apply = (r: CreditResult) => alive && n === seq.current && setCredit(r);
     readCreditAction()
-      .then((r) => alive && setCredit(r))
-      .catch(() => alive && setCredit({ ok: false, error: "Credito non disponibile. Riprova tra poco." }));
+      .then(apply)
+      .catch(() => apply({ ok: false, error: "Credito non disponibile. Riprova tra poco." }));
     return () => {
       alive = false;
     };

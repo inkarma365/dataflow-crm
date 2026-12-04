@@ -53,6 +53,8 @@ export function StreetCombobox({
   const items = search.kind === "done" ? search.items : [];
   const options = items.length + 1; // + "Inserisci a mano"
   const shown = open && search.kind !== "idle" && !off;
+  // options exist only once the answer is there: while "Cerco…" the keys do nothing
+  const listed = shown && search.kind === "done";
 
   function stop() {
     window.clearTimeout(timer.current);
@@ -147,10 +149,10 @@ export function StreetCombobox({
       // never the form's submit (the intake would create the customer)
       e.preventDefault();
       e.stopPropagation();
-      if (shown && active >= 0) void choose(active);
+      if (listed && active >= 0) void choose(active);
       return;
     }
-    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && shown) {
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && listed) {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
       setActive((a) => (a < 0 ? (step > 0 ? 0 : options - 1) : (a + step + options) % options));
@@ -167,7 +169,7 @@ export function StreetCombobox({
           role={off ? undefined : "combobox"}
           aria-expanded={off ? undefined : shown}
           aria-controls={shown ? listId : undefined}
-          aria-activedescendant={shown && active >= 0 ? optionId(active) : undefined}
+          aria-activedescendant={listed && active >= 0 ? optionId(active) : undefined}
           aria-autocomplete={off ? undefined : "list"}
           aria-busy={resolving || undefined}
           onChange={(e) => type(e.target.value)}
@@ -183,7 +185,7 @@ export function StreetCombobox({
         {resolving && <Loader2 className="absolute top-1/2 right-2 size-4 -translate-y-1/2 animate-spin text-muted-foreground" aria-hidden />}
         {shown && (
           // wider than the narrow "Via" column on phones: it spans the whole address grid
-          <div className="absolute top-full left-0 z-50 mt-1 w-[min(24rem,calc(100vw-3rem))] overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10">
+          <div className="absolute top-full left-0 z-50 mt-1 w-[min(24rem,calc(100vw-4rem))] overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10">
             {search.kind === "loading" && (
               <p className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" aria-hidden />

@@ -113,6 +113,7 @@ export function AddressField({
     // the details answer may arrive after the operator typed in the notes: keep the latest ones
     const now = latest.current;
     const next = { ...found, intercom: now.intercom, notes: now.notes };
+    latest.current = next;
     onChange(next);
     const missing = missingParts(next);
     const invalid = addressFieldErrors(next);

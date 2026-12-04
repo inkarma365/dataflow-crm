@@ -501,7 +501,7 @@ function SheetBody({
                   ? `. Il prezzo è cambiato: ora ${formatEuro(requote.next.costCents)} (prima ${formatEuro(requote.previous.costCents)}).`
                   : "."}
               </p>
-              <Button type="button" variant="outline" className="mt-2 h-11 md:h-8" onClick={() => acceptRequote(requote)}>
+              <Button type="button" variant="outline" className="mt-2 h-11 md:h-8" disabled={quoting} onClick={() => acceptRequote(requote)}>
                 Usa questa data
               </Button>
             </AlertDescription>

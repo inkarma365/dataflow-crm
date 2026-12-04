@@ -33,6 +33,14 @@ export function LabelStatus({ shipment, onReady }: { shipment: ShipmentView; onR
   const [slow, setSlow] = useState(shipment.labelStalled);
   const attempts = useRef(0);
   const running = useRef(false);
+  // the card may close while a check is out: its answer then changes nothing (no toast, no refresh)
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const check = useCallback(
     async (manual: boolean) => {
@@ -41,6 +49,7 @@ export function LabelStatus({ shipment, onReady }: { shipment: ShipmentView; onR
       setBusy(true);
       try {
         const r = await refreshLabelAction(shipment.id);
+        if (!mounted.current) return;
         if (r.ok && r.shipment.status !== "pagata") {
           setNextAt(null);
           onReady(r.shipment);
@@ -53,11 +62,12 @@ export function LabelStatus({ shipment, onReady }: { shipment: ShipmentView; onR
           return;
         }
       } catch {
-        if (manual) toast.error("Connessione non riuscita. Riprova tra poco.");
+        if (manual && mounted.current) toast.error("Connessione non riuscita. Riprova tra poco.");
       } finally {
         running.current = false;
-        setBusy(false);
+        if (mounted.current) setBusy(false);
       }
+      if (!mounted.current) return;
       attempts.current += 1;
       const delay = labelPollDelay(attempts.current);
       if (Date.now() + delay - startedAt > LABEL_POLL_WINDOW_MS) {

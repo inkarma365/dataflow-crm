@@ -71,6 +71,13 @@ export function PickupBlock({
   const missing = Object.keys(pickupAddressErrors(draft)).length > 0;
   // the address completed here stays editable even once it is complete
   const [editAddress, setEditAddress] = useState(missing);
+  // another customer: the block opens or folds on that customer's address (state from props)
+  const customerId = draft.customer?.id ?? null;
+  const [editFor, setEditFor] = useState(customerId);
+  if (editFor !== customerId) {
+    setEditFor(customerId);
+    setEditAddress(missing);
+  }
   const [preview, setPreview] = useState<Preview>({ kind: "idle" });
   const [trackingOpen, setTrackingOpen] = useState(!!draft.tracking.trim());
 
