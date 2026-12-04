@@ -20,7 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getDb } from "@/db/client";
 import { INTAKE_MODE_OPTIONS } from "@/domain/intake";
 import { romeDateKey } from "@/domain/rome-time";
-import { parcelsForJob, SHIPMENT_DIRECTIONS, type ShipmentDirection } from "@/domain/shipping";
+import { parcelsForJob, returnsByCourier, SHIPMENT_DIRECTIONS, type ShipmentDirection } from "@/domain/shipping";
 import { isTerminal } from "@/domain/status";
 import { requireUser } from "@/lib/session";
 import { getDeps } from "@/server/deps";
@@ -132,7 +132,7 @@ export default async function PraticaPage({
       users={data.users}
       meId={me.id}
     >
-      <JobHeader data={data} />
+      <JobHeader data={data} returnByCourier={shippingConfigured && returnsByCourier(job.intakeMode, data.shipments)} />
       <PrintPrompt
         jobId={job.id}
         code={job.code}

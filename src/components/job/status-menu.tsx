@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { requestShipmentSheet } from "@/components/shipping/open-sheet";
 import { isTerminal, STATUS_LABELS, STATUSES, suggestedNext, type Status } from "@/domain/status";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { HIT_44 } from "@/lib/utils";
@@ -46,6 +47,7 @@ export function StatusActions({
   customerEmail,
   clearsSecret,
   quote,
+  returnByCourier = false,
 }: {
   jobId: string;
   status: Status;
@@ -55,6 +57,8 @@ export function StatusActions({
   /** The job still holds an RD secret (cleared by terminal statuses). */
   clearsSecret: boolean;
   quote: JobQuote | null;
+  /** Courier job with Paccofacile configured: "Pronto" offers the return shipment instead of the pickup appointment. */
+  returnByCourier?: boolean;
 }) {
   const hydrated = useHydrated();
   const router = useRouter();
@@ -95,8 +99,15 @@ export function StatusActions({
         return;
       }
       setTarget(null);
-      // ready for pickup: offer to schedule it right away
-      const followUp = to === "pronto" && jobEvents ? { label: "Fissa il ritiro", onClick: () => jobEvents.openNew("ritiro") } : undefined;
+      // ready: by courier the return sheet (sender = lab, UX §4), at the counter the pickup appointment
+      const followUp =
+        to !== "pronto"
+          ? undefined
+          : returnByCourier
+            ? { label: "Prepara la spedizione", onClick: () => requestShipmentSheet("ritorno") }
+            : jobEvents
+              ? { label: "Fissa il ritiro", onClick: () => jobEvents.openNew("ritiro") }
+              : undefined;
       const { opener } = returnFocus.current;
       returnFocus.current.toastId = showStatusToast(r, undefined, followUp, () =>
         opener instanceof HTMLElement && opener.isConnected ? opener : menuTriggerRef.current,
