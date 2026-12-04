@@ -1,17 +1,20 @@
 import { and, asc, count, eq, inArray, isNull, max } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { job, jobAssignee, task, todoPin, user } from "@/db/schema";
+import { job, jobAssignee, task, todoOrder, todoPin, user } from "@/db/schema";
 import type { Workspace } from "@/domain/catalog";
 import { labelCustomerName } from "@/domain/documents";
 import { displayPersonName } from "@/domain/person-name";
 import {
   badgeCount,
+  itemKey,
   rankTodo,
   WAITING_STATUSES,
+  type ItemRef,
+  type OrderEntry,
   type Pin,
-  type PinDirection,
   type PinKind,
   type Ranked,
+  type ReorderList,
   type TodoItem,
   type TodoJob,
   type TodoTask,
@@ -23,7 +26,6 @@ import { jobDueByJob, listEvents, type CalendarEvent } from "@/server/events";
 import { listJobs } from "@/server/job-list";
 import { currentStatusWhatsAppUrls } from "@/server/status";
 
-export const PIN_NOT_FOUND = "Voce fissata non trovata";
 export const PIN_INVALID = "Questa voce non è più nella tua lista";
 
 export type TodoData = {
@@ -32,6 +34,8 @@ export type TodoData = {
   pinned: Ranked[];
   todo: Ranked[];
   waiting: Ranked[];
+  /** "Da fare" is in the user's own order (drag and drop), not the automatic one. */
+  manualOrder: boolean;
   /** My open jobs per workspace (header chips). */
   counts: Record<Workspace, number>;
   /** App icon badge: overdue, due today or emergency items in pinned + todo. */
@@ -127,6 +131,14 @@ function userPins(db: Db, userId: string): Pin[] {
     .all();
 }
 
+function userOrder(db: Db, userId: string): OrderEntry[] {
+  return db
+    .select({ kind: todoOrder.kind, refId: todoOrder.refId, position: todoOrder.position })
+    .from(todoOrder)
+    .where(eq(todoOrder.userId, userId))
+    .all();
+}
+
 /**
  * The home list of `userId`. Pins whose item left the list (closed or unassigned job, completed or
  * deleted task) are ignored, not deleted: reopening brings the item back where it was pinned.
@@ -134,13 +146,16 @@ function userPins(db: Db, userId: string): Pin[] {
  */
 export function getTodo(db: Db, userId: string, now: Date, opts: { baseUrl?: string } = {}): TodoData {
   const { items, jobs } = myItems(db, userId, now, opts.baseUrl);
-  const ranked = rankTodo(items, userPins(db, userId), now);
+  const order = userOrder(db, userId);
+  const ranked = rankTodo(items, userPins(db, userId), now, order);
+  const saved = new Set(order.map((o) => itemKey(o.kind, o.refId)));
   const today = romeDateKey(now);
   const counts: Record<Workspace, number> = { rd: 0, re: 0 };
   for (const j of jobs) counts[j.workspace]++;
   return {
     todayEvents: listEvents(db, { from: romeToUtc(today), to: romeToUtc(addDaysKey(today, 1)), userId }),
     ...ranked,
+    manualOrder: ranked.todo.some((x) => saved.has(itemKey(x.kind, x.id))),
     counts,
     badgeCount: badgeCount(ranked),
   };
@@ -190,17 +205,39 @@ export function unpinItem(db: Db, userId: string, kind: PinKind, refId: string):
   db.delete(todoPin).where(and(eq(todoPin.userId, userId), eq(todoPin.kind, kind), eq(todoPin.refId, refId))).run();
 }
 
-/** Swaps the pin with its visible neighbour (pins of items no longer in the list are skipped). */
-export function movePin(db: Db, userId: string, pinId: string, dir: PinDirection): void {
+/**
+ * Saves the order the user gave to one of their lists. `items` is the list as they see it: entries
+ * no longer in that list (closed or moved meanwhile) are dropped. In "In cima", pins that arrived
+ * meanwhile stay after the reordered ones; in "Da fare" new items are placed by priority.
+ */
+export function reorderTodo(db: Db, userId: string, list: ReorderList, items: ItemRef[], now: Date): void {
   db.transaction((txn) => {
     const tx = txn as unknown as Db;
-    const visible = userPins(tx, userId).filter((p) => p.id === pinId || inMyList(tx, userId, p.kind, p.refId));
-    const i = visible.findIndex((p) => p.id === pinId);
-    if (i === -1) throw new UserError(PIN_NOT_FOUND);
-    const other = visible[dir === "up" ? i - 1 : i + 1];
-    if (!other) return;
-    const me = visible[i];
-    tx.update(todoPin).set({ position: other.position }).where(eq(todoPin.id, me.id)).run();
-    tx.update(todoPin).set({ position: me.position }).where(eq(todoPin.id, other.id)).run();
+    const pins = userPins(tx, userId);
+    const current = rankTodo(myItems(tx, userId, now).items, pins, now, userOrder(tx, userId))[list];
+    const left = new Map(current.map((x) => [itemKey(x.kind, x.id), x]));
+    const picked: Ranked[] = [];
+    for (const { kind, refId } of items) {
+      const key = itemKey(kind, refId);
+      const item = left.get(key);
+      if (!item) continue;
+      picked.push(item);
+      left.delete(key); // a repeated entry counts once
+    }
+    if (picked.length === 0) return;
+    if (list === "todo") {
+      tx.delete(todoOrder).where(eq(todoOrder.userId, userId)).run();
+      picked.forEach((x, position) => tx.insert(todoOrder).values({ userId, kind: x.kind, refId: x.id, position }).run());
+      return;
+    }
+    // reuse the positions the visible pins already hold: hidden pins (closed jobs…) keep their place
+    const next = [...picked, ...left.values()];
+    const slots = pins.filter((p) => next.some((x) => x.pinId === p.id)).map((p) => p.position);
+    next.forEach((x, i) => tx.update(todoPin).set({ position: slots[i] }).where(eq(todoPin.id, x.pinId!)).run());
   });
+}
+
+/** Back to the automatic priority order. */
+export function resetTodoOrder(db: Db, userId: string): void {
+  db.delete(todoOrder).where(eq(todoOrder.userId, userId)).run();
 }

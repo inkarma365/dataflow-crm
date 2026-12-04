@@ -1,7 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "@/lib/zod-it";
 import type { Db } from "@/db/client";
-import { job, note, task, todoPin, user } from "@/db/schema";
+import { job, note, task, todoOrder, todoPin, user } from "@/db/schema";
 import { isDateKey, splitKey } from "@/domain/rome-time";
 import { isTerminal } from "@/domain/status";
 import type { Deps } from "@/server/deps";
@@ -202,12 +202,13 @@ export function updateTask(db: Db, taskId: string, raw: TaskPatch, byUserId: str
   return out.row;
 }
 
-/** Deletes it with every pin on it. Author, assignee or admin only. */
+/** Deletes it with every pin and saved place on it. Author, assignee or admin only. */
 export function deleteTask(db: Db, taskId: string, byUserId: string): { jobId: string | null } {
   return db.transaction((txn) => {
     const tx = asDb(txn);
     const t = loadForUser(tx, taskId, byUserId);
     tx.delete(todoPin).where(and(eq(todoPin.kind, "task"), eq(todoPin.refId, taskId))).run();
+    tx.delete(todoOrder).where(and(eq(todoOrder.kind, "task"), eq(todoOrder.refId, taskId))).run();
     tx.delete(task).where(eq(task.id, taskId)).run();
     return { jobId: t.jobId };
   });

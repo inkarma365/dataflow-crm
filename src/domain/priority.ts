@@ -46,7 +46,13 @@ export type TodoTask = {
 export type TodoItem = TodoJob | TodoTask;
 export type PinKind = TodoItem["kind"];
 export type Pin = { id: string; kind: PinKind; refId: string; position: number };
-export type PinDirection = "up" | "down";
+export type ItemRef = { kind: PinKind; refId: string };
+/** One saved place of the user's own "Da fare" order. */
+export type OrderEntry = ItemRef & { position: number };
+/** The two lists of the home the user can reorder. */
+export type ReorderList = "pinned" | "todo";
+
+export const itemKey = (kind: PinKind, refId: string) => `${kind}:${refId}`;
 
 export type Ranked<T extends TodoItem = TodoItem> = T & {
   score: number;
@@ -137,17 +143,35 @@ function byAge(a: TodoItem, b: TodoItem): number {
 }
 
 /**
+ * The user's own order over an already scored list: saved items in their saved order, every other
+ * one (arrived after the last drag) just above the first item it outranks, so a new emergency
+ * still surfaces. `sorted` is the automatic order.
+ */
+function applyOrder(sorted: Ranked[], order: OrderEntry[]): Ranked[] {
+  const place = new Map(order.map((o) => [itemKey(o.kind, o.refId), o.position]));
+  const of = (x: Ranked) => place.get(itemKey(x.kind, x.id));
+  const out = sorted.filter((x) => of(x) !== undefined).sort((a, b) => of(a)! - of(b)!);
+  if (out.length === 0) return sorted;
+  for (const item of sorted) {
+    if (of(item) !== undefined) continue;
+    const i = out.findIndex((x) => x.score < item.score);
+    out.splice(i === -1 ? out.length : i, 0, item);
+  }
+  return out;
+}
+
+/**
  * Splits the list: `pinned` in the user's order (pins without a matching item are ignored),
  * `waiting` (jobs in preventivo inviato / pronto, longest wait first) and `todo` by score
- * (urgency, due day, age), ties to the item waiting longest.
+ * (urgency, due day, age), ties to the item waiting longest; `order` (drag and drop) overrides it.
  */
-export function rankTodo(items: TodoItem[], pins: Pin[], now: Date): RankedTodo {
-  const pinOf = new Map(pins.map((p) => [`${p.kind}:${p.refId}`, p]));
+export function rankTodo(items: TodoItem[], pins: Pin[], now: Date, order: OrderEntry[] = []): RankedTodo {
+  const pinOf = new Map(pins.map((p) => [itemKey(p.kind, p.refId), p]));
   const pinned: { item: Ranked; position: number }[] = [];
   const todo: Ranked[] = [];
   const waiting: Ranked[] = [];
   for (const item of items) {
-    const pin = pinOf.get(`${item.kind}:${item.id}`);
+    const pin = pinOf.get(itemKey(item.kind, item.id));
     const { dueReason: due, ...s } = score(item, now);
     // waiting on the customer: nothing to do now, so no badge (pinned or not); the due date still shows
     if (isWaiting(item)) Object.assign(s, { reasons: [waitingReason(item, now), ...(due ? [due] : [])], alert: false });
@@ -159,7 +183,7 @@ export function rankTodo(items: TodoItem[], pins: Pin[], now: Date): RankedTodo 
   pinned.sort((a, b) => a.position - b.position || a.item.id.localeCompare(b.item.id));
   todo.sort((a, b) => b.score - a.score || byAge(a, b));
   waiting.sort(byAge);
-  return { pinned: pinned.map((p) => p.item), todo, waiting };
+  return { pinned: pinned.map((p) => p.item), todo: applyOrder(todo, order), waiting };
 }
 
 /** App icon badge: pinned and to-do rows flagged `alert` (each row counts once). */

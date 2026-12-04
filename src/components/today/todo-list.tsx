@@ -1,37 +1,42 @@
 "use client";
 
-import { CheckCheck, ChevronRight, Hourglass, Pin } from "lucide-react";
+import { CheckCheck, ChevronRight, Hourglass, Pin, RotateCcw } from "lucide-react";
 import Link from "next/link";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, useTransition, type ReactNode } from "react";
+import { toast } from "sonner";
+import { resetTodoOrderAction } from "@/app/(app)/todo/actions";
 import { KIND_ICON, EVENT_TONE, toneOf } from "@/components/calendar/event-style";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { eventTimeLabel } from "@/domain/calendar";
-import type { Ranked, TodoJob, TodoTask } from "@/domain/priority";
+import type { Ranked } from "@/domain/priority";
 import { romeDateKey } from "@/domain/rome-time";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils";
 import type { CalendarEvent } from "@/server/events";
-import type { PinPlace } from "./row-menu";
-import { TodoRowJob } from "./todo-row-job";
-import { TodoRowTask } from "./todo-row-task";
+import { SortableList } from "./sortable-list";
+import { LIST, TodoRow } from "./todo-row";
 
 export type TodoListData = {
   todayEvents: CalendarEvent[];
   pinned: Ranked[];
   todo: Ranked[];
   waiting: Ranked[];
+  manualOrder: boolean;
 };
 
 function Section({
   title,
   icon,
   count,
+  action,
   children,
   className,
 }: {
   title: string;
   icon?: ReactNode;
   count?: number;
+  action?: ReactNode;
   children: ReactNode;
   className?: string;
 }) {
@@ -48,19 +53,34 @@ function Section({
             {count}
           </span>
         )}
+        {action && <div className="-my-2 ml-auto md:-my-1.5">{action}</div>}
       </div>
       {children}
     </section>
   );
 }
 
-const LIST = "divide-y overflow-hidden rounded-xl border bg-card shadow-xs";
-
-function Row({ item, pin, waiting }: { item: Ranked; pin: PinPlace | null; waiting?: boolean }) {
-  return item.kind === "job" ? (
-    <TodoRowJob item={item as Ranked<TodoJob>} pin={pin} waiting={waiting} />
-  ) : (
-    <TodoRowTask item={item as Ranked<TodoTask>} pin={pin} />
+/** Drops the user's own order of "Da fare". */
+function AutoOrderButton({ disabled }: { disabled: boolean }) {
+  const [pending, start] = useTransition();
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-11 text-muted-foreground md:h-8"
+      disabled={disabled || pending}
+      onClick={() =>
+        start(async () => {
+          const r = await resetTodoOrderAction();
+          if (!r.ok) toast.error(r.error);
+          else toast.success("Ordine automatico ripristinato");
+        })
+      }
+    >
+      <RotateCcw aria-hidden />
+      Ordine automatico
+    </Button>
   );
 }
 
@@ -110,12 +130,15 @@ function Empty({ pinned }: { pinned: boolean }) {
   );
 }
 
-/** Home "Da fare": Appuntamenti, In cima (pinned, user order), Da fare (by priority), In attesa del cliente. */
+/**
+ * Home "Da fare": Appuntamenti, In cima (pinned), Da fare (by priority until the user drags it),
+ * In attesa del cliente (by waiting time). In cima and Da fare are reordered by drag and drop.
+ */
 export function TodoList({ data }: { data: TodoListData }) {
   const hydrated = useHydrated();
   const [waitingOpen, setWaitingOpen] = useState(false);
   const waitingId = useId();
-  const { pinned, todo, waiting, todayEvents } = data;
+  const { pinned, todo, waiting, todayEvents, manualOrder } = data;
   return (
     <div className="space-y-6" data-hydrated={hydrated}>
       {todayEvents.length > 0 && (
@@ -126,27 +149,19 @@ export function TodoList({ data }: { data: TodoListData }) {
 
       {pinned.length > 0 && (
         <Section title="In cima" icon={<Pin className="size-4 text-brand" aria-hidden />} count={pinned.length}>
-          <ul className={LIST}>
-            {pinned.map((item, i) => (
-              <Row
-                key={`${item.kind}:${item.id}`}
-                item={item}
-                pin={{ pinId: item.pinId!, first: i === 0, last: i === pinned.length - 1 }}
-              />
-            ))}
-          </ul>
+          <SortableList list="pinned" items={pinned} />
         </Section>
       )}
 
-      <Section title="Da fare" count={todo.length}>
+      <Section
+        title="Da fare"
+        count={todo.length}
+        action={manualOrder && todo.length > 1 ? <AutoOrderButton disabled={!hydrated} /> : undefined}
+      >
         {todo.length === 0 ? (
           <Empty pinned={pinned.length > 0} />
         ) : (
-          <ul className={LIST}>
-            {todo.map((item) => (
-              <Row key={`${item.kind}:${item.id}`} item={item} pin={null} />
-            ))}
-          </ul>
+          <SortableList list="todo" items={todo} />
         )}
       </Section>
 
@@ -163,7 +178,7 @@ export function TodoList({ data }: { data: TodoListData }) {
             <CollapsibleContent>
               <ul className={LIST}>
                 {waiting.map((item) => (
-                  <Row key={item.id} item={item} pin={null} waiting />
+                  <TodoRow key={item.id} item={item} pinned={false} move={null} waiting />
                 ))}
               </ul>
             </CollapsibleContent>

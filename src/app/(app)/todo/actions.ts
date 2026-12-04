@@ -3,17 +3,17 @@
 import { revalidatePath } from "next/cache";
 import { ZodError } from "zod";
 import { getDb } from "@/db/client";
-import type { PinDirection, PinKind } from "@/domain/priority";
+import type { ItemRef, PinKind, ReorderList } from "@/domain/priority";
 import { requireUser } from "@/lib/session";
 import { getDeps } from "@/server/deps";
 import { userMessage } from "@/server/errors";
 import { addTask, completeTask, deleteTask, reopenTask, type TaskInput } from "@/server/tasks";
-import { movePin, pinItem, unpinItem } from "@/server/todo";
+import { pinItem, reorderTodo, resetTodoOrder, unpinItem } from "@/server/todo";
 
 /**
  * Home "Da fare" and job "Attività" actions. Every action re-checks the session (the layout is
  * not a data boundary); the services check who may act on a task (author, assignee, admin) and
- * that pins belong to the caller.
+ * that pins and the saved order belong to the caller.
  */
 
 type Fail = { ok: false; error: string; field?: string };
@@ -21,6 +21,8 @@ export type TodoActionResult = { ok: true } | Fail;
 
 const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length < 100;
 const isKind = (v: unknown): v is PinKind => v === "job" || v === "task";
+const isRef = (v: unknown): v is ItemRef => !!v && typeof v === "object" && isKind((v as ItemRef).kind) && isId((v as ItemRef).refId);
+const MAX_ITEMS = 2000;
 const BAD: Fail = { ok: false, error: "Richiesta non valida" };
 
 function fail(e: unknown, context: string): Fail {
@@ -94,14 +96,25 @@ export async function pinAction(kind: PinKind, refId: string, pinned: boolean): 
   }
 }
 
-export async function movePinAction(pinId: string, dir: PinDirection): Promise<TodoActionResult> {
+export async function reorderTodoAction(list: ReorderList, items: ItemRef[]): Promise<TodoActionResult> {
   const user = await requireUser();
-  if (!isId(pinId) || (dir !== "up" && dir !== "down")) return BAD;
+  if ((list !== "pinned" && list !== "todo") || !Array.isArray(items) || items.length > MAX_ITEMS || !items.every(isRef)) return BAD;
   try {
-    movePin(getDb(), user.id, pinId, dir);
+    reorderTodo(getDb(), user.id, list, items, new Date());
     revalidatePath("/");
     return { ok: true };
   } catch (e) {
-    return fail(e, "movePin");
+    return fail(e, "reorderTodo");
+  }
+}
+
+export async function resetTodoOrderAction(): Promise<TodoActionResult> {
+  const user = await requireUser();
+  try {
+    resetTodoOrder(getDb(), user.id);
+    revalidatePath("/");
+    return { ok: true };
+  } catch (e) {
+    return fail(e, "resetTodoOrder");
   }
 }

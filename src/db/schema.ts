@@ -327,6 +327,21 @@ export const todoPin = sqliteTable(
   (t) => [uniqueIndex("todo_pin_user_kind_ref_uq").on(t.userId, t.kind, t.refId)],
 );
 
+/**
+ * A user's own order of the "Da fare" list, saved by drag and drop. No rows: automatic priority
+ * order. Items without a row (arrived later) are placed by priority among the ordered ones.
+ */
+export const todoOrder = sqliteTable(
+  "todo_order",
+  {
+    userId: text("userId").notNull(),
+    kind: text("kind", { enum: TODO_PIN_KINDS }).notNull(),
+    refId: text("refId").notNull(),
+    position: integer("position").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.kind, t.refId] })],
+);
+
 export const assignmentRule = sqliteTable("assignment_rule", {
   id: text("id").primaryKey(),
   workspace: text("workspace", { enum: ["rd", "re"] }).notNull(),
