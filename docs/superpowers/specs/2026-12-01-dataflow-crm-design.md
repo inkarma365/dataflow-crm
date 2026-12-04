@@ -62,8 +62,14 @@ Scelte dell'utente:
 - se è legata a una pratica, il completamento compare nella timeline della pratica.
 
 **Fissate** (`todo_pin`, per utente):
-- sono riordinabili con su/giù;
+- sono riordinabili (trascinamento, oppure su/giù dal menu);
 - una pratica fissata sparisce da sola quando diventa terminale o non è più assegnata all'utente.
+
+**Ordine manuale** (`todo_order`, per utente; richiesta dell'utente del 2026-12-04):
+- le schede di "In cima" e di "Da fare" si trascinano dalla maniglia (mouse, dito o tastiera); ogni lista si riordina al suo interno, per fissare una voce resta "Fissa in cima";
+- appena si riordina "Da fare", l'ordine scelto prevale sulla priorità; "Ordine automatico" lo cancella;
+- una voce arrivata dopo l'ultimo riordino si inserisce sopra la prima voce che ha punteggio più basso del suo, così un'emergenza nuova non finisce in fondo;
+- "In attesa del cliente" e gli appuntamenti non si riordinano.
 
 **Priorità** *(mia scelta)*:
 - punteggio:

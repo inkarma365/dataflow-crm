@@ -221,3 +221,38 @@ describe("rankTodo", () => {
     expect(r.todo.filter((x) => x.alert)).toHaveLength(3);
   });
 });
+
+describe("rankTodo with the user's own order", () => {
+  const order = (...items: { kind: "job" | "task"; id: string }[]) => items.map((x, position) => ({ kind: x.kind, refId: x.id, position }));
+
+  it("follows the saved order, whatever the priority says", () => {
+    const emg = job({ urgency: "emergenza" });
+    const std = job();
+    const t = task();
+    expect(ids(rankTodo([emg, std, t], [], NOW, order(t, std, emg)).todo)).toEqual([t.id, std.id, emg.id]);
+  });
+
+  it("slots a new item just above the first one it outranks", () => {
+    const low = task();
+    const high = job({ urgency: "emergenza" });
+    const mid = job({ urgency: "priorita" });
+    // the user put `low` first: a more urgent new item goes above it, a less urgent one goes last
+    expect(ids(rankTodo([low, high, mid], [], NOW, order(high, low)).todo)).toEqual([high.id, mid.id, low.id]);
+    const newer = task({ createdAt: NOW });
+    const old = task({ createdAt: daysAgo(1) });
+    expect(ids(rankTodo([mid, old, newer], [], NOW, order(old, mid)).todo)).toEqual([old.id, mid.id, newer.id]);
+  });
+
+  it("ignores saved places of items no longer in the list, and leaves pins and waiting jobs alone", () => {
+    const a = job({ urgency: "emergenza" });
+    const b = job();
+    const w = job({ status: "pronto" });
+    const gone = task();
+    const r = rankTodo([a, b, w], [], NOW, order(gone, w));
+    expect(ids(r.todo)).toEqual([a.id, b.id]);
+    expect(ids(r.waiting)).toEqual([w.id]);
+    const pinned = rankTodo([a, b], [{ id: "p", kind: "job", refId: a.id, position: 0 }], NOW, order(b, a));
+    expect(ids(pinned.pinned)).toEqual([a.id]);
+    expect(ids(pinned.todo)).toEqual([b.id]);
+  });
+});

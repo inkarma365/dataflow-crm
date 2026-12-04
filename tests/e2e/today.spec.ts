@@ -220,3 +220,105 @@ test("the job page Attività card adds a task for someone, read-only once the jo
   await expect(card.getByLabel("Nuova attività")).toHaveCount(0);
   await expect(card).toContainText("Pratica chiusa");
 });
+
+/** Positions of the given tasks in a section, as the user reads it (the DB is shared: others may sit in between). */
+async function orderOf(page: Page, name: string, titles: string[]) {
+  const rows = await section(page, name).getByRole("listitem").allInnerTexts();
+  return titles
+    .map((title) => ({ title, at: rows.findIndex((r) => r.includes(title)) }))
+    .sort((a, b) => a.at - b.at)
+    .map((x) => x.title);
+}
+
+const grip = (page: Page, label: string) => page.getByRole("button", { name: `Trascina per riordinare ${label}` });
+
+/** Drags the row by its grip onto another row's grip, with real pointer moves. */
+async function drag(page: Page, from: string, to: string) {
+  // both grips must be on screen and clear of the phone's bottom bar: put the target mid-viewport
+  await grip(page, to).evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const a = (await grip(page, from).boundingBox())!;
+  const b = (await grip(page, to).boundingBox())!;
+  const x = a.x + a.width / 2;
+  const startY = a.y + a.height / 2;
+  const endY = b.y + b.height / 2 + (b.y < a.y ? -4 : 4);
+  await page.mouse.move(x, startY);
+  await page.mouse.down();
+  await page.mouse.move(x, startY + (endY < startY ? -8 : 8), { steps: 2 });
+  await page.mouse.move(x, endY, { steps: 12 });
+  await page.waitForTimeout(100); // let dnd-kit measure the final position
+  await page.mouse.up();
+}
+
+/** Every server action of the home answers 200 once the new order is stored. */
+const saved = (page: Page) => page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/" && r.ok());
+
+test("dragging reorders Da fare; the order survives a reload and can go back to automatic", async ({ page }) => {
+  await login(page, OPERATOR);
+  const [one, two, three] = ["Uno", "Due", "Tre"].map((n) => `Trascina ${n} ${uid()}`);
+  await openHome(page);
+  for (const title of [one, two, three]) {
+    await addTaskFromHome(page, { title, due: "Oggi" });
+    await expect(section(page, "Da fare").getByRole("checkbox", { name: title })).toBeVisible({ timeout: 20_000 });
+  }
+  const todo = section(page, "Da fare");
+  const auto = await orderOf(page, "Da fare", [one, two, three]);
+  const [first, , last] = auto;
+
+  // pointer: the last of the three goes above the first
+  let stored = saved(page);
+  await drag(page, last, first);
+  await stored;
+  const dragged = [last, first, auto[1]];
+  await expect.poll(() => orderOf(page, "Da fare", dragged)).toEqual(dragged);
+  await page.reload();
+  await hydrated(page);
+  expect(await orderOf(page, "Da fare", dragged)).toEqual(dragged);
+
+  // keyboard: pick up, one step down, drop
+  stored = saved(page);
+  await grip(page, last).focus();
+  await page.keyboard.press("Space");
+  await expect(grip(page, last)).toHaveAttribute("aria-pressed", "true");
+  await page.waitForTimeout(100);
+  const rows = await todo.getByRole("listitem").allInnerTexts();
+  const below = rows.findIndex((r) => r.includes(last)) + 2; // 1-based position one step down
+  await page.keyboard.press("ArrowDown");
+  // the page may scroll smoothly first: wait for the announced position, not for a fixed time
+  await expect(page.locator("[id^=DndLiveRegion]").filter({ hasText: `${last}: posizione ${below} di` })).toHaveCount(1);
+  await page.keyboard.press("Space");
+  await stored;
+  await expect.poll(() => orderOf(page, "Da fare", dragged)).toEqual([first, last, auto[1]]);
+
+  // the "⋯" menu does the same with taps
+  stored = saved(page);
+  await rowMenu(page, last, "Sposta su");
+  await stored;
+  await page.reload();
+  await hydrated(page);
+  expect(await orderOf(page, "Da fare", dragged)).toEqual(dragged);
+
+  stored = saved(page);
+  await todo.getByRole("button", { name: "Ordine automatico" }).click();
+  await stored;
+  await expect(todo.getByRole("button", { name: "Ordine automatico" })).toHaveCount(0);
+  await expect.poll(() => orderOf(page, "Da fare", auto)).toEqual(auto);
+});
+
+test("dragging reorders the pinned rows", async ({ page }) => {
+  await login(page, OPERATOR);
+  const [one, two] = ["Prima", "Seconda"].map((n) => `Fissata ${n} ${uid()}`);
+  await openHome(page);
+  for (const title of [one, two]) {
+    await addTaskFromHome(page, { title });
+    await rowMenu(page, title, "Fissa in cima");
+    await expect(section(page, "In cima").getByRole("checkbox", { name: title })).toBeVisible({ timeout: 20_000 });
+  }
+  expect(await orderOf(page, "In cima", [one, two])).toEqual([one, two]);
+  const stored = saved(page);
+  await drag(page, two, one);
+  await stored;
+  await page.reload();
+  await hydrated(page);
+  expect(await orderOf(page, "In cima", [one, two])).toEqual([two, one]);
+  for (const title of [one, two]) await rowMenu(page, title, "Togli dalla cima");
+});

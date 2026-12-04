@@ -8,10 +8,11 @@ import { completeTaskAction, reopenTaskAction } from "@/app/(app)/todo/actions";
 import { UrgencyBadge } from "@/components/job/status-badge";
 import { WS_DOT } from "@/components/shell/nav-items";
 import { Checkbox } from "@/components/ui/checkbox";
-import type { Ranked, TodoTask } from "@/domain/priority";
+import type { TodoTask } from "@/domain/priority";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils";
-import { RowMenu, type PinPlace } from "./row-menu";
+import { DRAGGING, type RowProps } from "./row-drag";
+import { RowMenu } from "./row-menu";
 import { Reasons } from "./todo-row-job";
 
 /**
@@ -54,13 +55,18 @@ export function useCompleteTask(id: string, title: string) {
 }
 
 /** One of my tasks in the home list: checkbox (labelled by the title), job, due date, "⋯". */
-export function TodoRowTask({ item, pin }: { item: Ranked<TodoTask>; pin: PinPlace | null }) {
+export function TodoRowTask({ item, pinned, move, drag }: RowProps<TodoTask>) {
   const id = useId();
   const hydrated = useHydrated();
   const { done, pending, complete } = useCompleteTask(item.id, item.title);
   return (
-    <li className={cn("transition-opacity", done && "opacity-60")}>
-      <div className="flex items-start gap-1 py-1.5 pr-1 pl-1 md:pl-2">
+    <li
+      ref={drag?.ref}
+      style={drag?.style}
+      className={cn("transition-opacity", drag && "border-l-[3px] border-l-transparent", done && "opacity-60", drag?.dragging && DRAGGING)}
+    >
+      <div className={cn("flex items-start gap-1 py-1.5 pr-1", drag ? "pl-0" : "pl-1 md:pl-2")}>
+        {drag?.handle}
         <span className={CHECK_HIT}>
           <Checkbox
             id={id}
@@ -98,7 +104,7 @@ export function TodoRowTask({ item, pin }: { item: Ranked<TodoTask>; pin: PinPla
             {item.assignedBy && <span>da {item.assignedBy}</span>}
           </div>
         </div>
-        <RowMenu label={item.title} kind="task" refId={item.id} pin={pin} canDelete disabled={done} />
+        <RowMenu label={item.title} kind="task" refId={item.id} pinned={pinned} move={move} canDelete disabled={done} />
       </div>
     </li>
   );

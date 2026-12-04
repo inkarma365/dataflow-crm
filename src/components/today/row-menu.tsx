@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Loader2, MoreHorizontal, Pin, PinOff, Trash2 } from
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
-import { deleteTaskAction, movePinAction, pinAction } from "@/app/(app)/todo/actions";
+import { deleteTaskAction, pinAction } from "@/app/(app)/todo/actions";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -26,20 +26,21 @@ import {
 import type { PinKind } from "@/domain/priority";
 import { cn } from "@/lib/utils";
 
-/** Where a pinned row sits among the pinned ones (for Su / Giù). */
-export type PinPlace = { pinId: string; first: boolean; last: boolean };
+/** Where a row sits in its reorderable list (for Su / Giù, the single-tap alternative to dragging). */
+export type RowMove = { first: boolean; last: boolean; by: (delta: -1 | 1) => void };
 
 type Result = { ok: true } | { ok: false; error: string };
 
 /**
- * "⋯" of a home row: Fissa in cima / Togli dalla cima, Sposta su / giù for pinned rows, Elimina
+ * "⋯" of a home row: Fissa in cima / Togli dalla cima, Sposta su / giù in reorderable lists, Elimina
  * for tasks (with a confirmation). The 44 px trigger sits above the row's full-size link.
  */
 export function RowMenu({
   label,
   kind,
   refId,
-  pin,
+  pinned,
+  move,
   canDelete = false,
   disabled = false,
 }: {
@@ -47,7 +48,8 @@ export function RowMenu({
   label: string;
   kind: PinKind;
   refId: string;
-  pin: PinPlace | null;
+  pinned: boolean;
+  move: RowMove | null;
   canDelete?: boolean;
   disabled?: boolean;
 }) {
@@ -83,33 +85,28 @@ export function RowMenu({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-48">
-          {pin ? (
-            <>
-              <DropdownMenuItem
-                className="min-h-11 md:min-h-8"
-                disabled={pin.first}
-                onSelect={() => run(() => movePinAction(pin.pinId, "up"))}
-              >
-                <ArrowUp aria-hidden />
-                Sposta su
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                className="min-h-11 md:min-h-8"
-                disabled={pin.last}
-                onSelect={() => run(() => movePinAction(pin.pinId, "down"))}
-              >
-                <ArrowDown aria-hidden />
-                Sposta giù
-              </DropdownMenuItem>
-              <DropdownMenuItem className="min-h-11 md:min-h-8" onSelect={() => run(() => pinAction(kind, refId, false))}>
-                <PinOff aria-hidden />
-                Togli dalla cima
-              </DropdownMenuItem>
-            </>
-          ) : (
+          {!pinned && (
             <DropdownMenuItem className="min-h-11 md:min-h-8" onSelect={() => run(() => pinAction(kind, refId, true))}>
               <Pin aria-hidden />
               Fissa in cima
+            </DropdownMenuItem>
+          )}
+          {move && (
+            <>
+              <DropdownMenuItem className="min-h-11 md:min-h-8" disabled={move.first} onSelect={() => move.by(-1)}>
+                <ArrowUp aria-hidden />
+                Sposta su
+              </DropdownMenuItem>
+              <DropdownMenuItem className="min-h-11 md:min-h-8" disabled={move.last} onSelect={() => move.by(1)}>
+                <ArrowDown aria-hidden />
+                Sposta giù
+              </DropdownMenuItem>
+            </>
+          )}
+          {pinned && (
+            <DropdownMenuItem className="min-h-11 md:min-h-8" onSelect={() => run(() => pinAction(kind, refId, false))}>
+              <PinOff aria-hidden />
+              Togli dalla cima
             </DropdownMenuItem>
           )}
           {canDelete && (

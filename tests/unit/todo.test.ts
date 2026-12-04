@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/db";
 import { testDeps } from "../helpers/deps";
-import { job, jobAssignee, todoPin, user } from "@/db/schema";
+import { job, jobAssignee, todoOrder, todoPin, user } from "@/db/schema";
 import { createCustomer } from "@/server/customers";
 import { createEvent } from "@/server/events";
 import { createJob, intakeInput } from "@/server/jobs";
 import { addTask, completeTask, deleteTask } from "@/server/tasks";
-import { getTodo, movePin, PIN_NOT_FOUND, pinItem, unpinItem } from "@/server/todo";
+import { getTodo, pinItem, reorderTodo, resetTodoOrder, unpinItem } from "@/server/todo";
 import { UserError } from "@/server/errors";
 import { LIST_LIMIT } from "@/server/job-list";
 import { statusWhatsAppUrl } from "@/server/status";
@@ -244,29 +244,90 @@ describe("pins", () => {
     expect(db.select().from(todoPin).all()).toHaveLength(0);
   });
 
-  it("moves a pin up and down among the visible pins only", () => {
+  it("reorders the visible pins, leaving orphan pins and other users' pins alone", () => {
     const { db, deps, mk, setStatus } = setup();
-    const a = mk();
+    const a = mk({ assignees: ["u1", "u2"] });
     const gone = mk();
     const b = mk();
     const c = addTask(db, { title: "C" }, "u1", deps);
     for (const [k, id] of [["job", a.id], ["job", gone.id], ["job", b.id], ["task", c.id]] as const) pinItem(db, "u1", k, id);
+    pinItem(db, "u2", "job", a.id);
     setStatus(gone.id, "riconsegnato"); // orphan between a and b
-    const pinOf = (refId: string) =>
-      db.select().from(todoPin).where(and(eq(todoPin.userId, "u1"), eq(todoPin.refId, refId))).get()!.id;
+    const posOf = (userId: string, refId: string) =>
+      db.select().from(todoPin).where(and(eq(todoPin.userId, userId), eq(todoPin.refId, refId))).get()!.position;
+    const goneAt = posOf("u1", gone.id);
+    const brunoAt = posOf("u2", a.id);
 
-    movePin(db, "u1", pinOf(b.id), "up");
-    expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([b.id, a.id, c.id]);
-    movePin(db, "u1", pinOf(b.id), "up"); // already first: no-op
-    expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([b.id, a.id, c.id]);
-    movePin(db, "u1", pinOf(a.id), "down");
+    reorderTodo(db, "u1", "pinned", [{ kind: "task", refId: c.id }, { kind: "job", refId: a.id }, { kind: "job", refId: b.id }], NOW);
+    expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([c.id, a.id, b.id]);
+    // a pin the page did not send (arrived meanwhile) stays after the reordered ones
+    reorderTodo(db, "u1", "pinned", [{ kind: "job", refId: b.id }, { kind: "task", refId: c.id }], NOW);
     expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([b.id, c.id, a.id]);
-    movePin(db, "u1", pinOf(a.id), "down"); // already last
-    expect(ids(getTodo(db, "u1", NOW).pinned)).toEqual([b.id, c.id, a.id]);
-    // pins belong to their owner
-    expect(() => movePin(db, "u2", pinOf(a.id), "up")).toThrow(PIN_NOT_FOUND);
+    expect(posOf("u1", gone.id)).toBe(goneAt);
+    expect(posOf("u2", a.id)).toBe(brunoAt);
+  });
+});
+
+describe("reorderTodo (Da fare)", () => {
+  const ref = (kind: "job" | "task", refId: string) => ({ kind, refId });
+
+  it("saves the user's order over the priority one, until reset", () => {
+    const { db, deps, mk } = setup();
+    const emg = mk({ urgency: "emergenza", assignees: ["u1", "u2"] });
+    const std = mk({ assignees: ["u1", "u2"] });
+    const t = addTask(db, { title: "Chiamare" }, "u1", deps);
+    const auto = ids(getTodo(db, "u1", NOW).todo);
+    expect(auto[0]).toBe(emg.id);
+    expect(getTodo(db, "u1", NOW).manualOrder).toBe(false);
+
+    reorderTodo(db, "u1", "todo", [ref("task", t.id), ref("job", std.id), ref("job", emg.id)], NOW);
+    expect(ids(getTodo(db, "u1", NOW).todo)).toEqual([t.id, std.id, emg.id]);
+    expect(getTodo(db, "u1", NOW).manualOrder).toBe(true);
+    // each user has their own order
+    expect(ids(getTodo(db, "u2", NOW).todo)).toEqual([emg.id, std.id]);
+    expect(getTodo(db, "u2", NOW).manualOrder).toBe(false);
+
+    resetTodoOrder(db, "u1");
+    expect(ids(getTodo(db, "u1", NOW).todo)).toEqual(auto);
+    expect(getTodo(db, "u1", NOW).manualOrder).toBe(false);
   });
 
+  it("drops entries that are not in the caller's list and counts a repeated one once", () => {
+    const { db, deps, mk, setStatus } = setup();
+    const a = mk();
+    const b = mk();
+    const theirs = mk({ assignees: ["u2"] });
+    const closed = mk();
+    setStatus(closed.id, "annullato");
+    const pinned = addTask(db, { title: "In cima" }, "u1", deps);
+    pinItem(db, "u1", "task", pinned.id);
+
+    reorderTodo(
+      db,
+      "u1",
+      "todo",
+      [ref("job", theirs.id), ref("job", b.id), ref("job", closed.id), ref("task", pinned.id), ref("job", b.id), ref("job", a.id)],
+      NOW,
+    );
+    expect(db.select().from(todoOrder).all().sort((x, y) => x.position - y.position).map((x) => x.refId)).toEqual([b.id, a.id]);
+    // nothing valid: the saved order stays
+    reorderTodo(db, "u1", "todo", [ref("job", theirs.id)], NOW);
+    expect(ids(getTodo(db, "u1", NOW).todo)).toEqual([b.id, a.id]);
+  });
+
+  it("places a job arrived after the drag by priority, and forgets a deleted task", () => {
+    const { db, deps, mk } = setup();
+    const a = mk();
+    const t = addTask(db, { title: "Da cancellare" }, "u1", deps);
+    reorderTodo(db, "u1", "todo", [ref("task", t.id), ref("job", a.id)], NOW);
+    const emg = mk({ urgency: "emergenza" });
+    expect(ids(getTodo(db, "u1", NOW).todo)[0]).toBe(emg.id);
+    deleteTask(db, t.id, "u1");
+    expect(db.select().from(todoOrder).all().map((x) => x.refId)).toEqual([a.id]);
+  });
+});
+
+describe("pins", () => {
   it("ignores orphan pins: closed or unassigned job, completed or deleted task", () => {
     const { db, deps, mk, setStatus } = setup();
     const closed = mk();
