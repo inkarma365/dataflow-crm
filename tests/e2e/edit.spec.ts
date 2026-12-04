@@ -25,7 +25,11 @@ test("Modifica cliente from the job header: new email, tax code, privacy consent
   await expect(dialog.getByRole("alert")).toContainText("Email non valida");
   await dialog.getByLabel("Email").fill(email);
   await dialog.getByLabel("Codice fiscale").fill("RSSMRA80A01F205X");
-  await dialog.getByLabel("Indirizzo").fill("Via Roma 1, Milano");
+  await dialog.getByLabel("Via").fill("Via Roma");
+  await dialog.getByLabel("Civico", { exact: true }).fill("1");
+  await dialog.getByLabel("CAP", { exact: true }).fill("20121");
+  await dialog.getByLabel("Città").fill("Milano");
+  await dialog.getByLabel("Provincia").fill("MI");
   await dialog.getByLabel("Consenso privacy acquisito").click();
   await dialog.getByRole("button", { name: "Salva" }).click();
   await expect(dialog).toBeHidden({ timeout: 20_000 });
@@ -34,6 +38,7 @@ test("Modifica cliente from the job header: new email, tax code, privacy consent
   await header(page).getByRole("link", { name: job.name }).click();
   await expect(page.getByRole("heading", { level: 1, name: job.name })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("RSSMRA80A01F205X")).toBeVisible();
+  await expect(page.getByText("Via Roma 1", { exact: false }).first()).toBeVisible();
   await expect(page.getByText(/Consenso del \d{2}\/\d{2}\/\d{4}/)).toBeVisible();
 
   // revoke from the customer page
