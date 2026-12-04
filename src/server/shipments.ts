@@ -39,7 +39,7 @@ import { trackingUrl } from "@/domain/tracking-links";
 import { formatEuro } from "@/lib/format";
 import { uploadsDir } from "@/server/attachments";
 import type { Deps } from "@/server/deps";
-import { UserError } from "@/server/errors";
+import { UserError, userMessage } from "@/server/errors";
 import { createEvent } from "@/server/events";
 import { JOB_CLOSED } from "@/server/job-edit";
 import { PaccofacileError, paccofacileUserMessage } from "@/server/paccofacile/errors";
@@ -1127,4 +1127,23 @@ export async function cancelShipment(
     );
     return { shipment: toShipmentView(row, now), refundOnPaccofacile: paid };
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Errors for server actions
+// ---------------------------------------------------------------------------------------------
+
+export type ShipmentFailure = { error: string; fieldErrors?: ShipmentFieldErrors };
+
+/**
+ * Message for the UI: Paccofacile errors in Italian (`paccofacileUserMessage`), address problems
+ * with their inline field errors, user errors verbatim, anything else generic (and logged).
+ */
+export function shipmentFailure(e: unknown, context: string): ShipmentFailure {
+  if (e instanceof ShipmentAddressError) return { error: e.message, fieldErrors: e.fields };
+  if (e instanceof PaccofacileError) {
+    console.error(`[${context}] Paccofacile ${e.kind}`);
+    return { error: paccofacileUserMessage(e) };
+  }
+  return { error: userMessage(e, context) };
 }

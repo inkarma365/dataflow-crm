@@ -12,6 +12,7 @@ import { createCustomer, type CustomerInput } from "@/server/customers";
 import type { Deps } from "@/server/deps";
 import { createJob, intakeInput } from "@/server/jobs";
 import { loadJobPage } from "@/server/job-page";
+import { PaccofacileError } from "@/server/paccofacile/errors";
 import { createFakePaccofacileClient } from "@/server/paccofacile/fake";
 import { getSettings, updateSettings } from "@/server/settings";
 import {
@@ -31,6 +32,7 @@ import {
   SAVE_UNCERTAIN,
   SHIPMENT_BUSY,
   ShipmentAddressError,
+  shipmentFailure,
   shippingVars,
 } from "@/server/shipments";
 import { shippingTick } from "@/server/shipping-worker";
@@ -633,3 +635,21 @@ describe("job page and templates", () => {
 });
 
 void job;
+
+describe("shipmentFailure (server actions)", () => {
+  it("maps Paccofacile errors to Italian, keeps field errors, hides unknown errors", () => {
+    expect(shipmentFailure(new PaccofacileError("rete", []), "t")).toEqual({ error: "Paccofacile non risponde. Riprova tra poco." });
+    expect(shipmentFailure(new PaccofacileError("credito", ["CREDIT_NOT_ENOUGH"]), "t").error).toBe(
+      "Credito Paccofacile insufficiente. Ricarica il conto e riprova.",
+    );
+    const f = shipmentFailure(new ShipmentAddressError("Manca", { customer: { phone: "Serve" } }), "t");
+    expect(f).toEqual({ error: "Manca", fieldErrors: { customer: { phone: "Serve" } } });
+    const orig = console.error;
+    console.error = () => {};
+    try {
+      expect(shipmentFailure(new Error("boom /secret/path"), "t").error).toBe("Operazione non riuscita. Riprova tra poco.");
+    } finally {
+      console.error = orig;
+    }
+  });
+});

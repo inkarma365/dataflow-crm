@@ -4,6 +4,7 @@ import { getDb } from "@/db/client";
 import type { CustomerOption, IntakeAfter, IntakePayload, LinkableJob } from "@/domain/intake";
 import { requireUser } from "@/lib/session";
 import { findCustomers } from "@/server/customers";
+import { quotePreview, shipmentFailure, type QuotePreviewInput, type QuotePreviewResult } from "@/server/shipments";
 import { getDeps } from "@/server/deps";
 import {
   linkableRecoveryJobs,
@@ -41,4 +42,20 @@ export async function linkableJobsAction(customerId: string): Promise<LinkableJo
   await requireUser();
   if (typeof customerId !== "string" || !customerId) return [];
   return linkableRecoveryJobs(getDb(), customerId);
+}
+
+/**
+ * Intake "Ritiro con corriere": indicative services before the job exists (localities and
+ * parcels only, to the lab by default). Nothing is saved on Paccofacile.
+ */
+export async function quotePreviewAction(
+  input: QuotePreviewInput,
+): Promise<({ ok: true } & QuotePreviewResult) | { ok: false; error: string }> {
+  await requireUser();
+  if (typeof input !== "object" || input === null) return { ok: false, error: "Richiesta non valida" };
+  try {
+    return { ok: true, ...(await quotePreview(getDb(), input, getDeps())) };
+  } catch (e) {
+    return { ok: false, error: shipmentFailure(e, "quotePreview").error };
+  }
 }
