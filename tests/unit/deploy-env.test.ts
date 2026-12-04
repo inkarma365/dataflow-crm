@@ -68,6 +68,13 @@ describe("deployEnvReport", () => {
     expect(deployEnvReport({ ...good, AUTH_RATE_LIMIT_DISABLED: "1" }, opts).errors.join()).toMatch(/AUTH_RATE_LIMIT_DISABLED/);
   });
 
+  it("refuses fake shipping and places transports (error, not warning)", () => {
+    const r = deployEnvReport({ ...good, PACCOFACILE_TRANSPORT: "fake", PLACES_TRANSPORT: "fake" }, opts);
+    expect(r.errors.join()).toMatch(/PACCOFACILE_TRANSPORT=fake/);
+    expect(r.errors.join()).toMatch(/PLACES_TRANSPORT=fake/);
+    expect(deployEnvReport({ ...good, PACCOFACILE_TRANSPORT: "" }, opts).errors).toEqual([]);
+  });
+
   it("warns, without failing, when push or email will be off", () => {
     const noPush = deployEnvReport({ ...good, VAPID_PRIVATE_KEY: "" }, opts);
     expect(noPush.errors).toEqual([]);

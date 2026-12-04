@@ -17,7 +17,7 @@ function isInside(child: string, parent: string): boolean {
  * every deploy and by hand). Messages name variables and problems, never values.
  * Errors: everything productionEnvErrors refuses at start-up, plus a missing .env, a .env readable
  * by others, no PORT, DATA_DIR inside the app folder (a deploy replaces that folder) and the
- * test-only switches. Warnings: features that will be off (push, email) or surprising.
+ * test-only switches (AUTH_RATE_LIMIT_DISABLED, fake Paccofacile / Places transports). Warnings: features that will be off (push, email) or surprising.
  * `envMode` is the .env permission bits (null = no .env); `appDir` and relative DATA_DIR resolve
  * against the current directory, which is the app folder for the server and for the scripts.
  */
@@ -48,6 +48,11 @@ export function deployEnvReport(env: Env, opts: { appDir: string; envMode: numbe
       errors.push("DATA_DIR è dentro la cartella dell'app: il deploy sostituisce quella cartella. Usa una cartella fuori (es. /home/<utente>/crm-data).");
     }
   }
+
+  for (const k of ["PACCOFACILE_TRANSPORT", "PLACES_TRANSPORT"]) {
+    if (val(k) === "fake") errors.push(`${k}=fake è solo per test ed e2e: toglila (in produzione le risposte sarebbero finte).`);
+  }
+  if (val("PACCOFACILE_ALLOW_LIVE_IN_DEV")) warnings.push("PACCOFACILE_ALLOW_LIVE_IN_DEV serve solo in sviluppo: in produzione è inutile, toglila.");
 
   if (val("AUTH_RATE_LIMIT_DISABLED") === "1") errors.push("AUTH_RATE_LIMIT_DISABLED=1 è solo per i test e2e: toglilo (limite ai tentativi di login).");
 

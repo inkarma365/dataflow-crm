@@ -26,3 +26,22 @@ export function parseEuro(raw: string): number | null {
 export function centsToInput(cents: number): string {
   return (cents / 100).toFixed(2).replace(".", ",");
 }
+
+const API_DECIMAL = /^(-)?(\d+)(?:\.(\d+))?$/;
+
+/**
+ * Decimal amount from an API ("6.79", "6.7", "6", 5.57, "-1.20") → integer cents, parsed on the
+ * digits (never `parseFloat(x) * 100`). A third decimal and beyond rounds half away from zero.
+ * Throws on anything else (empty, comma decimals, exponent, NaN).
+ */
+export function toCents(value: string | number): number {
+  const s = typeof value === "number" ? (Number.isFinite(value) ? String(value) : "") : value.trim();
+  const m = API_DECIMAL.exec(s);
+  if (!m) throw new Error(`Importo non valido: ${JSON.stringify(value)}`);
+  const [, minus, int, dec = ""] = m;
+  const two = dec.padEnd(2, "0").slice(0, 2);
+  let cents = Number(int) * 100 + Number(two);
+  if (dec.length > 2 && Number(dec[2]) >= 5) cents += 1;
+  if (!Number.isSafeInteger(cents)) throw new Error(`Importo non valido: ${JSON.stringify(value)}`);
+  return minus && cents !== 0 ? -cents : cents;
+}
