@@ -142,6 +142,8 @@ describe("envelope and errors", () => {
     expect(thrown(() => parseEnvelope(200, errorEnvelope(4000, ["SOMETHING"]))).kind).toBe("validazione");
     expect(thrown(() => parseEnvelope(502, "<html>Bad gateway</html>")).kind).toBe("server");
     expect(thrown(() => parseEnvelope(400, errorEnvelope(4000, ["CREDIT_NOT_ENOUGH"]))).kind).toBe("credito");
+    // a server error is never a definite refusal, even when it talks about credit (the charge may be done)
+    expect(thrown(() => parseEnvelope(502, errorEnvelope(1, ["credit service unavailable"]))).kind).toBe("server");
     expect(thrown(() => parseEnvelope(401, errorEnvelope(0, "Unauthorized"))).kind).toBe("credenziali");
   });
 
@@ -287,6 +289,9 @@ describe("client", () => {
     t += 60_001;
     await c.quote(QUOTE_BODY);
     expect(calls).toHaveLength(3);
+    // the check before save / buy never takes the cached answer
+    await c.quote(QUOTE_BODY, { fresh: true });
+    expect(calls).toHaveLength(4);
   });
 
   it("treats a label validation error as not ready, a wrong id as an error", async () => {

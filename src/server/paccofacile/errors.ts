@@ -53,13 +53,15 @@ const CREDIT_HINT = /credit|credito|saldo|balance|insufficien|fund/i;
  * Error kind from the HTTP status and the flattened messages.
  * - 401/403, or 500 with no message on a call without parameters (account, credit, carriers: keys of
  *   the wrong environment, risposte-verificate.md §2) → credenziali;
- * - a message about credit (TODO(task0): verificare l'errore reale di `buy` senza credito) → credito;
+ * - a message about credit on a 4xx or an HTTP 200 refusal (TODO(task0): verificare l'errore reale
+ *   di `buy` senza credito) → credito. Never on 5xx: a server error is not a definite refusal, the
+ *   charge may have happened, so it stays `server` (uncertain);
  * - other 4xx, or HTTP 200 with `header.status` ≠ SUCCESS → validazione;
  * - 429 and 5xx → server.
  */
 export function classify(httpStatus: number, messages: string[], opts: { credentialsProbe?: boolean } = {}): PaccofacileErrorKind {
   if (httpStatus === 401 || httpStatus === 403) return "credenziali";
-  if (messages.some((m) => CREDIT_HINT.test(m))) return "credito";
+  if (httpStatus < 500 && messages.some((m) => CREDIT_HINT.test(m))) return "credito";
   if (httpStatus >= 500 && messages.length === 0 && opts.credentialsProbe) return "credenziali";
   if (httpStatus === 429 || httpStatus >= 500) return "server";
   return "validazione";

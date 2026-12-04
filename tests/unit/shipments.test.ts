@@ -13,18 +13,19 @@ import type { Deps } from "@/server/deps";
 import { createJob, intakeInput } from "@/server/jobs";
 import { loadJobPage } from "@/server/job-page";
 import { PaccofacileError } from "@/server/paccofacile/errors";
-import { createFakePaccofacileClient } from "@/server/paccofacile/fake";
+import { createFakePaccofacileClient, fakePriceCents } from "@/server/paccofacile/fake";
 import type { QuoteResult } from "@/server/paccofacile/types";
 import { getSettings, updateSettings } from "@/server/settings";
 import {
   BILLING_MISSING,
   BUY_UNCERTAIN,
   LOCALITY_MISMATCH,
+  PAY_CHANGED,
   PICKUP_EXPIRED_BEFORE_BUY,
   PICKUP_GONE_NO_SERVICE,
   REBOOK_FAILED,
   cancelShipment,
-  confirmShipment,
+  confirmShipment as confirmShipmentRaw,
   createDraft,
   labelAbsPath,
   listJobShipments,
@@ -79,6 +80,8 @@ const CUSTOMER_ADDRESS = {
   province: "RM",
 };
 
+const fakeStates = new WeakMap<object, Parameters<typeof fakePriceCents>[0]>();
+
 function setup(c: Partial<CustomerInput> = {}, opts: { address?: typeof CUSTOMER_ADDRESS | null } = {}) {
   const db = createTestDb();
   db.insert(user).values({ id: "u1", name: "Anna", email: "anna@x.it", role: "user" }).run();
@@ -89,6 +92,7 @@ function setup(c: Partial<CustomerInput> = {}, opts: { address?: typeof CUSTOMER
   updateSettings(db, { shipping: { lab: LAB } });
   let now = START;
   const t = testDeps({ now: () => now });
+  fakeStates.set(db, t.paccofacile);
   const { job: j } = createJob(
     db,
     intakeInput.parse({
@@ -125,6 +129,20 @@ const row = (s: Setup, id: string) => s.db.select().from(shipment).where(eq(ship
 /** formatEuro uses a no-break space before "€". */
 const sp = (x: string) => x.replace(/\u00a0/g, " ");
 const notes = (s: Setup) => s.db.select().from(note).where(eq(note.jobId, s.job.id)).all().map((n) => sp(n.body));
+/**
+ * The sheet always sends the price on its button: here, unless the test sets it, the price the
+ * fake quotes for that service and those parcels (a payment without it is refused).
+ */
+function confirmShipment(db: Setup["db"], input: Parameters<typeof confirmShipmentRaw>[1], userId: string, deps: Deps) {
+  if (input.expectedCostCents !== undefined || input.payLater === true) return confirmShipmentRaw(db, input, userId, deps);
+  const saved = db.select().from(shipment).where(eq(shipment.id, input.shipmentId)).get();
+  const parcels = input.parcels ?? saved?.parcels ?? [];
+  const insured = input.insuranceCents !== undefined ? input.insuranceCents || null : (saved?.insuranceCents ?? null);
+  const state = fakeStates.get(db);
+  const expected = state ? fakePriceCents(state, input.serviceId, parcels.map((p) => (p.type === "pacco" ? Math.max(1, p.weightGrams / 1000) : 1)), insured) : null;
+  return confirmShipmentRaw(db, { ...input, expectedCostCents: expected ?? undefined }, userId, deps);
+}
+
 const draft = (s: Setup, direction: "ritiro" | "ritorno" = "ritiro") => createDraft(s.db, { jobId: s.job.id, direction }, "u1", s.deps);
 
 async function bought(s: Setup, opts: { serviceId?: number; direction?: "ritiro" | "ritorno"; notifyCustomer?: boolean } = {}) {
@@ -280,11 +298,11 @@ describe("confirmShipment", () => {
     expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
     expect(s.sent).toHaveLength(0);
 
-    await expect(payShipment(s.db, { shipmentId: d.id }, "u1", s.deps)).rejects.toThrow("Credito insufficiente");
+    await expect(payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents }, "u1", s.deps)).rejects.toThrow("Credito insufficiente");
     expect(s.paccofacile.calls.buy).toBe(0);
 
     s.paccofacile.creditCents = 2000;
-    const paid = await payShipment(s.db, { shipmentId: d.id }, "u1", s.deps);
+    const paid = await payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents }, "u1", s.deps);
     expect(paid.shipment.status).toBe("pagata");
     expect(paid.shipment.lastError).toBeNull();
     expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 1 });
@@ -356,10 +374,10 @@ describe("confirmShipment", () => {
     await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps);
     s.paccofacile.creditCents = 5000;
     s.db.update(shipment).set({ buyStartedAt: START }).where(eq(shipment.id, d.id)).run(); // the process died during buy
-    await expect(payShipment(s.db, { shipmentId: d.id }, "u1", s.deps)).rejects.toThrow("Pagamento da verificare");
+    await expect(payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents }, "u1", s.deps)).rejects.toThrow("Pagamento da verificare");
     expect(row(s, d.id)).toMatchObject({ status: "errore", lastError: BUY_UNCERTAIN });
     expect(s.paccofacile.calls.buy).toBe(0);
-    await expect(payShipment(s.db, { shipmentId: d.id }, "u1", s.deps)).rejects.toThrow("Pagamento da verificare");
+    await expect(payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents }, "u1", s.deps)).rejects.toThrow("Pagamento da verificare");
     expect(s.paccofacile.calls.buy).toBe(0);
     expect(notes(s)).toContain(`Ritiro da controllare: ${BUY_UNCERTAIN}`);
   });
@@ -373,7 +391,7 @@ describe("confirmShipment", () => {
     );
     expect(row(s, d.id)).toMatchObject({ status: "creata", buyStartedAt: null });
     s.paccofacile.failures.push({ op: "buy", network: true });
-    await expect(payShipment(s.db, { shipmentId: d.id }, "u1", s.deps)).rejects.toThrow(BUY_UNCERTAIN);
+    await expect(payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents }, "u1", s.deps)).rejects.toThrow(BUY_UNCERTAIN);
     expect(row(s, d.id).status).toBe("errore");
     expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 2 });
   });
@@ -685,7 +703,7 @@ describe("open points: expired pickup day and the way out of errore", () => {
     s.paccofacile.creditCents = 5000;
     s.advance(2 * DAY); // Friday 4 December: Thursday's pickup is gone
 
-    const r = await payShipment(s.db, { shipmentId: d.id }, "u1", s.deps);
+    const r = await payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents }, "u1", s.deps);
     expect(r.requote).toEqual({
       previous: { pickupDate: "2026-12-03", pickupRange: "AM", costCents: 679 },
       next: { serviceId: 108, carrier: "GLS", pickupDate: "2026-12-07", pickupRange: "AM", costCents: 679 },
@@ -694,11 +712,11 @@ describe("open points: expired pickup day and the way out of errore", () => {
     expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });
 
     // an accept that does not match the fresh quote is not paid either
-    const stale = await payShipment(s.db, { shipmentId: d.id, accept: { pickupDate: "2026-12-03", pickupRange: "AM", costCents: 679 } }, "u1", s.deps);
+    const stale = await payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents, accept: { pickupDate: "2026-12-03", pickupRange: "AM", costCents: 679 } }, "u1", s.deps);
     expect(stale.requote?.next.pickupDate).toBe("2026-12-07");
     expect(s.paccofacile.calls.buy).toBe(0);
 
-    const paid = await payShipment(s.db, { shipmentId: d.id, accept: { pickupDate: "2026-12-07", pickupRange: "AM", costCents: 679 } }, "u1", s.deps);
+    const paid = await payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents, accept: { pickupDate: "2026-12-07", pickupRange: "AM", costCents: 679 } }, "u1", s.deps);
     expect(paid.requote).toBeUndefined();
     expect(paid.shipment).toMatchObject({ status: "pagata", pickupDate: "2026-12-07", costCents: 679, customerPriceCents: 679 });
     expect(paid.shipment.pfShipmentId).not.toBe(oldPf);
@@ -721,7 +739,7 @@ describe("open points: expired pickup day and the way out of errore", () => {
       let n = 0;
       s.deps.shipping = () => ({ ...base, quote: async (body) => (++n === 2 ? change(await base.quote(body)) : base.quote(body)) });
     };
-    const pay = () => payShipment(s.db, { shipmentId: d.id, accept }, "u1", s.deps);
+    const pay = () => payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents, accept }, "u1", s.deps);
     return { s, id: d.id, oldPf, pay, second };
   }
   const change108 = (set: Partial<QuoteResult["services"][number]>) => (q: QuoteResult) => ({
@@ -820,7 +838,7 @@ describe("open points: expired pickup day and the way out of errore", () => {
     const r = await resolveShipmentError(s.db, { shipmentId: d.id, outcome: "non_pagata" }, "u1", s.deps);
     expect(r.shipment).toMatchObject({ status: "creata", lastError: null });
     expect(notes(s)).toContain("Verificato su Paccofacile: spedizione al cliente creata ma non pagata. Da pagare.");
-    const paid = await payShipment(s.db, { shipmentId: d.id }, "u1", s.deps);
+    const paid = await payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents }, "u1", s.deps);
     expect(paid.shipment.status).toBe("pagata");
     expect(s.paccofacile.calls).toMatchObject({ save: 1, buy: 2 });
   });
@@ -1010,12 +1028,57 @@ describe("review regressions", () => {
         throw new PaccofacileError("rete", []);
       },
     });
-    const e = await payShipment(s.db, { shipmentId: d.id }, "u1", s.deps).catch((x) => x);
+    const e = await payShipment(s.db, { shipmentId: d.id, expectedCostCents: row(s, d.id).costCents }, "u1", s.deps).catch((x) => x);
     expect(e).toBeInstanceOf(Error);
     expect(e.message).not.toContain(REBOOK_FAILED);
     expect(row(s, d.id).lastError ?? "").not.toContain(REBOOK_FAILED);
     expect(row(s, d.id).status).toBe("creata");
     expect(s.paccofacile.calls.buy ?? 0).toBe(0);
+  });
+
+  it("paying needs the price the operator saw; a shipment changed elsewhere is not paid", async () => {
+    const s = setup();
+    const d = draft(s);
+    await expect(confirmShipmentRaw(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow("Aggiorna la pagina prima di pagare.");
+    expect(s.paccofacile.calls.save ?? 0).toBe(0);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", payLater: true }, "u1", s.deps);
+    await expect(payShipment(s.db, { shipmentId: d.id, expectedCostCents: 500 }, "u1", s.deps)).rejects.toThrow(PAY_CHANGED);
+    expect(s.paccofacile.calls.buy ?? 0).toBe(0);
+  });
+
+  it("cancel after a restart during buy (worker not passed yet) → counts as paid, refund on Paccofacile", async () => {
+    const s = setup();
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", payLater: true }, "u1", s.deps);
+    s.db.update(shipment).set({ buyStartedAt: START }).where(eq(shipment.id, d.id)).run(); // the process died during buy
+    const r = await cancelShipment(s.db, { shipmentId: d.id }, "u1", s.deps);
+    expect(r.refundOnPaccofacile).toBe(true);
+  });
+
+  it("label worker: a shipment of the other environment is never asked for its detail", async () => {
+    const s = setup();
+    const paid = await bought(s);
+    s.db.update(shipment).set({ status: "etichetta_pronta", trackingNumbers: [], environment: "live" }).where(eq(shipment.id, paid.id)).run();
+    const before = s.paccofacile.calls.detail ?? 0;
+    await refreshLabel(s.db, { shipmentId: paid.id }, "u1", s.deps).catch(() => null);
+    expect(s.paccofacile.calls.detail ?? 0).toBe(before);
+  });
+
+  it("label download: a shipment delivered meanwhile stays consegnata", async () => {
+    const s = setup();
+    s.paccofacile.labelReadyAfter = 99;
+    const paid = await bought(s);
+    s.paccofacile.labelReadyAfter = 0;
+    const base = s.deps.shipping(s.db)!;
+    s.deps.shipping = () => ({
+      ...base,
+      label: async (id: number) => {
+        s.db.update(shipment).set({ status: "consegnata" }).where(eq(shipment.id, paid.id)).run(); // riconsegnato meanwhile
+        return base.label(id);
+      },
+    });
+    await refreshLabel(s.db, { shipmentId: paid.id }, "u1", s.deps);
+    expect(row(s, paid.id).status).toBe("consegnata");
   });
 
   it("the pickup day passes between save and buy → nothing paid, the next 'Paga' rebooks", async () => {

@@ -22,6 +22,8 @@ export async function placesRoute(req: Request, handle: typeof autocompleteReque
 
 /** The JSON body `{ q?, id?, s }` as search params (string values only), or null when invalid. */
 export async function bodyParams(req: Request): Promise<URLSearchParams | null> {
+  // a declared length over the limit is refused before reading the body
+  if (Number(req.headers.get("content-length") ?? 0) > BODY_MAX) return null;
   const text = await req.text().catch(() => "");
   if (!text || text.length > BODY_MAX) return null;
   let data: unknown;

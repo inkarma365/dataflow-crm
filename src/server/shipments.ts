@@ -374,6 +374,19 @@ function titleCase(s: string): string {
     .replace(/\p{L}+/gu, (w, at: number) => (at > 0 && small.has(w) ? w : w[0].toUpperCase() + w.slice(1)));
 }
 
+/**
+ * What a failure looks like in the server log: kind and codes only. Provider messages (SMTP,
+ * Paccofacile) may repeat the recipient's email, name or address, so they are never logged.
+ */
+export function logSafe(e: unknown): string {
+  if (e instanceof PaccofacileError) return `Paccofacile ${e.kind}${e.httpStatus ? ` HTTP ${e.httpStatus}` : ""}${e.code != null ? ` code=${e.code}` : ""}`;
+  if (e instanceof Error) {
+    const code = (e as { code?: unknown; responseCode?: unknown }).responseCode ?? (e as { code?: unknown }).code;
+    return `${e.name}${typeof code === "string" || typeof code === "number" ? ` ${code}` : ""}`;
+  }
+  return typeof e;
+}
+
 /** `buy` billing from the settings; mandatory in live (no silent default on money), sandbox falls back to ricevuta/mensile. */
 function billingFor(settings: Settings, environment: ShippingEnvironment): Pick<BuyBody, "billing_type" | "billing_date"> {
   const b = settings.shipping.billing;
@@ -676,7 +689,9 @@ const confirmInput = z
     payLater: z.boolean().optional(),
   })
   .strict()
-  .refine((v) => v.pricingMode !== "libero" || v.customerPriceCents != null, { message: "Indica il prezzo al cliente", path: ["customerPriceCents"] });
+  .refine((v) => v.pricingMode !== "libero" || v.customerPriceCents != null, { message: "Indica il prezzo al cliente", path: ["customerPriceCents"] })
+  // paying needs the price the operator saw: without it a different quote could be bought
+  .refine((v) => v.payLater === true || v.expectedCostCents != null, { message: "Aggiorna la pagina prima di pagare.", path: ["expectedCostCents"] });
 export type ConfirmShipmentInput = z.input<typeof confirmInput>;
 
 export type ShipmentResult = {
@@ -787,7 +802,8 @@ async function saveAndBuy(
     const insuranceCents = insuranceGiven ? v.insuranceCents : s.insuranceCents;
     const p = await shippingParties(db, s.jobId, s.direction, client, settings);
     if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
-    const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels, insuranceCents }));
+    // fresh: the operator saw a cached quote, the price and day that get paid are checked now
+    const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels, insuranceCents }), { fresh: true });
     const service = quote.services.find((x) => x.serviceId === v.serviceId);
     if (!service && ctx.rebook) return abandonExpired(db, s, byUserId, deps);
     if (!service) throw new UserError("Il corriere scelto non è più disponibile per questa spedizione: scegline un altro.");
@@ -873,7 +889,7 @@ async function saveAndBuy(
         addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "non creato")} su Paccofacile: ${message}`, at);
         throw new UserError(message);
       }
-      console.error(`[shipments] save senza esito per ${s.id}:`, e instanceof Error ? e.message : e);
+      console.error(`[shipments] save senza esito per ${s.id}:`, logSafe(e));
       update(db, s.id, { status: "errore", lastError: SAVE_UNCERTAIN, updatedAt: at });
       addSystemNote(db, s.jobId, byUserId, `${NOTE_SUBJECT[s.direction]} da controllare: ${SAVE_UNCERTAIN}`, at);
       throw new UserError(SAVE_UNCERTAIN);
@@ -904,6 +920,8 @@ const payInput = z
     notifyCustomer: z.boolean().optional(),
     /** The new pickup and price of a `requote` the operator accepted ("Paga 7,20 € e prenota"). */
     accept: z.object({ ...slotInput, costCents: z.number().int().min(0) }).strict().optional(),
+    /** The cost the card shows on "Paga": another tab may have rebooked it at another price. */
+    expectedCostCents: z.number({ error: "Aggiorna la pagina prima di pagare." }).int().min(0).nullable(),
   })
   .strict();
 export type PayShipmentInput = z.input<typeof payInput>;
@@ -921,6 +939,7 @@ export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: strin
     // a stale tab may still offer "Paga" on a shipment that went back to draft: say why
     if (s.status === "bozza" && s.lastError) throw new UserError(`La spedizione è tornata in bozza, da richiedere di nuovo. ${s.lastError}`);
     if (s.status !== "creata" || !s.pfShipmentId) throw new UserError(statusError(s));
+    if (v.expectedCostCents !== s.costCents) throw new UserError(PAY_CHANGED);
     const client = requireClient(db, deps);
     assertSameEnvironment(s, client);
     const settings = getSettings(db);
@@ -933,6 +952,7 @@ export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: strin
   });
 }
 
+export const PAY_CHANGED = "La spedizione è stata modificata da un'altra parte: niente è stato pagato. Aggiorna la pagina e controlla prezzo e data.";
 export const PICKUP_EXPIRED_BEFORE_BUY = "La data di ritiro è passata mentre prenotavo: niente è stato pagato. Premi di nuovo «Paga» per scegliere la nuova data.";
 
 export const PICKUP_GONE_NO_SERVICE = "La data di ritiro è passata e il corriere scelto non è più disponibile: scegli di nuovo il corriere.";
@@ -985,7 +1005,7 @@ async function rebookQuoted(
   const { client, settings, billing, accept, notify, payLater } = ctx;
   const p = await shippingParties(db, s.jobId, s.direction, client, settings);
   if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
-  const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels: s.parcels, insuranceCents: s.insuranceCents }));
+  const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels: s.parcels, insuranceCents: s.insuranceCents }), { fresh: true });
   const service = quote.services.find((x) => x.serviceId === s.serviceId);
   const now = deps.now();
   const first = service?.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? ("AM" as const) } : null;
@@ -1112,7 +1132,7 @@ async function buyLocked(
       addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} ma non ${s.direction === "ritiro" ? "pagato" : "pagata"}: ${errorText(e)}`, at);
       throw new UserError(message);
     }
-    console.error(`[shipments] buy senza esito per ${s.id}:`, e instanceof Error ? e.message : e);
+    console.error(`[shipments] buy senza esito per ${s.id}:`, logSafe(e));
     update(db, s.id, { status: "errore", lastError: BUY_UNCERTAIN, updatedAt: at });
     addSystemNote(db, s.jobId, byUserId, `${NOTE_SUBJECT[s.direction]} da controllare: ${BUY_UNCERTAIN}`, at);
     throw new UserError(BUY_UNCERTAIN);
@@ -1161,7 +1181,7 @@ function createReturnEvent(db: Db, s: Shipment, byUserId: string, deps: Deps) {
       deps,
     );
   } catch (e) {
-    console.error(`[shipments] evento di ritiro non creato per ${s.id}:`, e instanceof Error ? e.message : e);
+    console.error(`[shipments] evento di ritiro non creato per ${s.id}:`, logSafe(e));
   }
 }
 
@@ -1247,7 +1267,7 @@ async function sendShipmentEmail(
     await deps.mailer.send({ to, subject: renderTemplate(tpl.subject, vars), text: renderTemplate(tpl.body, vars), ...(attachments ? { attachments } : {}) });
     return true;
   } catch (e) {
-    console.error(`[shipments] email "${key}" non inviata per ${ctx.job.code}:`, e instanceof Error ? e.message : e);
+    console.error(`[shipments] email "${key}" non inviata per ${ctx.job.code}:`, logSafe(e));
     addSystemNote(db, s.jobId, actor, `Email al cliente non inviata (${key === "etichetta" ? "etichetta" : key === "in_viaggio" ? "spedizione in viaggio" : "ritiro prenotato"}): riprova più tardi.`, deps.now());
     return false;
   }
@@ -1309,14 +1329,15 @@ async function labelStep(db: Db, id: string, client: PaccofacileClient, actor: s
     return update(db, s.id, { labelAttempts: attempts, labelNextAttemptAt: next, updatedAt: now });
   };
 
+  // a shipment of the other environment (Prova / Reale): its id means nothing to this client
+  if ((needLabel || needTracking) && s.environment !== client.environment) return { shipment: retryLater(), emailSent: false };
   let files: LabelFile[] | null = null;
   if (needLabel) {
-    if (s.environment !== client.environment) return { shipment: retryLater(), emailSent: false };
     try {
       const res = await client.label(s.pfShipmentId);
       if (res.ready) files = writeLabelFiles(s, res.documents);
     } catch (e) {
-      console.error(`[shipments] etichetta non disponibile per ${s.id}:`, e instanceof Error ? e.message : e);
+      console.error(`[shipments] etichetta non disponibile per ${s.id}:`, logSafe(e));
     }
     if (!files || files.length === 0) return { shipment: retryLater(), emailSent: false };
   }
@@ -1327,11 +1348,13 @@ async function labelStep(db: Db, id: string, client: PaccofacileClient, actor: s
       const d = await client.detail(s.pfShipmentId);
       if (d.trackingNumbers.length) tracking = d.trackingNumbers;
     } catch (e) {
-      console.error(`[shipments] dettaglio non disponibile per ${s.id}:`, e instanceof Error ? e.message : e);
+      console.error(`[shipments] dettaglio non disponibile per ${s.id}:`, logSafe(e));
     }
     const firstTracking = s.trackingNumbers.length === 0 && tracking.length > 0;
+    // the job may have moved on during the calls (riconsegnato → consegnata, annullata): keep that
+    const moved = load(db, s.id).status !== s.status;
     s = update(db, s.id, {
-      ...(files ? { status: "etichetta_pronta" as const, labelFiles: files } : {}),
+      ...(files ? { labelFiles: files, ...(moved ? {} : { status: "etichetta_pronta" as const }) } : {}),
       trackingNumbers: tracking,
       labelAttempts: attempts,
       labelNextAttemptAt: tracking.length ? null : nextLabelAttempt(attempts, s.purchasedAt, now),
@@ -1440,9 +1463,11 @@ export async function cancelShipment(
 ): Promise<{ shipment: ShipmentView; refundOnPaccofacile: boolean }> {
   const v = idOnly.parse(raw);
   return withLock(v.shipmentId, async () => {
-    const s = load(db, v.shipmentId);
-    if (s.status === "consegnata" || s.status === "annullata") throw new UserError("La spedizione è conclusa.");
     const now = deps.now();
+    // a `buy` interrupted by a restart (worker not passed yet) may have been charged: as `errore`
+    // it counts as paid below, so the note asks for the refund on Paccofacile
+    const s = recoverInterrupted(db, load(db, v.shipmentId), now, byUserId);
+    if (s.status === "consegnata" || s.status === "annullata") throw new UserError("La spedizione è conclusa.");
     const row = update(db, s.id, { status: "annullata", labelNextAttemptAt: null, updatedAt: now });
     const paid = !!s.purchasedAt || (!!s.buyStartedAt && s.status === "errore");
     addSystemNote(
@@ -1513,7 +1538,7 @@ export async function resolveShipmentError(db: Db, raw: ResolveShipmentErrorInpu
         row = r.shipment;
         emailSent = r.emailSent;
       } catch (e) {
-        console.error(`[shipments] etichetta non scaricata dopo la verifica per ${row.id}:`, e instanceof Error ? e.message : e);
+        console.error(`[shipments] etichetta non scaricata dopo la verifica per ${row.id}:`, logSafe(e));
       }
     }
     return { shipment: viewOf(db, row, deps), emailSent, creditCents: null };

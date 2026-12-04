@@ -1,3 +1,4 @@
+import { fakePriceCents } from "@/server/paccofacile/fake";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -76,7 +77,7 @@ type Setup = ReturnType<typeof setup>;
 
 async function bought(s: Setup, direction: "ritiro" | "ritorno", serviceId: number, notifyCustomer = true) {
   const d = createDraft(s.db, { jobId: s.job.id, direction }, "u1", s.deps);
-  const r = await confirmShipment(s.db, { shipmentId: d.id, serviceId, pricingMode: "libero", customerPriceCents: 1500, notifyCustomer }, "u1", s.deps);
+  const r = await confirmShipment(s.db, { shipmentId: d.id, serviceId, pricingMode: "libero", customerPriceCents: 1500, notifyCustomer, expectedCostCents: fakePriceCents(s.paccofacile, serviceId, d.parcels.map((p) => (p.type === "pacco" ? Math.max(1, p.weightGrams / 1000) : 1)), d.insuranceCents) }, "u1", s.deps);
   return r.shipment;
 }
 

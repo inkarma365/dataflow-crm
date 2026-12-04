@@ -361,11 +361,11 @@ export function createPaccofacileClient(
           READ,
         ),
       ),
-    async quote(body: QuoteBody) {
+    async quote(body: QuoteBody, opts: { fresh?: boolean } = {}) {
       const key = `${config.environment}:${config.accountNumber}:${createHash("sha256").update(JSON.stringify(body)).digest("hex")}`;
       const t = now();
       const hit = cache.get(key);
-      if (hit && t - hit.at < QUOTE_TTL_MS) return hit.value;
+      if (!opts.fresh && hit && t - hit.at < QUOTE_TTL_MS) return hit.value;
       const value = parseQuote(await call("POST", "service/shipment/quote", body, READ));
       if (cache.size > 200) for (const [k, v] of cache) if (t - v.at >= QUOTE_TTL_MS) cache.delete(k);
       cache.set(key, { at: t, value });

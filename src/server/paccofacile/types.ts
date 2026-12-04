@@ -146,7 +146,8 @@ export interface PaccofacileClient {
   credit(): Promise<Credit>;
   carriers(): Promise<Carrier[]>;
   validateLocality(q: LocalityQuery): Promise<Locality[]>;
-  quote(body: QuoteBody): Promise<QuoteResult>;
+  /** Cached 60 s per body; `fresh` skips the cache (the check right before `save` / `buy`). */
+  quote(body: QuoteBody, opts?: { fresh?: boolean }): Promise<QuoteResult>;
   save(body: SaveBody): Promise<SaveResult>;
   buy(body: BuyBody): Promise<BuyResult>;
   label(pfShipmentId: number): Promise<LabelResult>;

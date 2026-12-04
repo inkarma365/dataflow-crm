@@ -326,6 +326,7 @@ function ShipmentItem({ s, canEmail, closed, onComplete, onLabelReady, arrived, 
           shipmentId: s.id,
           notifyCustomer: s.direction === "ritiro" && canEmail,
           accept: accept ? { pickupDate: accept.pickupDate, pickupRange: accept.pickupRange, costCents: accept.costCents } : undefined,
+          expectedCostCents: s.costCents,
         }),
       (r: { shipment: ShipmentView; requote?: PickupProposal }) => {
         if (r.requote) return setRequote(r.requote);

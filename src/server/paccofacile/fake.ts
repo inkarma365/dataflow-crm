@@ -100,6 +100,20 @@ function missingLocality(section: string, a: Json): Record<string, string[]> {
   return out;
 }
 
+/** The fake's price: base, 50 cents per kg over 1 kg per parcel, insurance 1% (at least 2,10 €). */
+function fakePrice(s: { baseCents: number }, weights: number[], insuredCents: number | null) {
+  const kg = weights.reduce((sum, w) => sum + Math.max(1, Math.ceil(w)), 0);
+  const service = s.baseCents + (kg - weights.length) * 50;
+  const insurance = insuredCents != null ? Math.max(210, Math.round(insuredCents / 100)) : 0;
+  return { service, insurance, total: service + insurance };
+}
+
+/** What the fake quotes for a service (tests: the price the sheet would show and send). */
+export function fakePriceCents(state: FakePaccofacileState, serviceId: number, weights: number[], insuredCents: number | null): number | null {
+  const s = state.services.find((x) => x.serviceId === serviceId);
+  return s ? fakePrice(s, weights, insuredCents).total : null;
+}
+
 function quote(state: FakePaccofacileState, body: Json) {
   const svc = o(body.shipment_service);
   const parcels = Array.isArray(svc.parcels) ? svc.parcels.map(o) : [];
@@ -109,16 +123,14 @@ function quote(state: FakePaccofacileState, body: Json) {
   if (Object.keys(pickup).length || Object.keys(destination).length || parcels.length === 0) {
     return fail(400, 4000, { pickup, destination, ...(parcels.length ? {} : { shipment_service: { PARCELS_REQUIRED: [] } }) });
   }
-  const kg = parcels.reduce((s, p) => s + Math.max(1, Math.ceil(Number(p.weight ?? 1))), 0);
   const insured = accessories.find((a) => Number(a.service_id) === 7);
   const insuredCents = insured ? toCents(String(o(insured.amount_total).amount ?? 0)) : 0;
+  const weights = parcels.map((p) => Number(p.weight ?? 1));
   const date = firstPickup(state.now());
   const services = state.services
     .filter((s) => !insured || s.insurance)
     .map((s) => {
-      const service = s.baseCents + (kg - parcels.length) * 50;
-      const insurance = insured ? Math.max(210, Math.round(insuredCents / 100)) : 0;
-      const total = service + insurance;
+      const { service, insurance, total } = fakePrice(s, weights, insured ? insuredCents : null);
       return {
         service_id: s.serviceId,
         carrier: s.carrier,
