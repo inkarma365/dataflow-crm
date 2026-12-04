@@ -6,6 +6,7 @@ import { shortDayLabel } from "./calendar";
 import type { Workspace } from "./catalog";
 import type { Urgency } from "./intake";
 import { daysBetweenKeys, romeDateKey, romeDaysSince } from "./rome-time";
+import { CHORE_COURIER } from "./shipment-list";
 import { STATUS_LABELS, type Status } from "./status";
 
 export type TodoJob = {
@@ -27,6 +28,8 @@ export type TodoJob = {
   openTasks: number;
   /** wa.me reminder for jobs waiting on the customer (null: no valid phone). */
   whatsappUrl?: string | null;
+  /** Today's lab chores on its shipments ("Etichetta da stampare"), most urgent first. */
+  shipping?: string[];
 };
 
 export type TodoTask = {
@@ -72,6 +75,8 @@ export const URGENCY_POINTS: Record<Urgency, number> = { emergenza: 100, priorit
 export const DUE_POINTS = { overdue: 80, today: 60, tomorrow: 30 } as const;
 export const AGE_POINTS_PER_DAY = 2;
 export const AGE_POINTS_MAX = 30;
+/** A job with something to do on a shipment today. */
+export const SHIPPING_POINTS = 70;
 
 /** Jobs waiting on the customer: listed apart, never scored. */
 export const WAITING_STATUSES: readonly Status[] = ["preventivo_inviato", "pronto"];
@@ -118,6 +123,13 @@ function score(item: TodoItem, now: Date): Omit<Ranked, keyof TodoItem | "pinId"
     else if (item.kind === "task") dueLabel = shortDayLabel(dueDay, today);
   }
 
+  if (item.kind === "job" && item.shipping?.length) {
+    points += SHIPPING_POINTS;
+    // the courier comes today: counted by the badge like something due today
+    alert ||= item.shipping.includes(CHORE_COURIER);
+    reasons.push(...item.shipping);
+  }
+
   const age = romeDaysSince(since(item), now);
   points += Math.min(AGE_POINTS_MAX, age * AGE_POINTS_PER_DAY);
   if (age >= 1) reasons.push(`${item.kind === "job" ? "Ferma" : "Aperta"} da ${daysLabel(age)}`);
@@ -129,7 +141,9 @@ function waitingReason(item: TodoJob, now: Date): string {
   return `${STATUS_LABELS[item.status]} ${d === 0 ? "da oggi" : `da ${daysLabel(d)}`}`;
 }
 
-const isWaiting = (item: TodoItem): item is TodoJob => item.kind === "job" && WAITING_STATUSES.includes(item.status);
+/** Waiting on the customer, unless a shipment asks for something today. */
+const isWaiting = (item: TodoItem): item is TodoJob =>
+  item.kind === "job" && WAITING_STATUSES.includes(item.status) && !item.shipping?.length;
 
 /** Older first; then a stable id order. */
 function byAge(a: TodoItem, b: TodoItem): number {

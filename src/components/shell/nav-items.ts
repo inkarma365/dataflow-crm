@@ -3,6 +3,7 @@ import {
   HardDrive,
   LayoutDashboard,
   Settings,
+  Truck,
   Users,
   Wrench,
   type LucideIcon,
@@ -27,6 +28,9 @@ export const MAIN_NAV: NavItem[] = [
   { href: "/w/re", label: WORKSPACES.re.label, shortLabel: "Riparazioni", icon: Wrench, workspace: "re" },
   { href: "/calendario", label: "Calendario", shortLabel: "Calendario", icon: CalendarDays },
 ];
+
+/** Shipments: in the sidebar's main group and in the mobile user menu (not a fifth bottom-bar tab). */
+export const SHIPPING_NAV: NavItem = { href: "/spedizioni", label: "Spedizioni", shortLabel: "Spedizioni", icon: Truck };
 
 /** Secondary destinations: sidebar bottom group, mobile user menu. */
 export const SECONDARY_NAV: NavItem[] = [

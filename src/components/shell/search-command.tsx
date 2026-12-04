@@ -89,7 +89,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
       open
       onOpenChange={(o) => !o && onClose()}
       title="Cerca"
-      description="Cerca pratiche e clienti per codice, seriale, nome o telefono"
+      description="Cerca pratiche e clienti per codice, seriale, tracking, nome o telefono"
       className="top-4 sm:top-1/4"
     >
       {/* results come from the server already ranked: no client-side filtering */}
