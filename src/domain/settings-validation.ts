@@ -10,6 +10,11 @@ export const MESSAGE_VARS = [
   { key: "importo", label: "Importo del preventivo" },
   { key: "stato", label: "Stato della pratica" },
   { key: "preventivo", label: "Descrizione del preventivo" },
+  { key: "corriere", label: "Corriere della spedizione" },
+  { key: "data_ritiro", label: "Data di ritiro del pacco" },
+  { key: "fascia", label: "Fascia di ritiro (in mattinata, nel pomeriggio)" },
+  { key: "tracking", label: "Numero di tracking" },
+  { key: "link_tracking", label: "Link per seguire la spedizione" },
 ] as const;
 
 /** Placeholders available in the conditions printed on the receipt. */

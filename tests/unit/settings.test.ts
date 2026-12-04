@@ -129,7 +129,21 @@ describe("placeholders", () => {
   it("unknownPlaceholders lists each unknown name once", async () => {
     const { unknownPlaceholders, MESSAGE_VARS } = await import("@/domain/settings-validation");
     const known = MESSAGE_VARS.map((v) => v.key);
-    expect(known).toEqual(["cliente", "codice", "dispositivo", "link", "azienda", "importo", "stato", "preventivo"]);
+    expect(known).toEqual([
+      "cliente",
+      "codice",
+      "dispositivo",
+      "link",
+      "azienda",
+      "importo",
+      "stato",
+      "preventivo",
+      "corriere",
+      "data_ritiro",
+      "fascia",
+      "tracking",
+      "link_tracking",
+    ]);
     expect(unknownPlaceholders("{{a}} {{ b }} {{a}} {{cliente}}", known)).toEqual(["a", "b"]);
     expect(unknownPlaceholders("nessuna", known)).toEqual([]);
   });

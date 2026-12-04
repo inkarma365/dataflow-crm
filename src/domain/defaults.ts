@@ -28,6 +28,24 @@ export type Settings = {
   custodyDays: number;
   workCopyDays: number;
   shipping: ShippingSettings;
+  /** Customer emails about shipments (Impostazioni › Messaggi). No cost or margin, ever. */
+  shippingTemplates: Record<ShippingTemplateKey, ShippingTemplate>;
+};
+
+export type ShippingTemplate = { subject: string; body: string };
+
+/**
+ * - ritiro_prenotato: at the purchase of a pickup (date, time slot, packing instructions);
+ * - etichetta: pickup label ready and the customer has to print it (PDF attached);
+ * - in_viaggio: first tracking number of a return shipment.
+ */
+export const SHIPPING_TEMPLATE_KEYS = ["ritiro_prenotato", "etichetta", "in_viaggio"] as const;
+export type ShippingTemplateKey = (typeof SHIPPING_TEMPLATE_KEYS)[number];
+
+export const SHIPPING_TEMPLATE_LABELS: Record<ShippingTemplateKey, string> = {
+  ritiro_prenotato: "Ritiro prenotato",
+  etichetta: "Ecco l'etichetta",
+  in_viaggio: "In viaggio verso di te",
 };
 
 export type DeepPartial<T> = {
@@ -187,6 +205,27 @@ export const DEFAULT_SHIPPING: ShippingSettings = {
   billing: { type: null, date: null },
 };
 
+const SHIPPING_TEMPLATES: Record<ShippingTemplateKey, ShippingTemplate> = {
+  ritiro_prenotato: {
+    subject: "Ritiro del suo dispositivo — pratica {{codice}}",
+    body:
+      "Gentile {{cliente}},\n\nil corriere {{corriere}} passerà a ritirare il pacco {{data_ritiro}}, {{fascia}}, all'indirizzo che ci ha indicato.\n\nImballi il dispositivo con cura: per i dischi usi una scatola rigida e almeno 5 cm di imbottitura su ogni lato.\n\nPuò seguire la pratica qui: {{link}}" +
+      SIGN,
+  },
+  etichetta: {
+    subject: "Ecco l'etichetta per il ritiro — pratica {{codice}}",
+    body:
+      "Gentile {{cliente}},\n\nin allegato trova l'etichetta per la spedizione del suo {{dispositivo}} (pratica {{codice}}): la stampi e la attacchi sul pacco ben chiuso.\n\nIl corriere {{corriere}} passerà {{data_ritiro}}, {{fascia}}.\n\nPuò seguire la pratica qui: {{link}}" +
+      SIGN,
+  },
+  in_viaggio: {
+    subject: "Il suo dispositivo è in partenza — pratica {{codice}}",
+    body:
+      "Gentile {{cliente}},\n\nil suo {{dispositivo}} (pratica {{codice}}) parte {{data_ritiro}} con {{corriere}}.\n\nTracking: {{tracking}}\nSegua la spedizione qui: {{link_tracking}}" +
+      SIGN,
+  },
+};
+
 export const DEFAULT_SETTINGS: Settings = {
   company: {
     name: "Dataflow",
@@ -209,4 +248,5 @@ export const DEFAULT_SETTINGS: Settings = {
   custodyDays: 90,
   workCopyDays: 30,
   shipping: DEFAULT_SHIPPING,
+  shippingTemplates: SHIPPING_TEMPLATES,
 };

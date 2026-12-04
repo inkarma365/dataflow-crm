@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Db } from "@/db/client";
 import { setting } from "@/db/schema";
-import { DEFAULT_SETTINGS, type DeepPartial, type Settings } from "@/domain/defaults";
+import { DEFAULT_SETTINGS, SHIPPING_TEMPLATE_KEYS, type DeepPartial, type Settings } from "@/domain/defaults";
 import {
   BODY_MAX,
   companyFields,
@@ -34,7 +34,7 @@ const DEVICE_TYPE_KEYS = [...new Set(Object.values(DEVICE_TYPES).flatMap((list) 
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
 
 /** Paccofacile minimums: 1 kg, 2 cm per side. Upper bounds only catch typos. */
-const parcelSchema = z.discriminatedUnion("type", [
+export const parcelSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("pacco"),
@@ -78,6 +78,9 @@ const patchSchema = z
     custodyDays: daysField("custodyDays"),
     workCopyDays: daysField("workCopyDays"),
     shipping: shippingPatchSchema,
+    shippingTemplates: z
+      .object(Object.fromEntries(SHIPPING_TEMPLATE_KEYS.map((k) => [k, z.object({ subject, body }).partial().strict().optional()])))
+      .strict(),
   })
   .partial()
   .strict();
