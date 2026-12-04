@@ -12,6 +12,7 @@ import { NoteComposer } from "@/components/job/notes";
 import { PhotosCard } from "@/components/job/photos";
 import { QuoteCard } from "@/components/job/quote-card";
 import { SecretReveal } from "@/components/job/secret-reveal";
+import { ShipmentsCard } from "@/components/job/shipments-card";
 import { SignatureCard } from "@/components/job/signature-card";
 import { TasksCard } from "@/components/job/tasks-card";
 import { Timeline } from "@/components/job/timeline";
@@ -19,11 +20,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getDb } from "@/db/client";
 import { INTAKE_MODE_OPTIONS } from "@/domain/intake";
 import { romeDateKey } from "@/domain/rome-time";
+import { parcelsForJob, SHIPMENT_DIRECTIONS, type ShipmentDirection } from "@/domain/shipping";
 import { isTerminal } from "@/domain/status";
 import { requireUser } from "@/lib/session";
 import { getDeps } from "@/server/deps";
 import { assignableUsers, linkCandidates, loadEditableJob } from "@/server/job-edit";
 import { loadJobPage, type JobPageData } from "@/server/job-page";
+import { getSettings } from "@/server/settings";
 
 export const metadata: Metadata = { title: "Pratica · Dataflow CRM" };
 
@@ -94,7 +97,9 @@ function ProblemCard({ data }: { data: JobPageData }) {
 
 /**
  * Job page. `?stampa=1` (intake "Salva e stampa") shows the print banner; `?firma=1` (intake
- * "Salva e firma") opens the on-screen signature dialog. Both parameters are then removed from the URL.
+ * "Salva e firma") opens the on-screen signature dialog; `?spedizione=ritiro|ritorno` (intake
+ * "Salva e richiedi ritiro", "Pronto" toast) opens the shipment sheet. The parameters are then
+ * removed from the URL.
  */
 export default async function PraticaPage({
   params,
@@ -105,7 +110,7 @@ export default async function PraticaPage({
 }) {
   const me = await requireUser();
   const { id } = await params;
-  const { stampa, firma } = await searchParams;
+  const { stampa, firma, spedizione } = await searchParams;
   const data = loadJobPage(getDb(), id, getDeps().baseUrl);
   if (!data) notFound();
   const { job } = data;
@@ -113,6 +118,12 @@ export default async function PraticaPage({
   const db = getDb();
   const closed = isTerminal(job.status);
   const editable = closed ? null : loadEditableJob(db, job.id);
+  // "Spedizioni" (UX §5.1): shown when Paccofacile is configured or the job already has shipments
+  const shippingConfigured = getDeps().shipping(db) !== null;
+  const shipping = getSettings(db).shipping;
+  const fromDevices = parcelsForJob(data.devices, shipping.parcelPresets);
+  const pickupParcels = data.shipments.find((s) => s.direction === "ritiro" && s.status !== "annullata")?.parcels;
+  const openShipment = SHIPMENT_DIRECTIONS.find((d) => d === spedizione) ?? null;
 
   return (
     <JobEventsProvider
@@ -147,6 +158,22 @@ export default async function PraticaPage({
             emailEnabled={data.emailEnabled}
             customerEmail={data.customer.email}
           />
+
+          {(shippingConfigured || data.shipments.length > 0) && (
+            <ShipmentsCard
+              jobId={job.id}
+              jobStatus={job.status}
+              intakeMode={job.intakeMode}
+              dataRecovery={job.workspace === "rd"}
+              closed={closed}
+              configured={shippingConfigured}
+              canEmail={!!data.customer.email}
+              shipments={data.shipments}
+              defaultParcels={{ ritiro: fromDevices, ritorno: pickupParcels?.length ? pickupParcels : fromDevices } satisfies Record<ShipmentDirection, unknown>}
+              defaultPricing={{ ritiro: shipping.defaultPricing.ritiro, ritorno: shipping.defaultPricing.ritorno }}
+              openOnLoad={openShipment}
+            />
+          )}
 
           <Card>
             <CardContent>

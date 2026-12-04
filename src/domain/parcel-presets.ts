@@ -59,3 +59,55 @@ export const PRESET_GROUPS: { workspace: Workspace; label: string; types: { key:
   label: WORKSPACES[ws].label,
   types: DEVICE_TYPES[ws].map((t) => ({ key: t.key, label: t.label, multiDisk: !!t.multiDisk })),
 }));
+
+// ---------------------------------------------------------------------------
+// Shipment sheet (UX §3.3, §6.1): parcels and pricing summaries
+// ---------------------------------------------------------------------------
+
+/** Most parcels in one shipment from the sheet. */
+export const MAX_PARCELS = 10;
+
+/** The preset a parcel looks like: an envelope by size, a box by its starting values, else "su_misura". */
+export function presetOfParcel(p: Parcel): ParcelPresetKey {
+  if (p.type === "busta") return p.size === "MEDIA" ? "busta_media" : "busta_piccola";
+  for (const key of ["pacco_piccolo", "pacco_medio"] as const) {
+    const s = PARCEL_PRESET_START[key];
+    if (s.type === "pacco" && s.weightGrams === p.weightGrams && s.lengthCm === p.lengthCm && s.heightCm === p.heightCm && s.depthCm === p.depthCm) return key;
+  }
+  return "su_misura";
+}
+
+/** "Pacco piccolo, 1 kg" / "Busta media" / "Su misura, 2,5 kg, 30×20×10 cm". */
+export function parcelLine(p: Parcel): string {
+  const preset = presetOfParcel(p);
+  if (p.type === "busta") return PARCEL_PRESET_LABELS[preset];
+  const base = `${PARCEL_PRESET_LABELS[preset]}, ${formatKg(Math.max(p.weightGrams, 1000))}`;
+  return preset === "su_misura" ? `${base}, ${p.lengthCm}×${p.heightCm}×${p.depthCm} cm` : base;
+}
+
+/** Summary row of the sheet: one parcel as `parcelLine`, more as "2 colli, 4 kg" (envelopes count 0 kg). */
+export function parcelsSummary(parcels: Parcel[]): string {
+  if (parcels.length === 0) return "Nessun collo";
+  if (parcels.length === 1) return parcelLine(parcels[0]);
+  const grams = parcels.reduce((t, p) => t + (p.type === "pacco" ? Math.max(p.weightGrams, 1000) : 0), 0);
+  return grams > 0 ? `${parcels.length} colli, ${formatKg(grams)}` : `${parcels.length} colli`;
+}
+
+/**
+ * What is wrong with a typed parcel, in Italian (UX §12.3), or null. Under 1 kg is only a notice
+ * (`warning`): the courier bills 1 kg anyway and the quote uses 1 kg. Sides under 2 cm block.
+ */
+export function parcelIssue(p: Parcel): { message: string; blocking: boolean } | null {
+  if (p.type === "busta") return null;
+  if ([p.lengthCm, p.heightCm, p.depthCm].some((d) => !Number.isInteger(d) || d < 2)) return { message: "Minimo 2 cm per lato.", blocking: true };
+  if (!Number.isFinite(p.weightGrams) || p.weightGrams <= 0) return { message: "Indica il peso in kg.", blocking: true };
+  if (p.weightGrams < 1000) return { message: "Minimo 1 kg: il corriere fattura comunque 1 kg.", blocking: false };
+  return null;
+}
+
+/** Parcels as sent to a quote (weights raised to 1 kg, whole grams), or null while one blocks. */
+export function parcelsForQuote(parcels: Parcel[]): Parcel[] | null {
+  if (parcels.length === 0 || parcels.length > MAX_PARCELS) return null;
+  if (parcels.some((p) => parcelIssue(p)?.blocking)) return null;
+  return parcels.map((p) => (p.type === "pacco" ? { ...p, weightGrams: Math.max(1000, Math.round(p.weightGrams)) } : p));
+}

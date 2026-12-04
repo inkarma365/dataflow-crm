@@ -375,3 +375,44 @@ export function errorResolutions(s: { status: ShipmentStatus; pfShipmentId: numb
   if (s.status !== "errore") return [];
   return s.pfShipmentId ? ["non_pagata", "pagata"] : ["non_creata"];
 }
+
+/**
+ * Operator-only cost line (UX §6.1): "Costo 6,79 € a carico di Dataflow." (gratis),
+ * "Costo 6,79 €, al cliente 6,79 €." (al costo), "Costo 6,79 €, al cliente 10,00 €, margine +3,21 €."
+ * (prezzo libero). `negative` marks a margin below zero (shown in destructive). Never public.
+ */
+export function pricingLine(
+  mode: PricingMode,
+  costCents: number,
+  customerCents: number,
+  euro: (cents: number) => string,
+): { text: string; margin: string | null; negative: boolean } {
+  const cost = `Costo ${euro(costCents)}`;
+  if (mode === "gratis") return { text: `${cost} a carico di Dataflow.`, margin: null, negative: false };
+  if (mode === "costo") return { text: `${cost}, al cliente ${euro(customerCents)}.`, margin: null, negative: false };
+  const m = customerCents - costCents;
+  return { text: `${cost}, al cliente ${euro(customerCents)}, margine`, margin: `${m < 0 ? "−" : "+"}${euro(Math.abs(m))}`, negative: m < 0 };
+}
+
+/**
+ * Accessible name of a carrier row (UX §13): "GLS, ritiro mercoledì 9 dicembre mattina, consegna in
+ * 2 giorni, 6,79 euro, più economico".
+ */
+export function serviceSpokenName(
+  s: { carrier: string; name: string; pickupDate: string | null; pickupRange: PickupRange | null; deliveryDays: number | null; priceTotalCents: number; badge: string | null },
+  longDay: (key: string) => string,
+): string {
+  const parts = [s.carrier === s.name || !s.name ? s.carrier : `${s.carrier} ${s.name}`];
+  if (s.pickupDate) parts.push(`ritiro ${longDay(s.pickupDate)}${s.pickupRange ? ` ${PICKUP_RANGE_LABELS[s.pickupRange]}` : ""}`);
+  if (s.deliveryDays) parts.push(deliveryText(s.deliveryDays));
+  const euros = Math.floor(s.priceTotalCents / 100);
+  const cents = s.priceTotalCents % 100;
+  parts.push(cents ? `${euros},${String(cents).padStart(2, "0")} euro` : `${euros} euro`);
+  if (s.badge) parts.push(s.badge.toLowerCase());
+  return parts.join(", ");
+}
+
+/** "consegna in 1 giorno" / "consegna in 2 giorni". */
+export function deliveryText(days: number): string {
+  return `consegna in ${days} ${days === 1 ? "giorno" : "giorni"}`;
+}
