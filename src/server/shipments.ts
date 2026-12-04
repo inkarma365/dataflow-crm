@@ -612,6 +612,7 @@ export function createDraft(db: Db, raw: CreateDraftInput, byUserId: string, dep
     updatedAt: now,
   };
   const reusable = existing.find((s) => s.direction === v.direction && s.status === "bozza" && !s.saveStartedAt && !isShipmentBusy(s.id));
+  if (!reusable && existing.some((s) => s.direction === v.direction && isActive(s))) throw new UserError(ALREADY_ACTIVE[v.direction]);
   const row = reusable
     ? update(db, reusable.id, values)
     : db
@@ -685,6 +686,7 @@ export async function confirmShipment(db: Db, raw: ConfirmShipmentInput, byUserI
     if (s.status === "creata") {
       // already saved: only the customer price may change, then pay (never a second save)
       assertSameEnvironment(s, client);
+      assertSameSaved(s, v, raw.insuranceCents !== undefined, pickupNeedsCheck(s.pickupDate, deps.now()));
       const cost = s.costCents ?? 0;
       const priced = update(db, s.id, { pricingMode: v.pricingMode, customerPriceCents: customerPrice(v.pricingMode, cost, v.customerPriceCents ?? null), updatedAt: deps.now() });
       if (pickupNeedsCheck(priced.pickupDate, deps.now())) {
@@ -698,6 +700,32 @@ export async function confirmShipment(db: Db, raw: ConfirmShipmentInput, byUserI
 }
 
 type ConfirmValues = z.output<typeof confirmInput>;
+
+/** A shipment that is (or may be) on Paccofacile and not finished: a second one would book twice. */
+function isActive(s: Shipment): boolean {
+  if (s.status === "bozza") return !!s.saveStartedAt || isShipmentBusy(s.id);
+  return s.status === "creata" || s.status === "pagata" || s.status === "etichetta_pronta" || s.status === "errore";
+}
+
+export const ALREADY_ACTIVE: Record<ShipmentDirection, string> = {
+  ritiro: "Questa pratica ha già un ritiro in corso: aprilo dalla scheda Spedizioni, oppure annullalo prima di richiederne un altro.",
+  ritorno: "Questa pratica ha già una spedizione al cliente in corso: aprila dalla scheda Spedizioni, oppure annullala prima di prepararne un'altra.",
+};
+
+export const SAVED_DIFFERENT =
+  "Questa spedizione è già stata creata su Paccofacile con un altro corriere, collo o prezzo (forse da un'altra finestra): ricarica la pagina.";
+
+/**
+ * Confirm on a `creata` shipment pays what was saved on Paccofacile: a request for another service,
+ * other parcels, insurance or price (e.g. a second browser tab still on the old draft) is refused.
+ * The price is not compared when the pickup day must be checked again (`requote` decides it).
+ */
+function assertSameSaved(s: Shipment, v: ConfirmValues, insuranceGiven: boolean, pickupCheck: boolean) {
+  const sameParcels = !v.parcels || JSON.stringify(v.parcels) === JSON.stringify(s.parcels);
+  const sameInsurance = !insuranceGiven || (v.insuranceCents ?? null) === (s.insuranceCents ?? null);
+  const samePrice = pickupCheck || v.expectedCostCents == null || v.expectedCostCents === s.costCents;
+  if (v.serviceId !== s.serviceId || !sameParcels || !sameInsurance || !samePrice) throw new UserError(SAVED_DIFFERENT);
+}
 type PurchaseCtx = { client: PaccofacileClient; settings: Settings; billing: Pick<BuyBody, "billing_type" | "billing_date">; notify: boolean };
 
 /**
@@ -724,6 +752,9 @@ async function saveAndBuy(
     if (!service) throw new UserError("Il corriere scelto non è più disponibile per questa spedizione: scegline un altro.");
     const cost = service.priceTotalCents;
     const first = service.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? ("AM" as const) } : null;
+    if (v.pickupDate && !first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, null, deps.now())) {
+      throw new UserError("La data di ritiro scelta è passata: scegline un'altra.");
+    }
     if (v.pickupDate && first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, first, deps.now())) {
       // never book a day that is gone: propose the first one available now (UX §8.6)
       return {
@@ -975,6 +1006,8 @@ async function buyLocked(
     const tx = txn as unknown as Db;
     const cur = load(tx, saved.id);
     if (cur.status !== "creata" || !cur.pfShipmentId || cur.buyStartedAt) throw new UserError(SHIPMENT_BUSY);
+    // the job may have been closed while `save` was running: never pay for a closed job
+    if (isTerminal(loadJob(tx, cur.jobId).status)) throw new UserError(JOB_CLOSED);
     return update(tx, saved.id, { buyStartedAt: now, lastError: null, updatedAt: now });
   });
   try {

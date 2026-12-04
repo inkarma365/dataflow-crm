@@ -309,9 +309,13 @@ function IntakeFormInner({
         <CustomerPicker
           value={draft.customer}
           onChange={(c) =>
-            // a link is only valid for the same customer: changing customer drops it (incl. the ?da= prefill)
+            // a link and a pickup address completed in the block belong to that customer: changing
+            // customer drops them (incl. the ?da= prefill), so B is never saved with A's address
             update(
-              (d) => ({ ...d, customer: c, linkedJob: c && c.id === d.customer?.id ? d.linkedJob : null }),
+              (d) => {
+                const same = !!c && c.id === d.customer?.id;
+                return { ...d, customer: c, linkedJob: same ? d.linkedJob : null, pickup: same ? d.pickup : { ...d.pickup, address: null } };
+              },
               ["customerId", "linkedJobId"],
             )
           }

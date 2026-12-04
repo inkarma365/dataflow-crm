@@ -30,7 +30,9 @@ import {
   quoteShipment,
   refreshLabel,
   resolveShipmentError,
+  ALREADY_ACTIVE,
   SAVE_UNCERTAIN,
+  SAVED_DIFFERENT,
   SHIPMENT_BUSY,
   ShipmentAddressError,
   shipmentFailure,
@@ -818,5 +820,83 @@ describe("intake: Salva e richiedi ritiro", () => {
       s.deps,
     ).job;
     expect(s.db.select().from(shipment).where(eq(shipment.jobId, counter.id)).all()).toHaveLength(0);
+  });
+});
+
+describe("review regressions", () => {
+  it("a job cancelled while `save` runs: the shipment is saved but never bought", async () => {
+    const s = setup();
+    const d = draft(s);
+    const base = s.deps.shipping(s.db)!;
+    const deps = {
+      ...s.deps,
+      shipping: () => ({
+        ...base,
+        save: async (body: Parameters<typeof base.save>[0]) => {
+          await changeStatus(s.db, { jobId: s.job.id, to: "annullato", byUserId: "u2", sendEmail: false }, s.deps);
+          expect(row(s, d.id).status).toBe("bozza"); // the cancel hook leaves an in-flight draft alone
+          return base.save(body);
+        },
+      }),
+    } as Deps;
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", deps)).rejects.toThrow();
+    expect(row(s, d.id).status).toBe("creata");
+    expect(s.paccofacile.calls.buy ?? 0).toBe(0);
+  });
+
+  it("confirm on a `creata` shipment with another service is refused, nothing bought", async () => {
+    const s = setup();
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "costo", payLater: true }, "u1", s.deps);
+    const saved = row(s, d.id);
+    const q = await quoteShipment(s.db, { jobId: s.job.id, direction: "ritiro", parcels: saved.parcels }, s.deps);
+    const other = q.services.find((x) => x.serviceId !== 108)!;
+    await expect(
+      confirmShipment(s.db, { shipmentId: d.id, serviceId: other.serviceId, pricingMode: "costo", expectedCostCents: other.priceTotalCents }, "u1", s.deps),
+    ).rejects.toThrow(SAVED_DIFFERENT);
+    expect(row(s, d.id).status).toBe("creata");
+    expect(s.paccofacile.calls.buy ?? 0).toBe(0);
+  });
+
+  it("a second active shipment in the same direction is refused", async () => {
+    const s = setup();
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps);
+    expect(() => draft(s)).toThrow(ALREADY_ACTIVE.ritiro);
+    // the other direction is still free
+    expect(draft(s, "ritorno").status).toBe("bozza");
+  });
+
+  it("a cancelled shipment does not block a new one", async () => {
+    const s = setup();
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", payLater: true }, "u1", s.deps);
+    await cancelShipment(s.db, { shipmentId: d.id }, "u1", s.deps);
+    expect(draft(s).status).toBe("bozza");
+  });
+
+  it("a past pickup day is never sent to Paccofacile, with or without a first slot", async () => {
+    for (const noSlot of [false, true]) {
+      const s = setup();
+      const d = draft(s);
+      const base = s.deps.shipping(s.db)!;
+      const deps = noSlot
+        ? ({
+            ...s.deps,
+            shipping: () => ({
+              ...base,
+              quote: async (body: Parameters<typeof base.quote>[0]) => {
+                const q = await base.quote(body);
+                return { ...q, services: q.services.map((x) => ({ ...x, pickupDate: null, pickupRange: null })) };
+              },
+            }),
+          } as Deps)
+        : s.deps;
+      const run = confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", pickupDate: "2026-11-30", pickupRange: "AM" }, "u1", deps);
+      if (noSlot) await expect(run).rejects.toThrow("La data di ritiro scelta è passata");
+      else expect((await run).requote).toBeDefined();
+      expect(s.paccofacile.calls.save).toBe(0);
+      expect(row(s, d.id).status).toBe("bozza");
+    }
   });
 });
