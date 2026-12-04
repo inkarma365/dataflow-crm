@@ -81,7 +81,7 @@ export function CustomerPicker({
     return (
       <div
         data-testid="selected-customer"
-        className="flex items-center gap-3 rounded-lg border bg-muted/30 px-3 py-2.5"
+        className="flex min-w-0 items-center gap-3 rounded-lg border bg-muted/30 px-3 py-2.5"
       >
         <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-background ring-1 ring-border">
           {value.kind === "azienda" ? <Building2 className="size-4" aria-hidden /> : <UserRound className="size-4" aria-hidden />}

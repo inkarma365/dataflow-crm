@@ -142,6 +142,9 @@ export function ShipmentsCard(props: ShipmentsCardProps) {
   }, [props.openOnLoad, open, router]);
 
   const draftFor = (d: ShipmentDirection) => shipments.find((s) => s.direction === d && s.status === "bozza") ?? null;
+  /** A shipment already on Paccofacile in that direction: the server refuses a second one (ALREADY_ACTIVE). */
+  const activeFor = (d: ShipmentDirection) =>
+    shipments.some((s) => s.direction === d && (s.status === "creata" || s.status === "pagata" || s.status === "etichetta_pronta" || s.status === "errore"));
   const quoteStateOf = (s: ShipmentView) => shipmentQuoteState(s.id, shipments, quoteLines, closed);
   const arrivedId = arrivedProposal(props.jobStatus, shipments);
   const onLabelReady = useCallback(() => {
@@ -168,11 +171,13 @@ export function ShipmentsCard(props: ShipmentsCardProps) {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-52">
-              <DropdownMenuItem className="min-h-11 md:min-h-8" onSelect={() => open("ritiro")}>
+              <DropdownMenuItem className="min-h-11 md:min-h-8" disabled={activeFor("ritiro")} onSelect={() => open("ritiro")}>
                 {DIRECTION_LABELS.ritiro}
+                {activeFor("ritiro") && <span className="ml-auto text-xs text-muted-foreground">già in corso</span>}
               </DropdownMenuItem>
-              <DropdownMenuItem className="min-h-11 md:min-h-8" onSelect={() => open("ritorno")}>
+              <DropdownMenuItem className="min-h-11 md:min-h-8" disabled={activeFor("ritorno")} onSelect={() => open("ritorno")}>
                 {DIRECTION_LABELS.ritorno}
+                {activeFor("ritorno") && <span className="ml-auto text-xs text-muted-foreground">già in corso</span>}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
