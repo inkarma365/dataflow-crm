@@ -31,6 +31,7 @@ export function testDeps(overrides: Partial<Deps> = {}): {
     },
     baseUrl: "http://localhost:3000",
     shipping: () => createFakePaccofacileClient(paccofacile),
+    places: null,
     ...overrides,
   };
   return { deps, sent, notified, paccofacile };

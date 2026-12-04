@@ -37,6 +37,8 @@ export default defineConfig({
       AUTH_RATE_LIMIT_DISABLED: "1",
       MAIL_TRANSPORT: "outbox",
       SHIPPING_WORKER: "off",
+      PLACES_TRANSPORT: "fake", // canned address suggestions, never Google
+      GOOGLE_PLACES_API_KEY: "",
       BETTER_AUTH_SECRET: "e2e-secret-e2e-secret-e2e-secret-0000",
       BETTER_AUTH_URL: baseURL,
       PUBLIC_BASE_URL: baseURL,

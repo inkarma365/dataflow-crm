@@ -26,10 +26,12 @@ export function isPublicPath(pathname: string): boolean {
 /**
  * True for API mutations (fetch POST/PUT/PATCH/DELETE under /api/) without a session cookie: the
  * proxy answers 401 JSON, since a redirect to the login page means nothing to a fetch call.
- * GETs (file links, PDFs opened in a tab) keep the redirect to /login.
+ * GETs (file links, PDFs opened in a tab) keep the redirect to /login, except under /api/places/,
+ * which only the address field fetches.
  */
 export function answersUnauthorizedJson(method: string, pathname: string): boolean {
-  return pathname.startsWith("/api/") && method !== "GET" && method !== "HEAD";
+  if (!pathname.startsWith("/api/")) return false;
+  return (method !== "GET" && method !== "HEAD") || pathname.startsWith("/api/places/");
 }
 
 /**

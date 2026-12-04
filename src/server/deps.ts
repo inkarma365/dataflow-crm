@@ -5,6 +5,7 @@ import { notify } from "./notify";
 import { createPaccofacileClient } from "./paccofacile/client";
 import { createFakePaccofacileClient, getFakeState } from "./paccofacile/fake";
 import type { PaccofacileClient } from "./paccofacile/types";
+import { placesClient, type PlacesClient } from "./places";
 import { sendPush } from "./push";
 import { getSettings } from "./settings";
 import { getShippingCredentials } from "./shipping-settings";
@@ -42,6 +43,8 @@ export type Deps = {
    * May throw a PaccofacileError (live environment outside production, see client.ts).
    */
   shipping: (db: Db) => PaccofacileClient | null;
+  /** Google Places (address suggestions), or null without a key: the address stays manual. */
+  places: PlacesClient | null;
 };
 
 const DEV_BASE_URL = "http://localhost:3000";
@@ -85,5 +88,6 @@ export function getDeps(): Deps {
     notify: (p) => notify(getDb(), p, { sendPush, mailer, baseUrl }),
     baseUrl,
     shipping: (db) => shippingClient(db),
+    places: placesClient(),
   };
 }

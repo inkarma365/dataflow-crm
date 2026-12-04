@@ -1,6 +1,7 @@
 import { AlertTriangle, BadgeCheck, PenLine } from "lucide-react";
 import type { ReactNode } from "react";
 import { addressLines, isAddressEmpty, type AddressParts } from "@/domain/address";
+import { missingParts } from "@/domain/places-mapping";
 import { cn } from "@/lib/utils";
 
 /** Pill shown next to an address: icon + text, never colour alone (UX §13). */
@@ -30,9 +31,10 @@ export function AddressSourceBadge({
   );
 }
 
-/** "verificato" only for a Places pick still untouched (deferred: today every address is "manuale"). */
-export function addressState(parts: AddressParts): "verificato" | "manuale" {
-  return parts.source === "google" && parts.verifiedAt !== null ? "verificato" : "manuale";
+/** "verificato" for a Places pick not rewritten by hand; "da_completare" while it misses a part (UX §2.1). */
+export function addressState(parts: AddressParts): "verificato" | "manuale" | "da_completare" {
+  if (parts.source !== "google" || parts.verifiedAt === null) return "manuale";
+  return missingParts(parts).length ? "da_completare" : "verificato";
 }
 
 /**

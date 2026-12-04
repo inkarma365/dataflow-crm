@@ -64,6 +64,13 @@ export function deployEnvReport(env: Env, opts: { appDir: string; envMode: numbe
     warnings.push("NEXT_PUBLIC_VAPID_PUBLIC_KEY diversa da VAPID_PUBLIC_KEY: vale VAPID_PUBLIC_KEY; allinea o togli NEXT_PUBLIC_VAPID_PUBLIC_KEY.");
   }
 
+  if (!val("GOOGLE_PLACES_API_KEY")) {
+    warnings.push("GOOGLE_PLACES_API_KEY non impostata: autocompletamento indirizzi spento (gli indirizzi si scrivono a mano).");
+  }
+  if (val("NEXT_PUBLIC_GOOGLE_PLACES_API_KEY")) {
+    errors.push("NEXT_PUBLIC_GOOGLE_PLACES_API_KEY va tolta: la chiave Google resta sul server, usa solo GOOGLE_PLACES_API_KEY.");
+  }
+
   if (val("MAIL_TRANSPORT") === "outbox") {
     warnings.push("MAIL_TRANSPORT=outbox: le email ai clienti NON partono, finiscono in DATA_DIR/outbox. Toglila e configura SMTP_HOST.");
   } else if (!val("SMTP_HOST")) {

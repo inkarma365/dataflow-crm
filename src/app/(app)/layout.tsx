@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { PlacesEnabledProvider } from "@/components/address/places-suggest";
 import { InstallPrompt } from "@/components/pwa/install-prompt";
 import { AppSidebar } from "@/components/shell/app-sidebar";
 import { BottomNav } from "@/components/shell/bottom-nav";
@@ -7,6 +8,7 @@ import { SearchBarButton, SearchProvider } from "@/components/shell/search-comma
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { requireUser } from "@/lib/session";
+import { placesEnabled } from "@/server/places";
 
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   const user = await requireUser();
@@ -31,7 +33,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
               <SearchBarButton />
             </div>
             <main id="contenuto" tabIndex={-1} className="mx-auto w-full outline-none max-w-6xl flex-1 px-4 pt-5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:px-8 md:pt-2 md:pb-10">
-              {children}
+              <PlacesEnabledProvider enabled={placesEnabled()}>{children}</PlacesEnabledProvider>
             </main>
             <BottomNav />
             <InstallPrompt />

@@ -22,12 +22,18 @@ const good = {
   VAPID_PRIVATE_KEY: "priv",
   SMTP_HOST: "smtp.example.it",
   MAIL_FROM: "CRM <crm@example.it>",
+  GOOGLE_PLACES_API_KEY: "places-key",
 };
 const opts = { appDir, envMode: 0o100600, platform: "linux" as const };
 
 describe("deployEnvReport", () => {
   it("accepts a complete production .env", () => {
     expect(deployEnvReport(good, opts)).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("warns without the Places key and refuses it as a NEXT_PUBLIC_ variable", () => {
+    expect(deployEnvReport({ ...good, GOOGLE_PLACES_API_KEY: "" }, opts).warnings.join()).toMatch(/autocompletamento indirizzi spento/);
+    expect(deployEnvReport({ ...good, NEXT_PUBLIC_GOOGLE_PLACES_API_KEY: "k" }, opts).errors.join()).toMatch(/NEXT_PUBLIC_GOOGLE_PLACES_API_KEY/);
   });
 
   it("refuses a missing .env without looking further", () => {

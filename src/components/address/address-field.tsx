@@ -8,24 +8,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { addressFieldErrors, isAddressEmpty, provinceCode, type AddressParts } from "@/domain/address";
+import { missingParts, type RequiredPart } from "@/domain/places-mapping";
 import { cn } from "@/lib/utils";
 import { AddressSourceBadge, AddressSummary, addressState } from "./address-summary";
+import { usePlacesSuggest, type AddressSuggestProvider } from "./places-suggest";
+import { StreetCombobox, type AddressSuggestion } from "./street-combobox";
 
 export type AddressFieldErrors = Partial<Record<keyof AddressParts, string>>;
 
-/** One suggestion of a future autocomplete provider (Google Places, deferred). */
-export type AddressSuggestion = { id: string; mainText: string; secondaryText: string };
-
-/**
- * Hook for the address autocomplete (Google Places, deferred: see the design spec, "Ambito della
- * prima consegna"). When a provider is passed, the "Via" input will become a combobox that calls
- * `search` and fills the fields with `resolve` (source "google"). Today it is accepted and ignored:
- * the field is manual only.
- */
-export type AddressSuggestProvider = {
-  search: (query: string, signal: AbortSignal) => Promise<AddressSuggestion[]>;
-  resolve: (s: AddressSuggestion, signal: AbortSignal) => Promise<AddressParts>;
-};
+export type { AddressSuggestProvider, AddressSuggestion };
 
 /** Changing these after a Places pick turns the address into "Inserito a mano" (UX §2.1). */
 const LOCATING_KEYS: (keyof AddressParts)[] = ["street", "postalCode", "city", "province", "country"];
@@ -53,8 +44,10 @@ function numberText(p: AddressParts): string {
 
 /**
  * Structured address (UX §2): Via + Civico, CAP + Città + Provincia (sigla, a long name becomes
- * its code on blur) + Nazione, and the courier notes, always visible. Manual entry only for now;
- * `suggest` is the hook for the deferred autocomplete.
+ * its code on blur) + Nazione, and the courier notes, always visible.
+ * - With Places configured (or an explicit `suggest`) "Via" is a combobox: a pick fills the fields
+ *   (source "google"); a complete one collapses as "Verificato", an incomplete one keeps the fields
+ *   open on the first missing one. Without it, plain manual entry and no request at all.
  * - A complete, valid address starts collapsed as a two-line summary with "Modifica";
  *   an empty, invalid or legacy one starts with the fields open.
  * - Format errors (CAP of 5 digits, province code, lengths) show on blur with the shared zod
@@ -90,6 +83,9 @@ export function AddressField({
   const [editing, setEditing] = useState(() => isAddressEmpty(value) || Object.keys(addressFieldErrors(value)).length > 0);
   const [blurErrors, setBlurErrors] = useState<AddressFieldErrors>({});
   const streetRef = useRef<HTMLInputElement>(null);
+  const editRef = useRef<HTMLButtonElement>(null);
+  const places = usePlacesSuggest();
+  const provider = suggest ?? places;
   const hasServerErrors = !!errors && Object.values(errors).some(Boolean);
   const open = editing || hasServerErrors;
   const empty = isAddressEmpty(value);
@@ -105,6 +101,25 @@ export function AddressField({
     onChange(next);
     const keys = Object.keys(patch) as (keyof AddressParts)[];
     if (keys.some((k) => blurErrors[k])) setBlurErrors((e) => ({ ...e, ...Object.fromEntries(keys.map((k) => [k, undefined])) }));
+  }
+
+  /** A suggestion was picked: its fields replace the address, the courier notes stay. */
+  function pick(found: AddressParts) {
+    const next = { ...found, intercom: value.intercom, notes: value.notes };
+    onChange(next);
+    const missing = missingParts(next);
+    const invalid = addressFieldErrors(next);
+    const messages: Record<RequiredPart, string> = {
+      street: "Manca la via.",
+      number: "Google non ha il civico: aggiungilo. Senza civico scrivi SNC.",
+      postalCode: "Manca il CAP.",
+      city: "Manca la città.",
+      province: "Scrivi la sigla della provincia, es. FE.",
+    };
+    setBlurErrors({ ...Object.fromEntries(missing.map((k) => [k, messages[k]])), ...invalid });
+    const first = missing[0] ?? (Object.keys(invalid)[0] as keyof AddressParts | undefined);
+    setEditing(!!first);
+    requestAnimationFrame(() => (first ? document.getElementById(id(first)) : editRef.current)?.focus());
   }
 
   function validateOnBlur(key: keyof AddressParts, v: AddressParts = value) {
@@ -134,31 +149,35 @@ export function AddressField({
     labelNode: React.ReactNode,
     cls: string,
     extra: React.ComponentProps<typeof Input> = {},
-  ) => (
-    <div className={cn("grid min-w-0 content-start gap-1.5", cls)} data-invalid={!!err(k) || undefined}>
-      <Label htmlFor={id(k)} className="text-xs font-normal text-muted-foreground">
-        {labelNode}
-      </Label>
-      <Input
-        ref={k === "street" ? streetRef : undefined}
-        id={id(k)}
-        value={value[k]}
-        onChange={(e) => set({ [k]: e.target.value })}
-        onBlur={() => validateOnBlur(k)}
-        aria-invalid={!!err(k) || undefined}
-        aria-describedby={err(k) ? `${id(k)}-error` : undefined}
-        className="h-11 md:h-9"
-        autoComplete="off"
-        disabled={disabled}
-        {...extra}
-      />
-      {err(k) && (
-        <FieldError id={`${id(k)}-error`} className="text-xs">
-          {err(k)}
-        </FieldError>
-      )}
-    </div>
-  );
+  ) => {
+    const shared: React.ComponentProps<typeof Input> = {
+      id: id(k),
+      value: value[k],
+      "aria-invalid": !!err(k) || undefined,
+      "aria-describedby": err(k) ? `${id(k)}-error` : undefined,
+      className: "h-11 md:h-9",
+      autoComplete: "off",
+      disabled,
+      ...extra,
+    };
+    return (
+      <div className={cn("grid min-w-0 content-start gap-1.5", cls)} data-invalid={!!err(k) || undefined}>
+        <Label htmlFor={id(k)} className="text-xs font-normal text-muted-foreground">
+          {labelNode}
+        </Label>
+        {k === "street" && provider ? (
+          <StreetCombobox {...shared} ref={streetRef} suggest={provider} onType={(v) => set({ street: v })} onPick={pick} onBlur={() => validateOnBlur(k)} />
+        ) : (
+          <Input ref={k === "street" ? streetRef : undefined} onChange={(e) => set({ [k]: e.target.value })} onBlur={() => validateOnBlur(k)} {...shared} />
+        )}
+        {err(k) && (
+          <FieldError id={`${id(k)}-error`} className="text-xs">
+            {err(k)}
+          </FieldError>
+        )}
+      </div>
+    );
+  };
 
   const notesField = (
     <div className="grid min-w-0 gap-1.5" data-invalid={!!err("notes") || undefined}>
@@ -187,7 +206,7 @@ export function AddressField({
 
   if (!open) {
     return (
-      <div className={cn("grid gap-3", className)} data-suggest={suggest ? "on" : "off"}>
+      <div className={cn("grid gap-3", className)} data-suggest={provider ? "on" : "off"}>
         <div className="grid gap-2">
           <p className="text-sm leading-snug font-medium" id={`${idPrefix}-label`}>
             {label}
@@ -198,6 +217,7 @@ export function AddressField({
               showNotes={false}
               action={
                 <Button
+                  ref={editRef}
                   type="button"
                   variant="ghost"
                   size="sm"
@@ -227,7 +247,7 @@ export function AddressField({
       className={cn("relative min-w-0 space-y-3", className)}
       aria-describedby={!empty ? badgeId : undefined}
       disabled={disabled}
-      data-suggest={suggest ? "on" : "off"}
+      data-suggest={provider ? "on" : "off"}
     >
       <legend className="flex min-h-6 items-center pr-36 text-sm leading-snug font-medium">{label}</legend>
       {!empty && <AddressSourceBadge id={badgeId} state={addressState(value)} className="absolute top-0 right-0 m-0!" />}

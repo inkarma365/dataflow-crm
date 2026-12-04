@@ -55,7 +55,7 @@ export type DeepPartial<T> = {
 
 const BOZZA = "BOZZA — testo da far verificare a un legale";
 
-const PRIVACY = `Trattamento dei dati personali. Ai sensi del Regolamento (UE) 2016/679 (GDPR), il titolare del trattamento è Dataflow di Carta Francesco. I dati del Cliente sono trattati solo per eseguire il servizio richiesto e gli adempimenti di legge; per le spedizioni sono comunicati a Paccofacile e al corriere. Per esercitare i propri diritti o chiedere informazioni il Cliente può scrivere a info@data-flow.pro.`;
+const PRIVACY = `Trattamento dei dati personali. Ai sensi del Regolamento (UE) 2016/679 (GDPR), il titolare del trattamento è Dataflow di Carta Francesco. I dati del Cliente sono trattati solo per eseguire il servizio richiesto e gli adempimenti di legge; per le spedizioni sono comunicati a Paccofacile e al corriere; per compilare e verificare gli indirizzi il testo digitato è trasmesso a Google (Google Maps Platform). Per esercitare i propri diritti o chiedere informazioni il Cliente può scrivere a info@data-flow.pro.`;
 
 const FORO = `Foro competente. Per ogni controversia, se il Cliente è un consumatore, è competente il giudice del luogo di residenza o domicilio del Cliente; se il Cliente è un professionista, è competente in via esclusiva il Foro di Ferrara.`;
 
