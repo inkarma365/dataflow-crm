@@ -87,6 +87,48 @@ DEPLOY_HOST=<alias-ssh> DEPLOY_DIR=htdocs/<dominio> bash scripts/deploy.sh
 Il runbook completo è in [docs/deploy.md](docs/deploy.md): prima installazione, `.env`, nginx,
 backup e ripristino, rollback, SMTP, rotazione delle chiavi e checklist dopo il deploy.
 
+## Spedizioni (Paccofacile)
+
+Ritiri dal cliente e spedizioni al cliente tramite l'API Paccofacile. Funzioni principali:
+
+- **Presa in carico:** con Ingresso = Corriere c'è "Salva e richiedi ritiro".
+- **Pratica:** una scheda **Spedizioni** con un foglio per scegliere collo, assicurazione, prezzo al cliente, corriere e data, per pagare e seguire lo stato.
+- **Pagina Spedizioni:** costi del mese ed esportazione CSV.
+- **Preventivo:** la riga "di cui spedizione".
+- **Comunicazioni al cliente:** email con l'etichetta e pagina pubblica con il tracking.
+
+Le specifiche sono in `docs/superpowers/specs/2026-12-04-spedizioni-indirizzi-*.md` e il piano in
+`docs/superpowers/plans/2026-12-04-spedizioni-indirizzi.md`.
+
+**Configurazione**
+- Le credenziali (account number, token, API key) si inseriscono in **Impostazioni › Spedizioni**. Sono cifrate con `SECRETS_KEY` e non vanno nel `.env`.
+- Nella stessa pagina servono anche l'indirizzo del laboratorio, i colli per tipo di dispositivo e il prezzo predefinito al cliente.
+- Variabili d'ambiente (vedi `.env.example`):
+  - `PACCOFACILE_TRANSPORT=fake`: Paccofacile simulato, senza rete. Solo per sviluppo e test; il controllo pre-deploy lo rifiuta in produzione.
+  - `PACCOFACILE_FAKE_CREDIT` e `PACCOFACILE_FAKE_LABEL_AFTER`: credito iniziale e ritardo dell'etichetta, solo con il simulato.
+  - `PACCOFACILE_ALLOW_LIVE_IN_DEV=1`: permette l'ambiente "Reale" fuori dalla produzione.
+  - `SHIPPING_WORKER=off`: spegne il recupero automatico delle etichette, che di norma gira ogni 2 minuti.
+
+### Da fare
+
+- [ ] **Prova con l'API vera.** Finora tutto è stato provato solo con il simulato. Servono le chiavi sandbox oppure una spedizione reale autorizzata. I punti da verificare sono segnati nel codice con `TODO(task0)` (`grep -rn "TODO(task0)" src`):
+  - dove sta l'id nella risposta di `save`;
+  - la forma delle risposte di `label` e del dettaglio;
+  - l'errore di `buy` senza credito;
+  - "SNC" come civico;
+  - l'assicurazione con i decimali;
+  - l'URL della ricarica.
+- [ ] **Link di tracking dei corrieri** (`src/domain/tracking-links.ts`): mancano ancora alcuni corrieri.
+- [ ] **Autocompletamento dell'indirizzo con Google Places.** Oggi l'indirizzo si inserisce a mano. La ricerca preliminare è in `docs/superpowers/specs/2026-12-04-google-places-ricerca.md`.
+- [ ] **Test E2E delle spedizioni.** Ci sono solo i test unitari.
+- [ ] **Documentazione e deploy.** Aggiornare `docs/deploy.md` (configurazione, ricarica del credito, worker) prima di andare in produzione.
+- [ ] **Riproposta della data di ritiro.** Se la riproposta di una data scaduta fallisce una seconda volta (nuovo cambio di prezzo o errore), l'operatore torna al foglio senza una spiegazione chiara. Non si spende credito; vedi `rebookExpired` in `src/server/shipments.ts`.
+
+### Decisioni da confermare
+
+- [ ] **Ritiri in "Oggi".** Oggi "Oggi" mostra solo il corriere che passa in laboratorio, cioè i ritorni ("Corriere in laboratorio oggi"). I ritiri a casa del cliente non compaiono perché non chiedono nulla al laboratorio. Valutare se aggiungerli.
+- [ ] **Email con l'etichetta.** Parte anche con "Invia email al cliente" spento, ma solo quando il corriere vuole l'etichetta stampata: senza, il cliente non può consegnare il pacco. Confermare che va bene così.
+
 ## Struttura
 
 ```
