@@ -24,6 +24,8 @@ import {
   isMultiDisk,
   MSG,
   newDevice,
+  pickupActive,
+  pickupAddressErrors,
   URGENCY_OPTIONS,
   validateDraft,
   visibleDevices,
@@ -39,9 +41,11 @@ import { normalizeSerial } from "@/domain/serial";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { formatDateTime } from "@/lib/format";
 import { cn, HIT_44 } from "@/lib/utils";
+import { addressInputId } from "@/components/address/address-field";
 import { CustomerPicker } from "./customer-picker";
 import { afterSave, autosaveDraft, discardOffered, openDrafts, resumeOffered } from "./draft-store";
 import { DeviceList, DeviceTypePicker, LinkedJobPicker } from "./device-fields";
+import { PickupBlock, type IntakeShipping } from "./pickup-block";
 import { needsDuplicateChoice, type SerialCheckState } from "./serial-field";
 import { SymptomChips } from "./symptom-chips";
 
@@ -92,17 +96,20 @@ export function IntakeForm({
   workspace,
   userId,
   prefill,
+  shipping = null,
 }: {
   workspace: Workspace;
   /** Current user: drafts are stored per user. */
   userId: string;
   prefill?: IntakePrefill;
+  /** Paccofacile configured: the "Ritiro dal cliente" block with Ingresso = Corriere (null: as before). */
+  shipping?: IntakeShipping | null;
 }) {
   // Remount once hydrated so the stored draft can be read in a state initializer
   // (the server render never sees localStorage).
   const hydrated = useHydrated();
   return (
-    <IntakeFormInner key={hydrated ? "client" : "server"} hydrated={hydrated} ws={workspace} userId={userId} prefill={prefill} />
+    <IntakeFormInner key={hydrated ? "client" : "server"} hydrated={hydrated} ws={workspace} userId={userId} prefill={prefill} shipping={shipping} />
   );
 }
 
@@ -111,11 +118,13 @@ function IntakeFormInner({
   ws,
   userId,
   prefill,
+  shipping,
 }: {
   hydrated: boolean;
   ws: Workspace;
   userId: string;
   prefill?: IntakePrefill;
+  shipping: IntakeShipping | null;
 }) {
   const storageKey = draftKey(ws, userId);
   const router = useRouter();
@@ -132,6 +141,11 @@ function IntakeFormInner({
   const [pending, setPending] = useState<IntakeAfter | null>(null);
   const [showSecret, setShowSecret] = useState(false);
   const alertRef = useRef<HTMLDivElement>(null);
+  const [addressTried, setAddressTried] = useState(false);
+  const preferredService = useRef<number | null>(null);
+  const onPreferred = useCallback((id: number | null) => {
+    preferredService.current = id;
+  }, []);
   const dirty = useRef(false);
   const saved = useRef(false);
 
@@ -212,17 +226,27 @@ function IntakeFormInner({
       toast.error("Controlla i campi evidenziati");
       return;
     }
+    const pickup = pickupActive(draft, !!shipping);
+    if (pickup) {
+      const missing = Object.keys(pickupAddressErrors(draft)) as (keyof ReturnType<typeof pickupAddressErrors>)[];
+      if (missing.length) {
+        flushSync(() => setAddressTried(true));
+        document.getElementById(addressInputId("pickup-address", missing[0]))?.focus();
+        toast.error("Serve l'indirizzo completo per richiedere il ritiro.");
+        return;
+      }
+    }
     setPending(after);
     setFormError(null);
     try {
-      const r = await createJobAction(draftToPayload(draft), after, draft.intakeId);
+      const r = await createJobAction(draftToPayload(draft, { active: pickup, serviceId: preferredService.current }), after, draft.intakeId);
       if (r.ok) {
         saved.current = true;
         // clears this intake's key; a draft still on offer is offered once more, then dropped
         try {
           afterSave(localStorage, storageKey, offer);
         } catch {}
-        toast.success(`Pratica ${r.code} creata`);
+        toast.success(after === "ritiro" ? `Pratica ${r.code} salvata. Scegli il corriere.` : `Pratica ${r.code} creata`);
         router.push(r.url);
         return;
       }
@@ -457,7 +481,17 @@ function IntakeFormInner({
             itemClass={() => "data-[state=on]:bg-muted"}
           />
         </div>
-        {draft.intakeMode === "corriere" && (
+        {draft.intakeMode === "corriere" && shipping && (
+          <PickupBlock
+            draft={draft}
+            shipping={shipping}
+            onPickup={(pickup) => set("pickup", pickup)}
+            onTracking={(t) => set("tracking", t)}
+            onPreferred={onPreferred}
+            addressErrors={addressTried && Object.keys(pickupAddressErrors(draft)).length ? pickupAddressErrors(draft) : null}
+          />
+        )}
+        {draft.intakeMode === "corriere" && !shipping && (
           <Field>
             <FieldLabel htmlFor="tracking">Tracking</FieldLabel>
             <Input
@@ -505,15 +539,27 @@ function IntakeFormInner({
             <span className="md:hidden">Firma</span>
             <span className="hidden md:inline">Salva e firma</span>
           </Button>
-          <Button
-            type="button"
-            disabled={disabled}
-            onClick={() => submit("open")}
-            className="h-12 flex-[1.4] bg-brand text-base text-brand-foreground hover:bg-brand/90 md:h-9 md:flex-none md:px-6 md:text-sm"
-          >
-            {pending === "open" && <Loader2 className="animate-spin" aria-hidden />}
-            Salva
-          </Button>
+          {pickupActive(draft, !!shipping) ? (
+            <Button
+              type="button"
+              disabled={disabled}
+              onClick={() => submit("ritiro")}
+              className="h-12 flex-[1.4] bg-brand text-sm leading-tight whitespace-normal text-brand-foreground hover:bg-brand/90 md:h-9 md:flex-none md:px-6"
+            >
+              {pending === "ritiro" && <Loader2 className="animate-spin" aria-hidden />}
+              Salva e richiedi ritiro
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              disabled={disabled}
+              onClick={() => submit("open")}
+              className="h-12 flex-[1.4] bg-brand text-base text-brand-foreground hover:bg-brand/90 md:h-9 md:flex-none md:px-6 md:text-sm"
+            >
+              {pending === "open" && <Loader2 className="animate-spin" aria-hidden />}
+              Salva
+            </Button>
+          )}
         </div>
       </div>
     </form>

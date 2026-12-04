@@ -746,3 +746,77 @@ describe("open points: expired pickup day and the way out of errore", () => {
     await expect(resolveShipmentError(s.db, { shipmentId: d.id, outcome: "pagata" }, "u1", s.deps)).rejects.toThrow("non è più da controllare");
   });
 });
+
+describe("intake: Salva e richiedi ritiro", () => {
+  function intake(s: Setup, pickup: unknown) {
+    return createJob(
+      s.db,
+      intakeInput.parse({
+        workspace: "rd",
+        customerId: s.customerId,
+        devices: [{ type: "hdd", brand: "WD", model: "Blue", serial: "WD-BBB222" }],
+        symptoms: [],
+        description: "Disco non rilevato",
+        intakeMode: "corriere",
+        urgency: "standard",
+        pickup,
+      }),
+      "u1",
+      s.deps,
+    ).job;
+  }
+
+  it("creates the pickup bozza and saves the address completed inline, in the job transaction", () => {
+    const s = setup({}, { address: null });
+    const address = { ...CUSTOMER_ADDRESS, street: "Via Appia", number: "3" };
+    const j = intake(s, { serviceId: 108, insuranceCents: 20000, address });
+    const rows = s.db.select().from(shipment).where(eq(shipment.jobId, j.id)).all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ direction: "ritiro", status: "bozza", serviceId: 108, insuranceCents: 20000, pricingMode: getSettings(s.db).shipping.defaultPricing.ritiro });
+    expect(rows[0].parcels.length).toBe(1);
+    expect(rows[0].sender).toMatchObject({ street: "Via Appia", number: "3", name: "Mario Rossi" });
+    const c = s.db.select().from(customer).where(eq(customer.id, s.customerId)).get()!;
+    expect(c.addressParts).toMatchObject({ street: "Via Appia", number: "3", city: "Roma" });
+    expect(c.address).toContain("Via Appia 3");
+    // the sheet opens on that draft with the carrier preselected
+    const page = loadJobPage(s.db, j.id, "http://x", s.now)!;
+    expect(page.shipments[0]).toMatchObject({ status: "bozza", serviceId: 108, nextAction: { key: "completa" } });
+  });
+
+  it("saves the job even when Paccofacile is down (no call at intake) and skips the pickup for counter jobs", () => {
+    const s = setup();
+    const down = { ...s.deps, shipping: () => { throw new PaccofacileError("rete", []); } } as Deps;
+    const j = createJob(
+      s.db,
+      intakeInput.parse({
+        workspace: "rd",
+        customerId: s.customerId,
+        devices: [{ type: "hdd", serial: "WD-CCC333" }],
+        symptoms: [],
+        description: "Disco non rilevato",
+        intakeMode: "corriere",
+        urgency: "standard",
+        pickup: {},
+      }),
+      "u1",
+      down,
+    ).job;
+    expect(s.db.select().from(shipment).where(eq(shipment.jobId, j.id)).all().map((r) => r.status)).toEqual(["bozza"]);
+    const counter = createJob(
+      s.db,
+      intakeInput.parse({
+        workspace: "rd",
+        customerId: s.customerId,
+        devices: [{ type: "hdd", serial: "WD-DDD444" }],
+        symptoms: [],
+        description: "Disco non rilevato",
+        intakeMode: "banco",
+        urgency: "standard",
+        pickup: {},
+      }),
+      "u1",
+      s.deps,
+    ).job;
+    expect(s.db.select().from(shipment).where(eq(shipment.jobId, counter.id)).all()).toHaveLength(0);
+  });
+});

@@ -15,11 +15,12 @@ import {
   type IntakeResult,
 } from "@/server/intake";
 
-const AFTER: IntakeAfter[] = ["open", "print", "sign"];
+const AFTER: IntakeAfter[] = ["open", "print", "sign", "ritiro"];
 
 /**
- * Creates the job. On success the client clears the draft and navigates to `url`
- * (`/pratiche/<id>`, `?stampa=1` or `?firma=1` according to `after`).
+ * Creates the job (with the pickup `bozza` when the payload has `pickup`). On success the client
+ * clears the draft and navigates to `url` (`/pratiche/<id>`, `?stampa=1`, `?firma=1` or
+ * `?spedizione=ritiro` according to `after`).
  * `intakeId` (the draft's uuid) makes a retried save return the job already created.
  */
 export async function createJobAction(input: IntakePayload, after: IntakeAfter, intakeId?: string): Promise<IntakeResult> {

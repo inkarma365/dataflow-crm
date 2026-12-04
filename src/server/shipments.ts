@@ -48,7 +48,10 @@ import { JOB_CLOSED } from "@/server/job-edit";
 import { PaccofacileError, paccofacileUserMessage } from "@/server/paccofacile/errors";
 import type { BuyBody, PaccofacileClient, QuoteService } from "@/server/paccofacile/types";
 import { getSettings, parcelSchema, type Settings } from "@/server/settings";
+import { customerParty } from "@/server/shipment-draft";
 import { jobMessageContext } from "@/server/status";
+
+export { customerParty };
 
 /**
  * Shipment services: quotes, drafts, the idempotent purchase (save → buy), labels, delivery and
@@ -290,17 +293,6 @@ function loadJob(db: Db, jobId: string): JobRow & { customer: typeof customer.$i
     .get();
   if (!row) throw new UserError("Pratica non trovata");
   return row;
-}
-
-/** Customer as a shipment party: structured address (empty when missing), name on the parcel, contacts. */
-export function customerParty(c: typeof customer.$inferSelect): ShipmentParty {
-  const parts: AddressParts = c.addressParts ?? emptyAddressParts();
-  return {
-    ...parts,
-    name: (c.kind === "azienda" && c.companyName ? c.companyName : c.name).trim(),
-    phone: c.phone ?? "",
-    email: c.email?.trim() || null,
-  };
 }
 
 const hasErrors = (e: FieldErrors) => Object.keys(e).length > 0;
