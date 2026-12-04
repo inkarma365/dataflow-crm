@@ -175,7 +175,7 @@ describe("quotes", () => {
     const s = setup({}, { address: { ...CUSTOMER_ADDRESS, city: "NONSERVITA" } });
     const e = await quoteShipment(s.db, { jobId: s.job.id, direction: "ritiro", parcels: draft(s).parcels }, s.deps).catch((x) => x);
     expect(e).toBeInstanceOf(ShipmentAddressError);
-    expect(e.message).toBe("Nessun corriere per questa località. Controlla CAP e città del cliente.");
+    expect(e.message).toBe("CAP e città del cliente non corrispondono, o la località non è servita. Controllali.");
     expect(s.paccofacile.calls.quote).toBe(0);
   });
 
@@ -734,11 +734,11 @@ describe("open points: expired pickup day and the way out of errore", () => {
   it("rebooking: an address error on the second check → clear message on the row, still payable later", async () => {
     const t = await expired();
     t.second(() => {
-      throw new ShipmentAddressError("Nessun corriere per questa località. Controlla CAP e città del cliente.", { customer: { city: "Controlla la città." } });
+      throw new ShipmentAddressError("CAP e città del cliente non corrispondono, o la località non è servita. Controllali.", { customer: { city: "Controlla la città." } });
     });
     const e = await t.pay().catch((x) => x);
     expect(e).toBeInstanceOf(ShipmentAddressError);
-    expect(e.message).toBe(`${REBOOK_FAILED} Nessun corriere per questa località. Controlla CAP e città del cliente.`);
+    expect(e.message).toBe(`${REBOOK_FAILED} CAP e città del cliente non corrispondono, o la località non è servita. Controllali.`);
     expect(e.fields.customer.city).toBeTruthy();
     expect(row(t.s, t.id)).toMatchObject({ status: "creata", pfShipmentId: t.oldPf, lastError: e.message });
     expect(t.s.paccofacile.calls).toMatchObject({ save: 1, buy: 0 });

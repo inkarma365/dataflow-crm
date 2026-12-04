@@ -327,15 +327,17 @@ function assertParties(customerP: ShipmentParty, lab: ShipmentParty, direction: 
 }
 
 /**
- * `locality/validation` on the customer's CAP and city (Italy): no result means no courier serves
- * the place. The province code returned by Paccofacile replaces ours (normalization).
- * TODO(task0): verificare la forma reale dei risultati e il confronto sul CAP.
+ * `locality/validation` on the customer's CAP and city (Italy). Verified live on 2026-12-04: a CAP
+ * that does not belong to the city (e.g. Comacchio + 44029, Porto Garibaldi's CAP) gives no items,
+ * so no result mostly means "CAP and city do not match". The province code returned by Paccofacile
+ * replaces ours: it uses mixed Sardinian codes (Olbia SS, Carbonia SU, Sanluri VS), while the quote
+ * ignores the province altogether.
  */
 async function checkLocality(client: PaccofacileClient, party: ShipmentParty): Promise<ShipmentParty> {
   if ((party.country || "IT").toUpperCase() !== "IT") return party;
   const items = await client.validateLocality({ isoCode: "IT", search: party.city.trim(), postalCode: party.postalCode.trim() });
   if (items.length === 0) {
-    throw new ShipmentAddressError("Nessun corriere per questa località. Controlla CAP e città del cliente.", {
+    throw new ShipmentAddressError("CAP e città del cliente non corrispondono, o la località non è servita. Controllali.", {
       customer: { postalCode: "Controlla il CAP.", city: "Controlla la città." },
     });
   }

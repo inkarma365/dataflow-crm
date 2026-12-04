@@ -180,7 +180,8 @@ function toAddress(p: ShipmentParty): PfAddress {
  * Insurance per parcel, in cents, summing exactly to `totalCents` (Paccofacile wants the total equal
  * to the sum of the parcels). Whole euros are spread evenly, the leftover cents go to the first
  * parcel, so most amounts stay whole and their sum is exact also as JSON numbers.
- * TODO(task0): verificare che Paccofacile accetti importi decimali e colli con assicurazione 0.
+ * Verified live on 2026-12-04 in `quote`: decimal amounts (150.5) and a parcel insured for 0 are
+ * accepted. TODO(task0): verificare lo stesso in `save`.
  */
 export function splitInsurance(totalCents: number, parcels: number): number[] {
   if (parcels <= 0) return [];
