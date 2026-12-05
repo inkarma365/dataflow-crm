@@ -118,7 +118,7 @@ export async function confirmShipment(db: Db, raw: ConfirmShipmentInput, byUserI
       const priced = update(db, s.id, { pricingMode: v.pricingMode, customerPriceCents: customerPrice(v.pricingMode, cost, v.customerPriceCents ?? null), updatedAt: deps.now() });
       if (pickupNeedsCheck(priced.pickupDate, deps.now())) {
         const accept = v.pickupDate && v.expectedCostCents != null ? { pickupDate: v.pickupDate, pickupRange: v.pickupRange ?? "AM", costCents: v.expectedCostCents } : null;
-        return rebookExpired(db, priced, { client, settings, billing, accept, notify, payLater: v.payLater === true }, byUserId, deps);
+        return rebookExpired(db, priced, { client, settings, billing, accept, shownCostCents: v.expectedCostCents ?? null, notify, payLater: v.payLater === true }, byUserId, deps);
       }
       return payLocked(db, priced, client, billing, byUserId, deps, notify, v.payLater === true);
     }
@@ -317,7 +317,8 @@ export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: strin
     const billing = billingFor(settings, client.environment);
     const notify = v.notifyCustomer ?? true;
     if (pickupNeedsCheck(s.pickupDate, deps.now())) {
-      return rebookExpired(db, s, { client, settings, billing, accept: v.accept ?? null, notify, payLater: false }, byUserId, deps);
+      const shownCostCents = v.accept?.costCents ?? v.expectedCostCents;
+      return rebookExpired(db, s, { client, settings, billing, accept: v.accept ?? null, shownCostCents, notify, payLater: false }, byUserId, deps);
     }
     return payLocked(db, s, client, billing, byUserId, deps, notify, false);
   });
@@ -328,6 +329,13 @@ export const PICKUP_EXPIRED_BEFORE_BUY = "La data di ritiro è passata mentre pr
 
 export const PICKUP_GONE_NO_SERVICE = "La data di ritiro è passata e il corriere scelto non è più disponibile: scegli di nuovo il corriere.";
 export const REBOOK_FAILED = "La data di ritiro è passata e non ho pagato nulla.";
+
+type RebookCtx = PurchaseCtx & {
+  accept: { pickupDate: string; pickupRange: PickupRange; costCents: number } | null;
+  /** The amount written on the button the operator pressed. */
+  shownCostCents: number | null;
+  payLater: boolean;
+};
 
 /**
  * A `creata` shipment whose pickup day is today or past (lock held). Re-quotes the same service:
@@ -342,7 +350,7 @@ export const REBOOK_FAILED = "La data di ritiro è passata e non ho pagato nulla
 async function rebookExpired(
   db: Db,
   s: Shipment,
-  ctx: PurchaseCtx & { accept: { pickupDate: string; pickupRange: PickupRange; costCents: number } | null; payLater: boolean },
+  ctx: RebookCtx,
   byUserId: string,
   deps: Deps,
 ): Promise<ShipmentResult> {
@@ -368,7 +376,7 @@ async function rebookExpired(
 async function rebookQuoted(
   db: Db,
   s: Shipment,
-  ctx: PurchaseCtx & { accept: { pickupDate: string; pickupRange: PickupRange; costCents: number } | null; payLater: boolean },
+  ctx: RebookCtx,
   byUserId: string,
   deps: Deps,
   stage: { stillValid: boolean },
@@ -382,6 +390,8 @@ async function rebookQuoted(
   const first = firstPickup(service);
   if (service && s.pickupDate && pickupStillValid({ date: s.pickupDate, range: s.pickupRange ?? "AM" }, first, now)) {
     stage.stillValid = true;
+    // the saved day still holds: pay only the saved price, and only if it is the one on the button
+    if (ctx.shownCostCents != null && ctx.shownCostCents !== s.costCents) throw new UserError(PAY_CHANGED);
     return payLocked(db, s, client, billing, byUserId, deps, notify, payLater);
   }
   if (!service || !first) return abandonExpired(db, s, byUserId, deps);

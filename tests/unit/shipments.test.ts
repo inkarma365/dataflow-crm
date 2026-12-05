@@ -1150,4 +1150,47 @@ describe("review regressions", () => {
     expect(row(s, d.id).status).toBe("creata");
     expect(s.paccofacile.calls.buy ?? 0).toBe(0);
   });
+
+  /** A `creata` shipment on its pickup day, with the saved slot still offered by a fresh quote. */
+  async function savedForToday() {
+    const s = setup();
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "costo", payLater: true }, "u1", s.deps);
+    const saved = row(s, d.id);
+    const day = saved.pickupDate!;
+    s.advance(new Date(`${day}T07:00:00Z`).getTime() - s.now.getTime());
+    const base = s.deps.shipping(s.db)!;
+    const deps = {
+      ...s.deps,
+      shipping: () => ({
+        ...base,
+        quote: async (body: Parameters<typeof base.quote>[0]) => {
+          const q = await base.quote(body);
+          return { ...q, services: q.services.map((x) => (x.serviceId === 108 ? { ...x, pickupDate: day, pickupRange: "AM" as const } : x)) };
+        },
+      }),
+    } as Deps;
+    return { s, id: d.id, day, cost: saved.costCents!, deps };
+  }
+
+  it("pickup today, still bookable: a stale sheet showing another price pays nothing", async () => {
+    const { s, id, day, cost, deps } = await savedForToday();
+    const stale = { shipmentId: id, serviceId: 108, pricingMode: "costo" as const, pickupDate: day, pickupRange: "AM" as const, expectedCostCents: 1 };
+    await expect(confirmShipment(s.db, stale, "u1", deps)).rejects.toThrow(PAY_CHANGED);
+    expect(s.paccofacile.calls.buy ?? 0).toBe(0);
+    expect(row(s, id).status).toBe("creata");
+    const r = await confirmShipment(s.db, { ...stale, expectedCostCents: cost }, "u1", deps);
+    expect(r.shipment.status).toBe("pagata");
+    expect(s.paccofacile.calls.buy).toBe(1);
+  });
+
+  it("pickup today, still bookable: an accepted new price that is not the saved one pays nothing", async () => {
+    const { s, id, day, cost, deps } = await savedForToday();
+    const accept = { pickupDate: day, pickupRange: "AM" as const, costCents: cost + 100 };
+    await expect(payShipment(s.db, { shipmentId: id, expectedCostCents: cost, accept }, "u1", deps)).rejects.toThrow(PAY_CHANGED);
+    expect(s.paccofacile.calls.buy ?? 0).toBe(0);
+    expect(row(s, id).status).toBe("creata");
+    await payShipment(s.db, { shipmentId: id, expectedCostCents: cost }, "u1", deps);
+    expect(s.paccofacile.calls.buy).toBe(1);
+  });
 });

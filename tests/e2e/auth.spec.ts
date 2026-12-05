@@ -67,6 +67,19 @@ test("sign-up is disabled", async ({ request }) => {
   expect(login.ok()).toBe(false);
 });
 
+test("user management is not reachable over the auth HTTP endpoints", async ({ page }) => {
+  await login(page, ADMIN);
+  const session = await page.request.get("/api/auth/get-session");
+  const { user } = (await session.json()) as { user: { id: string } };
+  const origin = new URL(page.url()).origin;
+  const demote = await page.request.post("/api/auth/admin/set-role", { data: { userId: user.id, role: "user" }, headers: { origin } });
+  expect(demote.status()).toBe(404);
+  const rename = await page.request.post("/api/auth/update-user", { data: { name: "X" }, headers: { origin } });
+  expect(rename.status()).toBe(404);
+  await page.goto("/impostazioni"); // still an administrator
+  await expect(page.getByRole("heading", { name: "Impostazioni" })).toBeVisible();
+});
+
 test("operator is forbidden on admin page", async ({ page }) => {
   await login(page, OPERATOR);
   const res = await page.goto("/impostazioni");

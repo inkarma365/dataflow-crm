@@ -11,6 +11,22 @@ Regole:
 - se la modifica si vede usando il CRM, aggiungi anche la novità in `src/domain/news.ts`;
 - il repository è pubblico: niente indirizzi, utenti o segreti del server.
 
+## Non ancora pubblicato
+
+Dalla revisione ChatGPT, arrivata dopo la pubblicazione; due difetti presenti da prima, confermati
+da un giudice.
+
+### Correzioni
+
+- Spedizioni: su una spedizione `creata` con il ritiro di oggi ancora prenotabile non si confrontava
+  l'importo mostrato (`rebookQuoted` andava dritto a `payLocked`): da una scheda rimasta aperta si
+  pagava il prezzo salvato anche se il pulsante ne mostrava un altro. Ora `PAY_CHANGED`.
+- Accesso: via HTTP rispondono solo `sign-in/email`, `sign-out` e `get-session`
+  (`src/lib/auth-routes.ts`), il resto è 404. Gli endpoint del plugin admin permettevano a un
+  amministratore di togliersi il ruolo restando l'unico, cancellare o impersonare utenti. La
+  gestione utenti passa dalle server action (`auth.api`): se un giorno il browser deve chiamare un
+  altro endpoint di Better Auth, va aggiunto lì.
+
 ## 2026-12-05, seconda pubblicazione
 
 Revisione prima della pubblicazione: quattro revisori con metodi diversi, ogni segnalazione
@@ -109,6 +125,9 @@ verificata sul codice da un agente giudice; applicate solo quelle confermate.
   `grep -rn "TODO(task0)" src`. Servono le chiavi; si parte dall'ambiente di prova.
 - Google Places provato solo con il simulato.
 - Province sarde: `src/domain/provinces.ts` va confrontato con l'API vera.
+- Su una spedizione `creata` il giorno scelto su una scheda vecchia non viene confrontato con quello
+  salvato: si prenota quello salvato (riguarda le date, non l'importo). Anche il prezzo al cliente
+  impostato dalla scheda vecchia resta salvato quando il pagamento viene rifiutato.
 - Righe `shipment` con id Paccofacile e `pfAccount` nullo (possibili solo se create prima della
   migrazione) non hanno il controllo sull'account. Dopo il deploy deve dare 0:
   `select count(*) from shipment where pfShipmentId is not null and pfAccount is null`.
