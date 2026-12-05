@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "@/lib/zod-it";
 import type { Db } from "@/db/client";
 import { jobAssignee, user } from "@/db/schema";
-import { pickupNeedsCheck, pickupStillValid } from "@/domain/pickup-dates";
+import { pickupNeedsCheck, pickupStillValid, RANGE_IN_SENTENCE } from "@/domain/pickup-dates";
 import { romeDateKey } from "@/domain/rome-time";
 import { buildQuoteBody, buildSaveBody, customerPrice, partiesFor, PICKUP_RANGE_LABELS, PICKUP_RANGES, PRICING_MODES, type PickupRange, type ShippingEnvironment } from "@/domain/shipping";
 import { isTerminal } from "@/domain/status";
@@ -30,7 +30,6 @@ import {
   logSafe,
   longPickupDate,
   NOTE_SUBJECT,
-  PICKUP_RANGE_TEXT,
   recoverInterrupted,
   requireClient,
   SAVE_UNCERTAIN,
@@ -384,7 +383,7 @@ async function rebookQuoted(
   if (!accept || accept.pickupDate !== first.date || accept.pickupRange !== first.range || accept.costCents !== cost) {
     return requoteResult(db, s, { pickupDate: s.pickupDate, pickupRange: s.pickupRange, costCents: s.costCents }, service, first, deps);
   }
-  const note = `Data di ritiro passata: nuova richiesta a Paccofacile per ${longPickupDate(first.date)} ${PICKUP_RANGE_TEXT[first.range]}. ${unpaidLeftBehind(s.pfShipmentId)}`;
+  const note = `Data di ritiro passata: nuova richiesta a Paccofacile per ${longPickupDate(first.date)} ${RANGE_IN_SENTENCE[first.range]}. ${unpaidLeftBehind(s.pfShipmentId)}`;
   return saveAndBuy(
     db,
     s,

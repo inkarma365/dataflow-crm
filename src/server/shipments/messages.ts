@@ -2,13 +2,14 @@
 import type { Db } from "@/db/client";
 import type { ShippingTemplateKey } from "@/domain/defaults";
 import { buildWhatsAppUrl } from "@/domain/phone";
+import { RANGE_IN_SENTENCE } from "@/domain/pickup-dates";
 import { displayStatus } from "@/domain/shipping";
 import { renderTemplate } from "@/domain/templates";
 import { trackingUrl } from "@/domain/tracking-links";
 import type { Deps } from "@/server/deps";
 import { getSettings } from "@/server/settings";
 import { jobMessageContext } from "@/server/status";
-import { addSystemNote, logSafe, longPickupDate, PICKUP_RANGE_TEXT, type Shipment } from "./core";
+import { addSystemNote, logSafe, longPickupDate, type Shipment } from "./core";
 
 // ---------------------------------------------------------------------------------------------
 // Emails and WhatsApp
@@ -33,7 +34,7 @@ export function shippingVars(s: Pick<Shipment, "carrier" | "pickupDate" | "picku
   return {
     corriere: s.carrier ?? "",
     data_ritiro: s.pickupDate ? longPickupDate(s.pickupDate) : "",
-    fascia: s.pickupRange ? PICKUP_RANGE_TEXT[s.pickupRange] : "",
+    fascia: s.pickupRange ? RANGE_IN_SENTENCE[s.pickupRange] : "",
     tracking: s.trackingNumbers.join(", "),
     link_tracking: trackingUrl(s.carrier, s.trackingNumbers[0]) ?? publicLink,
   };

@@ -7,7 +7,7 @@ import type { Db } from "@/db/client";
 import { customer, job, note, shipment } from "@/db/schema";
 import type { FieldErrors } from "@/domain/address";
 import { romeToUtc } from "@/domain/rome-time";
-import { PICKUP_RANGE_LABELS, type PickupRange, type ShipmentDirection, type ShippingEnvironment } from "@/domain/shipping";
+import { PICKUP_RANGE_LABELS, type ShipmentDirection, type ShippingEnvironment } from "@/domain/shipping";
 import { formatEuro } from "@/lib/format";
 import type { Deps } from "@/server/deps";
 import { UserError, userMessage } from "@/server/errors";
@@ -151,9 +151,6 @@ const longDateFmt = new Intl.DateTimeFormat("it-IT", { timeZone: "Europe/Rome", 
 export function longPickupDate(key: string): string {
   return longDateFmt.format(romeToUtc(key, "12:00"));
 }
-
-/** Time slot in a sentence: "in mattinata" / "nel pomeriggio". */
-export const PICKUP_RANGE_TEXT: Record<PickupRange, string> = { AM: "in mattinata", PM: "nel pomeriggio" };
 
 /** "Ritiro" / "Spedizione al cliente" at the start of a timeline note. */
 export const NOTE_SUBJECT: Record<ShipmentDirection, string> = { ritiro: "Ritiro", ritorno: "Spedizione al cliente" };
