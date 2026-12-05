@@ -158,9 +158,12 @@ export const PICKUP_RANGE_TEXT: Record<PickupRange, string> = { AM: "in mattinat
 /** "Ritiro" / "Spedizione al cliente" at the start of a timeline note. */
 export const NOTE_SUBJECT: Record<ShipmentDirection, string> = { ritiro: "Ritiro", ritorno: "Spedizione al cliente" };
 
+/** Past participle for the notes, agreeing with the subject ("pagato" / "pagata"). */
+export const done = (d: ShipmentDirection, participle: string) => (d === "ritiro" ? participle : participle.replace(/o$/, "a"));
+
 /** Subject + participle agreeing with it: "Ritiro annullato" / "Spedizione al cliente annullata". */
 export function subjectDone(d: ShipmentDirection, participle: string): string {
-  return `${NOTE_SUBJECT[d]} ${d === "ritiro" ? participle : participle.replace(/o$/, "a")}`;
+  return `${NOTE_SUBJECT[d]} ${done(d, participle)}`;
 }
 
 export const OF_SHIPMENT: Record<ShipmentDirection, string> = { ritiro: "del ritiro", ritorno: "della spedizione al cliente" };
@@ -226,9 +229,6 @@ export function recoverInterruptedShipments(db: Db, now: Date): number {
   }
   return n;
 }
-
-/** Past participle for the notes, agreeing with the subject ("pagato" / "pagata"). */
-export const done = (d: ShipmentDirection, participle: string) => (d === "ritiro" ? participle : participle.replace(/o$/, "a"));
 
 // ---------------------------------------------------------------------------------------------
 // Errors for server actions

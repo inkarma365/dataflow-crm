@@ -2,7 +2,7 @@
 import { z } from "@/lib/zod-it";
 import type { Db } from "@/db/client";
 import { emptyAddressParts, validateForShipping, type AddressParts, type FieldErrors, type ShipmentParty } from "@/domain/address";
-import { buildQuoteBody, rankServices, type RankedService, type ShipmentDirection, type ShippingEnvironment } from "@/domain/shipping";
+import { buildQuoteBody, partiesFor, rankServices, type RankedService, type ShipmentDirection, type ShippingEnvironment } from "@/domain/shipping";
 import { isTerminal } from "@/domain/status";
 import type { Deps } from "@/server/deps";
 import { UserError } from "@/server/errors";
@@ -162,12 +162,6 @@ export async function shippingParties(db: Db, jobId: string, direction: Shipment
   return { customer: await checkLocality(client, customerP), lab, job: j };
 }
 
-export const partyRoute = (direction: ShipmentDirection, p: Parties) => {
-  const sender = direction === "ritiro" ? p.customer : p.lab;
-  const recipient = direction === "ritiro" ? p.lab : p.customer;
-  return { sender, recipient };
-};
-
 /**
  * Live quote for a job's shipment: validates both parties (`validateForShipping`, field errors in
  * Italian) and the customer's locality, then quotes. Nothing is saved. Services in price order.
@@ -179,7 +173,7 @@ export async function quoteShipment(db: Db, raw: QuoteShipmentInput, deps: Deps)
   const p = await shippingParties(db, v.jobId, v.direction, client, settings);
   if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
   const quote = await client.quote(buildQuoteBody({ direction: v.direction, customer: p.customer, lab: p.lab, parcels: v.parcels, insuranceCents: v.insuranceCents }));
-  const { sender, recipient } = partyRoute(v.direction, p);
+  const { sender, recipient } = partiesFor(v.direction, p.customer, p.lab);
   return {
     services: forUi(quote.services, settings.shipping.preferredServiceId),
     environment: client.environment,

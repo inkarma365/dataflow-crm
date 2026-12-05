@@ -3,7 +3,7 @@ import { asc, eq } from "drizzle-orm";
 import { z } from "@/lib/zod-it";
 import type { Db } from "@/db/client";
 import { device, jobDevice, shipment } from "@/db/schema";
-import { parcelsForJob, PRICING_MODES, type ShipmentDirection } from "@/domain/shipping";
+import { parcelsForJob, partiesFor, PRICING_MODES, type ShipmentDirection } from "@/domain/shipping";
 import { isTerminal } from "@/domain/status";
 import type { Deps } from "@/server/deps";
 import { UserError } from "@/server/errors";
@@ -12,7 +12,6 @@ import { getSettings } from "@/server/settings";
 import { customerParty } from "@/server/shipment-draft";
 import { isShipmentBusy, loadJob, update, type Shipment } from "./core";
 import { directionInput, idInput, insuranceInput, MAX_PRICE_CENTS, parcelsInput } from "./inputs";
-import { partyRoute } from "./quotes";
 import { viewOf, type ShipmentView } from "./view";
 
 // ---------------------------------------------------------------------------------------------
@@ -54,7 +53,7 @@ export function createDraft(db: Db, raw: CreateDraftInput, byUserId: string, dep
     }
   }
   const pricingMode = v.pricingMode ?? settings.shipping.defaultPricing[v.direction];
-  const { sender, recipient } = partyRoute(v.direction, { customer: customerParty(j.customer), lab: settings.shipping.lab });
+  const { sender, recipient } = partiesFor(v.direction, customerParty(j.customer), settings.shipping.lab);
   const values = {
     parcels,
     insuranceCents: v.insuranceCents,

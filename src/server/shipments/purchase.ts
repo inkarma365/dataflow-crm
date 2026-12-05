@@ -5,7 +5,7 @@ import type { Db } from "@/db/client";
 import { jobAssignee, user } from "@/db/schema";
 import { pickupNeedsCheck, pickupStillValid } from "@/domain/pickup-dates";
 import { romeDateKey } from "@/domain/rome-time";
-import { buildQuoteBody, buildSaveBody, customerPrice, PICKUP_RANGE_LABELS, PICKUP_RANGES, PRICING_MODES, type PickupRange, type ShippingEnvironment } from "@/domain/shipping";
+import { buildQuoteBody, buildSaveBody, customerPrice, partiesFor, PICKUP_RANGE_LABELS, PICKUP_RANGES, PRICING_MODES, type PickupRange, type ShippingEnvironment } from "@/domain/shipping";
 import { isTerminal } from "@/domain/status";
 import { formatEuro } from "@/lib/format";
 import type { Deps } from "@/server/deps";
@@ -23,6 +23,7 @@ import {
   BUY_UNCERTAIN,
   costText,
   definitelyFailed,
+  done,
   errorText,
   load,
   loadJob,
@@ -45,8 +46,14 @@ import {
 import { idInput, insuranceInput, MAX_PRICE_CENTS, parcelsInput } from "./inputs";
 import { labelStep } from "./labels";
 import { sendShipmentEmail } from "./messages";
-import { partyRoute, shippingParties } from "./quotes";
+import { shippingParties } from "./quotes";
 import { viewOf, type PickupProposal, type ShipmentResult } from "./view";
+
+const creditShort = (credit: number, cost: number) => `Credito insufficiente: hai ${formatEuro(credit)}, servono ${formatEuro(cost)}.`;
+
+/** First pickup a quoted service offers (the slot defaults to the morning), or null. */
+const firstPickup = (service: QuoteService | undefined): { date: string; range: PickupRange } | null =>
+  service?.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? "AM" } : null;
 
 /** `buy` billing from the settings; mandatory in live (no silent default on money), sandbox falls back to ricevuta/mensile. */
 function billingFor(settings: Settings, environment: ShippingEnvironment): Pick<BuyBody, "billing_type" | "billing_date"> {
@@ -157,115 +164,115 @@ async function saveAndBuy(
 ): Promise<ShipmentResult> {
   let s = draftRow;
   const { client, settings, billing, notify } = ctx;
-    const parcels = v.parcels ?? s.parcels;
-    const insuranceCents = insuranceGiven ? v.insuranceCents : s.insuranceCents;
-    const p = await shippingParties(db, s.jobId, s.direction, client, settings);
-    if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
-    // fresh: the operator saw a cached quote, the price and day that get paid are checked now
-    const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels, insuranceCents }), { fresh: true });
-    const service = quote.services.find((x) => x.serviceId === v.serviceId);
-    if (!service && ctx.rebook) return abandonExpired(db, s, byUserId, deps);
-    if (!service) throw new UserError("Il corriere scelto non è più disponibile per questa spedizione: scegline un altro.");
-    const cost = service.priceTotalCents;
-    const first = service.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? ("AM" as const) } : null;
-    // rebooking needs a confirmed day from the fresh quote: without one the accepted day is unchecked
-    if (ctx.rebook && !first) return abandonExpired(db, s, byUserId, deps);
-    if (v.pickupDate && !first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, null, deps.now())) {
-      throw new UserError("La data di ritiro scelta è passata: scegline un'altra.");
-    }
-    const gone = !!v.pickupDate && !!first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, first, deps.now());
-    const repriced = v.expectedCostCents != null && v.expectedCostCents !== cost;
-    if (first && (gone || (ctx.rebook && repriced))) {
-      // never book a day that is gone: propose the first one available now (UX §8.6)
-      const previous = ctx.rebook
-        ? { pickupDate: s.pickupDate, pickupRange: s.pickupRange, costCents: s.costCents }
-        : { pickupDate: v.pickupDate!, pickupRange: v.pickupRange ?? ("AM" as const), costCents: v.expectedCostCents ?? null };
-      return requoteResult(db, s, previous, service, first, deps);
-    }
-    if (v.expectedCostCents != null && v.expectedCostCents !== cost) {
-      throw new UserError(`Il prezzo è cambiato: ora ${formatEuro(cost)} (prima ${formatEuro(v.expectedCostCents)}).`);
-    }
-    const pickupDate = v.pickupDate ?? service.pickupDate;
-    const pickupRange = v.pickupRange ?? service.pickupRange ?? "AM";
-    if (!pickupDate) throw new UserError("Paccofacile non indica una data di ritiro per questo corriere: scegline un altro.");
-    const credit = v.payLater ? null : (await client.credit()).creditCents;
-    const { sender, recipient } = partyRoute(s.direction, p);
-    const body = buildSaveBody({
-      direction: s.direction,
-      customer: p.customer,
-      lab: p.lab,
+  const parcels = v.parcels ?? s.parcels;
+  const insuranceCents = insuranceGiven ? v.insuranceCents : s.insuranceCents;
+  const p = await shippingParties(db, s.jobId, s.direction, client, settings);
+  if (isTerminal(p.job.status)) throw new UserError(JOB_CLOSED);
+  // fresh: the operator saw a cached quote, the price and day that get paid are checked now
+  const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels, insuranceCents }), { fresh: true });
+  const service = quote.services.find((x) => x.serviceId === v.serviceId);
+  if (!service && ctx.rebook) return abandonExpired(db, s, byUserId, deps);
+  if (!service) throw new UserError("Il corriere scelto non è più disponibile per questa spedizione: scegline un altro.");
+  const cost = service.priceTotalCents;
+  const first = firstPickup(service);
+  // rebooking needs a confirmed day from the fresh quote: without one the accepted day is unchecked
+  if (ctx.rebook && !first) return abandonExpired(db, s, byUserId, deps);
+  if (v.pickupDate && !first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, null, deps.now())) {
+    throw new UserError("La data di ritiro scelta è passata: scegline un'altra.");
+  }
+  const gone = !!v.pickupDate && !!first && !pickupStillValid({ date: v.pickupDate, range: v.pickupRange ?? "AM" }, first, deps.now());
+  const repriced = v.expectedCostCents != null && v.expectedCostCents !== cost;
+  if (first && (gone || (ctx.rebook && repriced))) {
+    // never book a day that is gone: propose the first one available now (UX §8.6)
+    const previous = ctx.rebook
+      ? { pickupDate: s.pickupDate, pickupRange: s.pickupRange, costCents: s.costCents }
+      : { pickupDate: v.pickupDate!, pickupRange: v.pickupRange ?? ("AM" as const), costCents: v.expectedCostCents ?? null };
+    return requoteResult(db, s, previous, service, first, deps);
+  }
+  if (v.expectedCostCents != null && v.expectedCostCents !== cost) {
+    throw new UserError(`Il prezzo è cambiato: ora ${formatEuro(cost)} (prima ${formatEuro(v.expectedCostCents)}).`);
+  }
+  const pickupDate = v.pickupDate ?? service.pickupDate;
+  const pickupRange = v.pickupRange ?? service.pickupRange ?? "AM";
+  if (!pickupDate) throw new UserError("Paccofacile non indica una data di ritiro per questo corriere: scegline un altro.");
+  const credit = v.payLater ? null : (await client.credit()).creditCents;
+  const { sender, recipient } = partiesFor(s.direction, p.customer, p.lab);
+  const body = buildSaveBody({
+    direction: s.direction,
+    customer: p.customer,
+    lab: p.lab,
+    parcels,
+    insuranceCents,
+    shipmentId: s.id,
+    serviceId: service.serviceId,
+    pickupDate,
+    pickupRange,
+  });
+
+  // marker committed before the call; the state is re-checked in the same transaction
+  const now = deps.now();
+  s = db.transaction((txn) => {
+    const tx = txn as unknown as Db;
+    const cur = load(tx, s.id);
+    const expected = ctx.rebook
+      ? cur.status === "creata" && cur.pfShipmentId === draftRow.pfShipmentId && !cur.buyStartedAt
+      : cur.status === "bozza" && !cur.saveStartedAt && !cur.pfShipmentId;
+    if (!expected) throw new UserError(SHIPMENT_BUSY);
+    if (ctx.rebook) addSystemNote(tx, cur.jobId, byUserId, ctx.rebook.note, now);
+    return update(tx, s.id, {
+      status: "bozza",
+      pfShipmentId: null,
+      buyStartedAt: null,
+      saveStartedAt: now,
+      environment: client.environment,
+      sender,
+      recipient,
       parcels,
       insuranceCents,
-      shipmentId: s.id,
       serviceId: service.serviceId,
+      carrier: service.carrier,
+      serviceName: service.name,
       pickupDate,
       pickupRange,
+      printerRequired: service.printerRequired,
+      quoteSnapshot: service.raw,
+      costCents: cost,
+      pricingMode: v.pricingMode,
+      customerPriceCents: customerPrice(v.pricingMode, cost, v.customerPriceCents ?? null),
+      lastError: null,
+      updatedAt: now,
     });
+  });
 
-    // marker committed before the call; the state is re-checked in the same transaction
-    const now = deps.now();
-    s = db.transaction((txn) => {
-      const tx = txn as unknown as Db;
-      const cur = load(tx, s.id);
-      const expected = ctx.rebook
-        ? cur.status === "creata" && cur.pfShipmentId === draftRow.pfShipmentId && !cur.buyStartedAt
-        : cur.status === "bozza" && !cur.saveStartedAt && !cur.pfShipmentId;
-      if (!expected) throw new UserError(SHIPMENT_BUSY);
-      if (ctx.rebook) addSystemNote(tx, cur.jobId, byUserId, ctx.rebook.note, now);
-      return update(tx, s.id, {
-        status: "bozza",
-        pfShipmentId: null,
-        buyStartedAt: null,
-        saveStartedAt: now,
-        environment: client.environment,
-        sender,
-        recipient,
-        parcels,
-        insuranceCents,
-        serviceId: service.serviceId,
-        carrier: service.carrier,
-        serviceName: service.name,
-        pickupDate,
-        pickupRange,
-        printerRequired: service.printerRequired,
-        quoteSnapshot: service.raw,
-        costCents: cost,
-        pricingMode: v.pricingMode,
-        customerPriceCents: customerPrice(v.pricingMode, cost, v.customerPriceCents ?? null),
-        lastError: null,
-        updatedAt: now,
-      });
-    });
+  let pfShipmentId: number;
+  try {
+    pfShipmentId = (await client.save(body)).pfShipmentId;
+  } catch (e) {
+    const at = deps.now();
+    if (definitelyFailed(e)) {
+      const message = errorText(e);
+      update(db, s.id, { saveStartedAt: null, status: "bozza", lastError: message, updatedAt: at });
+      addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "non creato")} su Paccofacile: ${message}`, at);
+      throw new UserError(message);
+    }
+    console.error(`[shipments] save senza esito per ${s.id}:`, logSafe(e));
+    update(db, s.id, { status: "errore", lastError: SAVE_UNCERTAIN, updatedAt: at });
+    addSystemNote(db, s.jobId, byUserId, `${NOTE_SUBJECT[s.direction]} da controllare: ${SAVE_UNCERTAIN}`, at);
+    throw new UserError(SAVE_UNCERTAIN);
+  }
+  s = update(db, s.id, { pfShipmentId, status: "creata", updatedAt: deps.now() });
 
-    let pfShipmentId: number;
-    try {
-      pfShipmentId = (await client.save(body)).pfShipmentId;
-    } catch (e) {
-      const at = deps.now();
-      if (definitelyFailed(e)) {
-        const message = errorText(e);
-        update(db, s.id, { saveStartedAt: null, status: "bozza", lastError: message, updatedAt: at });
-        addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "non creato")} su Paccofacile: ${message}`, at);
-        throw new UserError(message);
-      }
-      console.error(`[shipments] save senza esito per ${s.id}:`, logSafe(e));
-      update(db, s.id, { status: "errore", lastError: SAVE_UNCERTAIN, updatedAt: at });
-      addSystemNote(db, s.jobId, byUserId, `${NOTE_SUBJECT[s.direction]} da controllare: ${SAVE_UNCERTAIN}`, at);
-      throw new UserError(SAVE_UNCERTAIN);
-    }
-    s = update(db, s.id, { pfShipmentId, status: "creata", updatedAt: deps.now() });
-
-    if (credit !== null && credit < cost) {
-      const message = `Credito insufficiente: hai ${formatEuro(credit)}, servono ${formatEuro(cost)}.`;
-      s = update(db, s.id, { lastError: message });
-      addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} su Paccofacile, da pagare: ${s.carrier}, ${costText(s)}. ${message}`, deps.now());
-      return { shipment: viewOf(db, s, deps), emailSent: false, creditCents: credit };
-    }
-    if (v.payLater) {
-      addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} su Paccofacile, da pagare: ${s.carrier}, ${costText(s)}`, deps.now());
-      return { shipment: viewOf(db, s, deps), emailSent: false, creditCents: null };
-    }
-    return buyLocked(db, s, client, billing, byUserId, deps, notify, credit);
+  if (credit !== null && credit < cost) {
+    const message = creditShort(credit, cost);
+    s = update(db, s.id, { lastError: message });
+    addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} su Paccofacile, da pagare: ${s.carrier}, ${costText(s)}. ${message}`, deps.now());
+    return { shipment: viewOf(db, s, deps), emailSent: false, creditCents: credit };
+  }
+  if (v.payLater) {
+    addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} su Paccofacile, da pagare: ${s.carrier}, ${costText(s)}`, deps.now());
+    return { shipment: viewOf(db, s, deps), emailSent: false, creditCents: null };
+  }
+  return buyLocked(db, s, client, billing, byUserId, deps, notify, credit);
 }
 
 const slotInput = {
@@ -367,7 +374,7 @@ async function rebookQuoted(
   const quote = await client.quote(buildQuoteBody({ direction: s.direction, customer: p.customer, lab: p.lab, parcels: s.parcels, insuranceCents: s.insuranceCents }), { fresh: true });
   const service = quote.services.find((x) => x.serviceId === s.serviceId);
   const now = deps.now();
-  const first = service?.pickupDate ? { date: service.pickupDate, range: service.pickupRange ?? ("AM" as const) } : null;
+  const first = firstPickup(service);
   if (service && s.pickupDate && pickupStillValid({ date: s.pickupDate, range: s.pickupRange ?? "AM" }, first, now)) {
     stage.stillValid = true;
     return payLocked(db, s, client, billing, byUserId, deps, notify, payLater);
@@ -452,7 +459,7 @@ async function payLocked(
   const credit = (await client.credit()).creditCents;
   const cost = s.costCents ?? 0;
   if (credit < cost) {
-    const message = `Credito insufficiente: hai ${formatEuro(credit)}, servono ${formatEuro(cost)}.`;
+    const message = creditShort(credit, cost);
     update(db, s.id, { lastError: message, updatedAt: deps.now() });
     throw new UserError(message);
   }
@@ -488,7 +495,7 @@ async function buyLocked(
     if (definitelyFailed(e)) {
       const message = `${BUY_FAILED} ${errorText(e)}`;
       update(db, s.id, { buyStartedAt: null, status: "creata", lastError: message, updatedAt: at });
-      addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} ma non ${s.direction === "ritiro" ? "pagato" : "pagata"}: ${errorText(e)}`, at);
+      addSystemNote(db, s.jobId, byUserId, `${subjectDone(s.direction, "creato")} ma non ${done(s.direction, "pagato")}: ${errorText(e)}`, at);
       throw new UserError(message);
     }
     console.error(`[shipments] buy senza esito per ${s.id}:`, logSafe(e));
