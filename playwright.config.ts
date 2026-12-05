@@ -12,7 +12,7 @@ function testVapidKeys() {
 }
 const vapid = testVapidKeys();
 
-const PORT = 3100;
+const PORT = Number(process.env.E2E_PORT || 3100); // E2E_PORT: a second checkout can run the suite alongside
 const baseURL = `http://localhost:${PORT}`;
 
 export default defineConfig({

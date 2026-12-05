@@ -27,7 +27,7 @@ export default function globalSetup() {
       ],
       {
         stdio: "inherit",
-        env: { ...process.env, DATA_DIR: dataDir, BETTER_AUTH_SECRET: "e2e-secret-e2e-secret-e2e-secret-0000", BETTER_AUTH_URL: "http://localhost:3100" },
+        env: { ...process.env, DATA_DIR: dataDir, BETTER_AUTH_SECRET: "e2e-secret-e2e-secret-e2e-secret-0000", BETTER_AUTH_URL: `http://localhost:${process.env.E2E_PORT || 3100}` },
       },
     );
   }
