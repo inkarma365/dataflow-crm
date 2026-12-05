@@ -1,22 +1,18 @@
 "use client";
 
-import { Eye, EyeOff, History, Loader2, PenLine, Printer, Store, Truck, type LucideIcon } from "lucide-react";
+import { Store, Truck } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { createJobAction } from "@/app/(app)/w/[ws]/nuova/actions";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { symptomsFor, type Workspace } from "@/domain/catalog";
 import {
   canLinkRecovery,
-  deviceTypeLabel,
   draftKey,
   draftToPayload,
   emptyDraft,
@@ -39,12 +35,15 @@ import {
 } from "@/domain/intake";
 import { normalizeSerial } from "@/domain/serial";
 import { useHydrated } from "@/hooks/use-hydrated";
-import { formatDateTime } from "@/lib/format";
-import { cn, HIT_44 } from "@/lib/utils";
 import { addressInputId } from "@/components/address/address-field";
 import { CustomerPicker } from "./customer-picker";
 import { afterSave, autosaveDraft, discardOffered, openDrafts, resumeOffered } from "./draft-store";
 import { DeviceList, DeviceTypePicker, LinkedJobPicker } from "./device-fields";
+import { DraftOffer } from "./draft-offer";
+import { URGENCY_ON } from "./field-styles";
+import { Section, Segmented } from "./form-section";
+import { IntakeActionBar } from "./intake-action-bar";
+import { RecoveryFields } from "./recovery-fields";
 import { PickupBlock, type IntakeShipping } from "./pickup-block";
 import { needsDuplicateChoice, type SerialCheckState } from "./serial-field";
 import { SymptomChips } from "./symptom-chips";
@@ -55,25 +54,11 @@ export type IntakePrefill = {
   deviceType: string;
 };
 
-type Offer = StoredDraft;
-
-/**
- * Masks a plain text input (no type=password, so no password-manager capture).
- * Inline on purpose: the CSS pipeline drops the non-standard `-webkit-text-security`.
- * Fallback where it's unsupported: glyphs blurred into an unreadable smudge.
- */
-function maskStyle(hydrated: boolean): CSSProperties {
-  const supported = hydrated && typeof CSS !== "undefined" && CSS.supports("-webkit-text-security", "disc");
-  return supported
-    ? ({ WebkitTextSecurity: "disc" } as CSSProperties)
-    : { color: "transparent", caretColor: "var(--foreground)", textShadow: "0 0 0.55em var(--foreground)" };
-}
-
 /** Fields the form renders an error next to; anything else goes to the form-level alert. */
 const SHOWN = /^(customerId|deviceType|description|linkedJobId|devices\.\d+\.serial)$/;
 
 /** Stored drafts at mount (see draft-store): never throws when storage is unavailable. */
-function openStored(key: string, ws: Workspace): { offer: Offer | null; work: IntakeDraft | null } {
+function openStored(key: string, ws: Workspace): { offer: StoredDraft | null; work: IntakeDraft | null } {
   try {
     return openDrafts(localStorage, key, ws);
   } catch {
@@ -133,13 +118,12 @@ function IntakeFormInner({
   // chooses; work typed meanwhile lives in its own key and is restored after a reload. With a
   // prefill the prefill wins over that restored work (the link was opened on purpose).
   const [stored] = useState(() => (hydrated ? openStored(storageKey, ws) : { offer: null, work: null }));
-  const [offer, setOffer] = useState<Offer | null>(stored.offer);
+  const [offer, setOffer] = useState<StoredDraft | null>(stored.offer);
   const [draft, setDraft] = useState<IntakeDraft>(() => (stored.work && !prefill ? stored.work : emptyDraft(ws, prefill)));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [checks, setChecks] = useState<Record<string, SerialCheckState>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [pending, setPending] = useState<IntakeAfter | null>(null);
-  const [showSecret, setShowSecret] = useState(false);
   const alertRef = useRef<HTMLDivElement>(null);
   const [addressTried, setAddressTried] = useState(false);
   const preferredService = useRef<number | null>(null);
@@ -395,70 +379,7 @@ function IntakeFormInner({
           <FieldError id="description-error">{errors.description}</FieldError>
         </Field>
 
-        {rd && (
-          <>
-            <Field>
-              <FieldLabel htmlFor="priority">Dati prioritari</FieldLabel>
-              <Textarea
-                id="priority"
-                value={draft.priorityData}
-                onChange={(e) => set("priorityData", e.target.value)}
-                placeholder="Es. cartella Foto 2024, file contabilità"
-                rows={2}
-                className="min-h-16 text-base md:text-sm"
-              />
-            </Field>
-            <div className="grid gap-4 md:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="device-lock">Password / cifratura</FieldLabel>
-                <InputGroup className="h-11 md:h-9">
-                  {/* Deliberately not type=password: the customer's secret must never be offered
-                      to the browser password manager. Masked via inline style (see maskStyle). */}
-                  <InputGroupInput
-                    id="device-lock"
-                    name="device-lock-note"
-                    type="text"
-                    value={draft.secret}
-                    onChange={(e) => set("secret", e.target.value)}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    data-1p-ignore
-                    data-lpignore="true"
-                    data-bwignore
-                    data-form-type="other"
-                    data-masked={!showSecret}
-                    style={showSecret ? undefined : maskStyle(hydrated)}
-                    className="h-full"
-                  />
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupButton
-                      size="icon-sm"
-                      aria-label={showSecret ? "Nascondi password" : "Mostra password"}
-                      aria-pressed={showSecret}
-                      onClick={() => setShowSecret((s) => !s)}
-                      className={HIT_44}
-                    >
-                      {showSecret ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
-                    </InputGroupButton>
-                  </InputGroupAddon>
-                </InputGroup>
-                <FieldDescription>Conservata cifrata, mai stampata in ricevuta.</FieldDescription>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="destination">Supporto di destinazione</FieldLabel>
-                <Input
-                  id="destination"
-                  value={draft.destinationMedia}
-                  onChange={(e) => set("destinationMedia", e.target.value)}
-                  placeholder="Es. HDD esterno fornito dal cliente"
-                  className="h-11 md:h-9"
-                />
-              </Field>
-            </div>
-          </>
-        )}
+        {rd && <RecoveryFields draft={draft} set={set} hydrated={hydrated} />}
 
         <div className="grid gap-4 md:grid-cols-2">
           <Segmented
@@ -467,13 +388,7 @@ function IntakeFormInner({
             value={draft.urgency}
             options={URGENCY_OPTIONS}
             onChange={(v) => set("urgency", v)}
-            itemClass={(k) =>
-              k === "priorita"
-                ? "data-[state=on]:bg-amber-500/15 data-[state=on]:text-amber-800 dark:data-[state=on]:text-amber-300"
-                : k === "emergenza"
-                  ? "data-[state=on]:bg-destructive/15 data-[state=on]:text-destructive"
-                  : "data-[state=on]:bg-muted"
-            }
+            itemClass={(k) => URGENCY_ON[k]}
           />
           <Segmented
             id="intake-mode"
@@ -517,167 +432,7 @@ function IntakeFormInner({
         </Alert>
       )}
 
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur md:static md:z-auto md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
-        <div className="mx-auto flex max-w-3xl items-center gap-2 md:justify-end">
-          <Button
-            type="button"
-            variant="outline"
-            aria-label="Salva e stampa"
-            disabled={disabled}
-            onClick={() => submit("print")}
-            className="h-12 flex-1 md:h-9 md:flex-none"
-          >
-            {pending === "print" ? <Loader2 className="animate-spin" aria-hidden /> : <Printer aria-hidden />}
-            <span className="md:hidden">Stampa</span>
-            <span className="hidden md:inline">Salva e stampa</span>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            aria-label="Salva e firma"
-            disabled={disabled}
-            onClick={() => submit("sign")}
-            className="h-12 flex-1 md:h-9 md:flex-none"
-          >
-            {pending === "sign" ? <Loader2 className="animate-spin" aria-hidden /> : <PenLine aria-hidden />}
-            <span className="md:hidden">Firma</span>
-            <span className="hidden md:inline">Salva e firma</span>
-          </Button>
-          {pickupActive(draft, !!shipping) ? (
-            <Button
-              type="button"
-              disabled={disabled}
-              onClick={() => submit("ritiro")}
-              className="h-12 flex-[1.4] bg-brand text-sm leading-tight whitespace-normal text-brand-foreground hover:bg-brand/90 md:h-9 md:flex-none md:px-6"
-            >
-              {pending === "ritiro" && <Loader2 className="animate-spin" aria-hidden />}
-              Salva e richiedi ritiro
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              disabled={disabled}
-              onClick={() => submit("open")}
-              className="h-12 flex-[1.4] bg-brand text-base text-brand-foreground hover:bg-brand/90 md:h-9 md:flex-none md:px-6 md:text-sm"
-            >
-              {pending === "open" && <Loader2 className="animate-spin" aria-hidden />}
-              Salva
-            </Button>
-          )}
-        </div>
-      </div>
+      <IntakeActionBar pending={pending} disabled={disabled} pickup={pickupActive(draft, !!shipping)} submit={(after) => void submit(after)} />
     </form>
-  );
-}
-
-const SECTION_DOT: Record<Workspace, string> = {
-  rd: "bg-ws-rd/12 text-ws-rd",
-  re: "bg-ws-re/20 text-foreground",
-};
-
-function Section({ n, ws, title, children }: { n: number; ws: Workspace; title: string; children: ReactNode }) {
-  const id = `section-${n}`;
-  return (
-    <section aria-labelledby={id} className="grid gap-5 rounded-xl border bg-card p-4 md:p-6">
-      <h2 id={id} className="flex items-center gap-2.5 text-base font-semibold">
-        <span
-          className={cn("flex size-6 items-center justify-center rounded-full text-xs font-semibold", SECTION_DOT[ws])}
-          aria-hidden
-        >
-          {n}
-        </span>
-        {title}
-      </h2>
-      {children}
-    </section>
-  );
-}
-
-function Segmented<K extends string>({
-  id,
-  label,
-  value,
-  options,
-  onChange,
-  icons,
-  itemClass,
-}: {
-  id: string;
-  label: string;
-  value: K;
-  options: { key: K; label: string }[];
-  onChange: (v: K) => void;
-  icons?: Partial<Record<K, LucideIcon>>;
-  itemClass: (k: K) => string;
-}) {
-  return (
-    <Field>
-      <FieldLabel id={`${id}-label`}>{label}</FieldLabel>
-      <ToggleGroup
-        type="single"
-        variant="outline"
-        spacing={0}
-        value={value}
-        onValueChange={(v) => v && onChange(v as K)}
-        aria-labelledby={`${id}-label`}
-        className="w-full"
-      >
-        {options.map((o) => {
-          const Icon: LucideIcon | undefined = icons?.[o.key];
-          return (
-            <ToggleGroupItem
-              key={o.key}
-              value={o.key}
-              className={cn("h-11 flex-1 text-muted-foreground data-[state=on]:font-semibold md:h-9", itemClass(o.key), "data-[state=on]:text-foreground")}
-            >
-              {Icon && <Icon aria-hidden />}
-              {o.label}
-            </ToggleGroupItem>
-          );
-        })}
-      </ToggleGroup>
-    </Field>
-  );
-}
-
-function DraftOffer({ offer, onResume, onDiscard }: { offer: Offer; onResume: () => void; onDiscard: () => void }) {
-  const d = offer.draft;
-  const summary = [
-    d.customer?.name,
-    d.deviceType && deviceTypeLabel(d.deviceType),
-    d.devices.map((x) => x.serial.trim()).filter(Boolean).join(", "),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <div
-      role="region"
-      aria-label="Bozza non salvata"
-      className="flex flex-col gap-3 rounded-xl border border-brand/30 bg-brand/5 p-3 sm:flex-row sm:items-center md:p-4"
-    >
-      <div className="flex min-w-0 flex-1 items-start gap-3">
-        <History className="mt-0.5 size-5 shrink-0 text-brand" aria-hidden />
-        <div className="min-w-0">
-          <p className="font-medium">Hai una bozza non salvata</p>
-          <p className="text-sm text-muted-foreground">
-            {offer.ignoredOnce
-              ? "Hai già salvato una pratica senza riprenderla: se ne salvi un'altra, questa bozza verrà scartata."
-              : "Quello che scrivi ora viene salvato a parte: la bozza resta qui finché non scegli."}
-          </p>
-          <p className="truncate text-sm text-muted-foreground">
-            {offer.savedAt.getTime() > 0 && `${formatDateTime(offer.savedAt)} · `}
-            {summary || "Presa in carico iniziata"}
-          </p>
-        </div>
-      </div>
-      <div className="grid grid-cols-2 gap-2 sm:flex">
-        <Button type="button" variant="ghost" className="h-11 md:h-8" onClick={onDiscard}>
-          Scarta
-        </Button>
-        <Button type="button" className="h-11 md:h-8" onClick={onResume}>
-          Riprendi bozza
-        </Button>
-      </div>
-    </div>
   );
 }
