@@ -4,8 +4,6 @@ import path from "node:path";
 import nodemailer from "nodemailer";
 import type { Mailer } from "./deps";
 
-export type MailMessage = Parameters<Mailer["send"]>[0];
-
 /** `${DATA_DIR}/outbox`: the test "SMTP" (one JSON file per message). */
 export function outboxDir(): string {
   return path.join(path.resolve(/*turbopackIgnore: true*/ process.env.DATA_DIR ?? "./data"), "outbox");

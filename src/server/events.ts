@@ -29,9 +29,6 @@ export type CalendarEvent = {
   assignees: { id: string; name: string }[];
   createdById: string;
 };
-/** Name used by the brief. */
-export type EventWithJob = CalendarEvent;
-
 export const EVENT_NOT_FOUND = "Appuntamento non trovato";
 const TITLE_MAX = 120;
 

@@ -97,8 +97,6 @@ const localityInput = z
   })
   .strict();
 
-export type LocalityInput = z.input<typeof localityInput>;
-
 function localityParts(l: z.output<typeof localityInput>): AddressParts {
   return { ...emptyAddressParts(), postalCode: l.postalCode, city: l.city, province: l.province.toUpperCase(), country: (l.country || "IT").toUpperCase() };
 }

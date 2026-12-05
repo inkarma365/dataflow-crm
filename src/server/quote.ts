@@ -15,11 +15,6 @@ import { changeStatus, STALE_STATUS, type ChangeStatusResult } from "@/server/st
 
 export type QuoteDecision = "approve" | "reject";
 export type QuoteChannel = "telefono" | "email" | "di_persona";
-export const QUOTE_CHANNELS: { key: QuoteChannel; label: string }[] = [
-  { key: "telefono", label: "Telefono" },
-  { key: "email", label: "Email" },
-  { key: "di_persona", label: "Di persona" },
-];
 /** Lower-case channel wording for sentences ("via telefono"). */
 export const CHANNEL_TEXT: Record<QuoteResponse["channel"], string> = {
   link: "link",

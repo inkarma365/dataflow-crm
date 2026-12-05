@@ -1,7 +1,6 @@
 import { z } from "zod";
 
 export type Role = "admin" | "user";
-export const ROLES: Role[] = ["user", "admin"];
 export const ROLE_LABELS: Record<Role, string> = { admin: "Amministratore", user: "Operatore" };
 
 /** Better Auth's default minimum (emailAndPassword.minPasswordLength). */
