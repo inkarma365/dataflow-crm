@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { LATEST_NEWS } from "../../src/domain/news";
 
 export const E2E_DATA_DIR = ".e2e-data";
 
@@ -10,6 +12,14 @@ export const SEED_USERS: SeedUser[] = [
   { email: "admin@test.local", name: "Admin Test", password: "Test-Password-1", role: "admin" },
   { email: "operatore@test.local", name: "Operatore Test", password: "Test-Password-1", role: "user" },
 ];
+
+/** The seeded users have already read the "Novità" window: it would cover every page. news.spec opens it again. */
+function markNewsRead(dataDir: string) {
+  const db = new DatabaseSync(path.join(dataDir, "crm.sqlite"));
+  db.exec("PRAGMA busy_timeout=5000");
+  db.prepare('INSERT OR REPLACE INTO news_seen ("userId", "lastSeen", "seenAt") SELECT id, ?, 0 FROM "user"').run(LATEST_NEWS);
+  db.close();
+}
 
 /** Seeds users into the DB; the data dir is wiped by wipe-data.mjs before the server starts. */
 export default function globalSetup() {
@@ -31,4 +41,5 @@ export default function globalSetup() {
       },
     );
   }
+  markNewsRead(dataDir);
 }

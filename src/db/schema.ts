@@ -419,6 +419,13 @@ export const todoOrder = sqliteTable(
   (t) => [primaryKey({ columns: [t.userId, t.kind, t.refId] })],
 );
 
+/** The last "Novità" release (src/domain/news.ts) each account has read. No row: none yet. */
+export const newsSeen = sqliteTable("news_seen", {
+  userId: text("userId").primaryKey(),
+  lastSeen: integer("lastSeen").notNull(),
+  seenAt: ts("seenAt").notNull(),
+});
+
 export const assignmentRule = sqliteTable("assignment_rule", {
   id: text("id").primaryKey(),
   workspace: text("workspace", { enum: ["rd", "re"] }).notNull(),

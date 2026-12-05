@@ -134,6 +134,11 @@ La messa in produzione (chiavi, credito, worker, restrizioni della chiave Google
 - **Ritiri in "Oggi".** "Oggi" mostra solo il corriere che passa in laboratorio, cioè i ritorni ("Corriere in laboratorio oggi"). I ritiri a casa del cliente non compaiono perché non chiedono nulla al laboratorio.
 - **Email con l'etichetta.** Parte anche con "Invia email al cliente" spento, ma solo quando il corriere vuole l'etichetta stampata: senza, il cliente non può consegnare il pacco.
 
+## Novità e changelog
+
+- **Per chi usa il CRM:** `src/domain/news.ts`, in parole semplici. Chi non ha ancora letto l'ultima uscita la vede in una finestra all'apertura; l'elenco completo è alla pagina `/novita` (menu utente › Novità).
+- **Per chi sviluppa:** [CHANGELOG.md](CHANGELOG.md), il changelog tecnico. Le regole per aggiornarli sono in [AGENTS.md](AGENTS.md).
+
 ## Struttura
 
 ```

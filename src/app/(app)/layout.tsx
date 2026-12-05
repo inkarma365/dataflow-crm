@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { PlacesEnabledProvider } from "@/components/address/places-suggest";
+import { NewsDialog } from "@/components/news/news-dialog";
 import { InstallPrompt } from "@/components/pwa/install-prompt";
 import { AppSidebar } from "@/components/shell/app-sidebar";
 import { BottomNav } from "@/components/shell/bottom-nav";
@@ -7,12 +8,16 @@ import { MobileTopBar } from "@/components/shell/mobile-top-bar";
 import { SearchBarButton, SearchProvider } from "@/components/shell/search-command";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { getDb } from "@/db/client";
+import { LATEST_NEWS, unseenNews } from "@/domain/news";
 import { requireUser } from "@/lib/session";
+import { lastSeenNews } from "@/server/news";
 import { placesEnabled } from "@/server/places";
 
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   const user = await requireUser();
   const shellUser = { name: user.name, role: user.role };
+  const news = unseenNews(lastSeenNews(getDb(), user.id), user.role);
   const defaultOpen = (await cookies()).get("sidebar_state")?.value !== "false";
   return (
     <TooltipProvider>
@@ -37,6 +42,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
             </main>
             <BottomNav />
             <InstallPrompt />
+            {news.length > 0 && <NewsDialog releases={news} latest={LATEST_NEWS} />}
           </SidebarInset>
         </SidebarProvider>
       </SearchProvider>

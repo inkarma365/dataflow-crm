@@ -15,6 +15,8 @@ import {
 } from "@/domain/users";
 import type { Auth } from "@/lib/auth-core";
 import { UserError } from "@/server/errors";
+import { LATEST_NEWS } from "@/domain/news";
+import { markNewsSeen } from "@/server/news";
 
 export const SELF_DEACTIVATE = "Non puoi disattivare il tuo account";
 export const SELF_ROLE = "Non puoi cambiare il tuo ruolo: chiedi a un altro amministratore";
@@ -175,6 +177,8 @@ export function createTeamUser(db: Db, api: AdminApi, input: NewUserInput): Prom
     const taken = db.select({ id: user.id }).from(user).where(eq(user.email, v.email)).get();
     if (taken) throw new UserError(EMAIL_TAKEN);
     const { id } = await api.createUser({ email: v.email, password: v.password, name: v.name, role: v.role });
+    // a new account starts up to date: "Novità" is about what changes from now on
+    markNewsSeen(db, id, LATEST_NEWS);
     return getMember(db, id);
   });
 }

@@ -21,6 +21,8 @@ import {
   setUserActive,
 } from "@/server/users";
 import { createTestDb } from "../helpers/db";
+import { LATEST_NEWS } from "@/domain/news";
+import { lastSeenNews } from "@/server/news";
 
 const PW = "Password-123";
 // real password hashing (scrypt) for several users per test: slow on a busy machine
@@ -63,6 +65,7 @@ describe("users: create", () => {
     expect(m).toMatchObject({ name: "Giulia Bianchi", email: "giulia@x.it", role: "user", active: true });
     await expect(signIn("giulia@x.it", "Tempor-4567")).resolves.toBeInstanceOf(Headers);
     expect(listTeam(db).map((u) => u.email)).toContain("giulia@x.it");
+    expect(lastSeenNews(db, m.id)).toBe(LATEST_NEWS); // starts up to date: no "Novità" window
   });
 
   it("creates an admin when asked", async () => {

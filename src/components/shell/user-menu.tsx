@@ -1,6 +1,6 @@
 "use client";
 
-import { LogOut, Monitor, Moon, Sun, UserRound } from "lucide-react";
+import { LogOut, Monitor, Moon, Sparkles, Sun, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
@@ -35,7 +35,7 @@ export function UserAvatar({ name, className, decorative = false }: { name: stri
 export const ROLE_LABEL: Record<ShellUser["role"], string> = { admin: "Amministratore", user: "Operatore" };
 
 /**
- * User dropdown (Profilo, tema, Esci). `trigger` is the (asChild) element that opens it.
+ * User dropdown (Profilo, Novità, tema, Esci). `trigger` is the (asChild) element that opens it.
  * With `withNav` Spedizioni and the secondary destinations (Clienti, Impostazioni) are listed first (mobile).
  */
 export function UserMenu({
@@ -92,6 +92,12 @@ export function UserMenu({
           <Link href="/profilo">
             <UserRound />
             Profilo
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild className="min-h-11 md:min-h-8">
+          <Link href="/novita">
+            <Sparkles />
+            Novità
           </Link>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
