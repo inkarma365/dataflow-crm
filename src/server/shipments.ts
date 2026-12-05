@@ -1402,7 +1402,7 @@ function labelAttachments(s: Shipment, code: string): { filename: string; conten
 /** Absolute path of a stored label, or null when it would leave the uploads dir. */
 export function labelAbsPath(f: LabelFile): string | null {
   const root = uploadsDir();
-  const abs = path.resolve(root, f.path);
+  const abs = path.resolve(/*turbopackIgnore: true*/ root, f.path);
   return abs.startsWith(root + path.sep) ? abs : null;
 }
 

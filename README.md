@@ -129,10 +129,10 @@ La messa in produzione (chiavi, credito, worker, restrizioni della chiave Google
 - [x] **Documentazione e deploy** (`docs/deploy.md`, controllo del `.env`).
 - [x] **Riproposta della data di ritiro.** Se fallisce di nuovo, l'operatore riceve il motivo o una nuova proposta; non si paga mai una data passata o un prezzo non confermato.
 
-### Decisioni da confermare
+### Decisioni confermate (2026-12-05)
 
-- [ ] **Ritiri in "Oggi".** Oggi "Oggi" mostra solo il corriere che passa in laboratorio, cioè i ritorni ("Corriere in laboratorio oggi"). I ritiri a casa del cliente non compaiono perché non chiedono nulla al laboratorio. Valutare se aggiungerli.
-- [ ] **Email con l'etichetta.** Parte anche con "Invia email al cliente" spento, ma solo quando il corriere vuole l'etichetta stampata: senza, il cliente non può consegnare il pacco. Confermare che va bene così.
+- **Ritiri in "Oggi".** "Oggi" mostra solo il corriere che passa in laboratorio, cioè i ritorni ("Corriere in laboratorio oggi"). I ritiri a casa del cliente non compaiono perché non chiedono nulla al laboratorio.
+- **Email con l'etichetta.** Parte anche con "Invia email al cliente" spento, ma solo quando il corriere vuole l'etichetta stampata: senza, il cliente non può consegnare il pacco.
 
 ## Struttura
 

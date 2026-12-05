@@ -136,6 +136,7 @@ $bad"
 $bad"
   bad=$(find release -maxdepth 1 -name '.env*' -print)
   [ -z "$bad" ] || die "file .env nella release: $bad"
+  [ ! -e release/src ] || die "sorgenti nella release: un percorso di file dinamico ha allargato il tracciamento (/*turbopackIgnore: true*/)"
   echo "release/ pronta: $(du -sh release | cut -f1), $(find release -type f | wc -l | tr -d ' ') file, nessun file .node"
 }
 
