@@ -6,6 +6,7 @@ import { jobAssignee, user } from "@/db/schema";
 import { pickupNeedsCheck, pickupStillValid, RANGE_IN_SENTENCE } from "@/domain/pickup-dates";
 import { romeDateKey } from "@/domain/rome-time";
 import { buildQuoteBody, buildSaveBody, customerPrice, partiesFor, PICKUP_RANGE_LABELS, PICKUP_RANGES, PRICING_MODES, type PickupRange, type ShippingEnvironment } from "@/domain/shipping";
+import { SHIPPING_ENVIRONMENTS } from "@/domain/shipping-types";
 import { isTerminal } from "@/domain/status";
 import { formatEuro } from "@/lib/format";
 import type { Deps } from "@/server/deps";
@@ -24,6 +25,7 @@ import {
   costText,
   definitelyFailed,
   done,
+  environmentChanged,
   errorText,
   load,
   loadJob,
@@ -68,6 +70,8 @@ function billingFor(settings: Settings, environment: ShippingEnvironment): Pick<
 const confirmInput = z
   .object({
     shipmentId: idInput,
+    /** Prova or Reale as quoted on the sheet: the setting may have changed while it was open. */
+    environment: z.enum(SHIPPING_ENVIRONMENTS, { error: "Aggiorna la pagina prima di pagare." }),
     serviceId: z.number({ error: "Scegli il corriere" }).int().positive("Scegli il corriere"),
     pickupDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data di ritiro non valida").nullable().optional(),
     pickupRange: z.enum(PICKUP_RANGES).nullable().optional(),
@@ -102,6 +106,7 @@ export async function confirmShipment(db: Db, raw: ConfirmShipmentInput, byUserI
     if (s.status !== "bozza" && s.status !== "creata") throw new UserError(statusError(s));
     const settings = getSettings(db);
     const client = requireClient(db, deps);
+    if (v.environment !== client.environment) throw new UserError(environmentChanged(v.environment, client.environment));
     const billing = billingFor(settings, client.environment);
     const notify = v.notifyCustomer ?? true;
 
@@ -390,6 +395,7 @@ async function rebookQuoted(
     s,
     {
       shipmentId: s.id,
+      environment: client.environment,
       serviceId: service.serviceId,
       pickupDate: first.date,
       pickupRange: first.range,

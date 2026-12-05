@@ -17,14 +17,12 @@ export const uid = () => `${Date.now().toString(36)}${Math.floor(Math.random() *
 
 export type Created = { url: string; code: string; serial: string; email: string; name: string };
 
-/** Creates an RD job through the intake form (customer with email + phone, RD password "pin-4321"). */
-export async function createJobViaIntake(page: Page): Promise<Created> {
+/** Fills the RD intake form (already open) with a new customer, up to the save buttons. */
+export async function fillIntake(page: Page) {
   const id = uid();
   const name = `Pratica Test ${id}`;
   const email = `cliente-${id.toLowerCase()}@example.com`;
   const serial = `JOB-${id}`;
-  await page.goto("/w/rd/nuova");
-  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled({ timeout: 30_000 });
   await page.getByLabel("Cerca cliente").fill(name);
   await page.getByRole("option", { name: `Crea nuovo «${name}»` }).click();
   await page.getByLabel("Telefono").fill("347 1234567");
@@ -35,6 +33,14 @@ export async function createJobViaIntake(page: Page): Promise<Created> {
   await page.getByLabel("Seriale").fill(serial);
   await page.getByLabel("Descrizione del problema").fill("Il disco ticchetta e non viene rilevato");
   await page.getByLabel("Password / cifratura").fill("pin-4321");
+  return { name, email, serial };
+}
+
+/** Creates an RD job through the intake form (customer with email + phone, RD password "pin-4321"). */
+export async function createJobViaIntake(page: Page): Promise<Created> {
+  await page.goto("/w/rd/nuova");
+  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled({ timeout: 30_000 });
+  const { name, email, serial } = await fillIntake(page);
   await page.getByRole("button", { name: "Salva", exact: true }).click();
   await expect(page).toHaveURL(/\/pratiche\/[^/?]+$/, { timeout: 30_000 });
   const code = (await page.getByRole("heading", { level: 1 }).textContent())!.trim();

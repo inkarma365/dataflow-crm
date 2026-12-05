@@ -19,6 +19,7 @@ import { getSettings, updateSettings } from "@/server/settings";
 import {
   BILLING_MISSING,
   BUY_UNCERTAIN,
+  type ConfirmShipmentInput,
   LOCALITY_MISMATCH,
   PAY_CHANGED,
   PICKUP_EXPIRED_BEFORE_BUY,
@@ -131,10 +132,12 @@ const row = (s: Setup, id: string) => s.db.select().from(shipment).where(eq(ship
 const sp = (x: string) => x.replace(/\u00a0/g, " ");
 const notes = (s: Setup) => s.db.select().from(note).where(eq(note.jobId, s.job.id)).all().map((n) => sp(n.body));
 /**
- * The sheet always sends the price on its button: here, unless the test sets it, the price the
- * fake quotes for that service and those parcels (a payment without it is refused).
+ * The sheet always sends the environment and the price on its button: here, unless the test sets
+ * them, the current environment and the price the fake quotes (a payment without it is refused).
  */
-function confirmShipment(db: Setup["db"], input: Parameters<typeof confirmShipmentRaw>[1], userId: string, deps: Deps) {
+type SheetInput = Omit<ConfirmShipmentInput, "environment"> & { environment?: ConfirmShipmentInput["environment"] };
+function confirmShipment(db: Setup["db"], values: SheetInput, userId: string, deps: Deps) {
+  const input: ConfirmShipmentInput = { ...values, environment: values.environment ?? deps.shipping(db)?.environment ?? "sandbox" };
   if (input.expectedCostCents !== undefined || input.payLater === true) return confirmShipmentRaw(db, input, userId, deps);
   const saved = db.select().from(shipment).where(eq(shipment.id, input.shipmentId)).get();
   const parcels = input.parcels ?? saved?.parcels ?? [];
@@ -416,6 +419,29 @@ describe("confirmShipment", () => {
     updateSettings(s.db, { shipping: { billing: { type: 2, date: 1 } } });
     const r = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", deps);
     expect(r.shipment.environment).toBe("live");
+  });
+
+  it("sheet quoted in Prova, settings now Reale, same price → nothing saved or paid", async () => {
+    const s = setup();
+    const d = draft(s);
+    updateSettings(s.db, { shipping: { billing: { type: 2, date: 1 } } });
+    const deps: Deps = { ...s.deps, shipping: () => createFakePaccofacileClient(s.paccofacile, "live") };
+    const credit = s.paccofacile.creditCents;
+    await expect(confirmShipment(s.db, { shipmentId: d.id, environment: "sandbox", serviceId: 108, pricingMode: "gratis" }, "u1", deps)).rejects.toThrow(
+      "da Prova a Reale",
+    );
+    expect(s.paccofacile.calls).toMatchObject({ save: 0, buy: 0 });
+    expect(s.paccofacile.creditCents).toBe(credit);
+    expect(row(s, d.id)).toMatchObject({ status: "bozza", environment: "sandbox", pfShipmentId: null });
+  });
+
+  it("sheet quoted in Reale, settings now Prova: 'Salva e paga dopo' saves nothing", async () => {
+    const s = setup();
+    const d = draft(s);
+    await expect(
+      confirmShipment(s.db, { shipmentId: d.id, environment: "live", serviceId: 108, pricingMode: "gratis", payLater: true }, "u1", s.deps),
+    ).rejects.toThrow("da Reale a Prova");
+    expect(s.paccofacile.calls.save).toBe(0);
   });
 
   it("'Ritiro prenotato' also without printer; no email when the switch is off", async () => {
@@ -1040,7 +1066,7 @@ describe("review regressions", () => {
   it("paying needs the price the operator saw; a shipment changed elsewhere is not paid", async () => {
     const s = setup();
     const d = draft(s);
-    await expect(confirmShipmentRaw(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow("Aggiorna la pagina prima di pagare.");
+    await expect(confirmShipmentRaw(s.db, { shipmentId: d.id, environment: "sandbox", serviceId: 108, pricingMode: "gratis" }, "u1", s.deps)).rejects.toThrow("Aggiorna la pagina prima di pagare.");
     expect(s.paccofacile.calls.save ?? 0).toBe(0);
     await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", payLater: true }, "u1", s.deps);
     await expect(payShipment(s.db, { shipmentId: d.id, expectedCostCents: 500 }, "u1", s.deps)).rejects.toThrow(PAY_CHANGED);

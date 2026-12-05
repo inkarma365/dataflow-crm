@@ -60,7 +60,8 @@ npm run test:e2e          # E2E (Playwright, progetti desktop e mobile): build +
 ```
 
 Gli E2E creano gli utenti di prova (`tests/e2e/global-setup.ts`), usano l'outbox per le email e
-chiavi VAPID usa e getta. `npx playwright test --project=desktop` ne esegue uno solo.
+chiavi VAPID usa e getta. `npx playwright test --project=desktop` ne esegue uno solo; `E2E_PORT` cambia la
+porta (predefinita 3100), per più checkout in parallelo.
 
 Dopo una modifica a `src/db/schema.ts`: `npm run db:generate` e committa la nuova cartella in `drizzle/`.
 
@@ -101,7 +102,7 @@ Le specifiche sono in `docs/superpowers/specs/2026-12-04-spedizioni-indirizzi-*.
 `docs/superpowers/plans/2026-12-04-spedizioni-indirizzi.md`.
 
 **Configurazione**
-- Le credenziali (account number, token, API key) si inseriscono in **Impostazioni › Spedizioni**. Sono cifrate con `SECRETS_KEY` e non vanno nel `.env`.
+- Le credenziali (account number, token, API key) si inseriscono in **Impostazioni › Spedizioni**. Token e API key sono cifrati con `SECRETS_KEY`; l'account number è salvato in chiaro. Nessuno va nel `.env`.
 - Nella stessa pagina servono anche l'indirizzo del laboratorio, i colli per tipo di dispositivo e il prezzo predefinito al cliente.
 - Variabili d'ambiente (vedi `.env.example`):
   - `PACCOFACILE_TRANSPORT=fake`: Paccofacile simulato, senza rete. Solo per sviluppo e test; il controllo pre-deploy lo rifiuta in produzione.
@@ -136,7 +137,7 @@ La messa in produzione (chiavi, credito, worker, restrizioni della chiave Google
 
 ## Novità e changelog
 
-- **Per chi usa il CRM:** `src/domain/news.ts`, in parole semplici. Chi non ha ancora letto l'ultima uscita la vede in una finestra all'apertura; l'elenco completo è alla pagina `/novita` (menu utente › Novità).
+- **Per chi usa il CRM:** `src/domain/news.ts`, in parole semplici. Chi ha novità non ancora lette le vede in una finestra all'apertura; l'elenco completo è alla pagina `/novita` (menu utente › Novità).
 - **Per chi sviluppa:** [CHANGELOG.md](CHANGELOG.md), il changelog tecnico. Le regole per aggiornarli sono in [AGENTS.md](AGENTS.md).
 
 ## Struttura

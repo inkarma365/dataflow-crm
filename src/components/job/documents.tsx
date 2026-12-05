@@ -108,6 +108,8 @@ export function PrintPrompt({ jobId, code, open, hasGeneratedCodes }: { jobId: s
   return (
     <section
       aria-label="Stampa documenti"
+      // the customer is waiting for the receipt: the "Novità" window comes at the next page
+      data-news-wait
       className="mb-6 flex flex-col gap-3 rounded-lg border border-primary/40 bg-primary/5 p-4 sm:flex-row sm:items-center"
     >
       <FileText className="hidden size-6 shrink-0 text-primary sm:block" aria-hidden />

@@ -12,12 +12,15 @@ import { NewsList } from "./news-list";
 /** The intake form is filled in with the customer waiting: the news come after. */
 const NOT_NOW = /^\/w\/[^/]+\/nuova$/;
 const NEWS_PAGE = "/novita";
+/** On the page, these go first. */
+const WAIT_FOR = '[role="dialog"], [role="alertdialog"], [data-news-wait]';
 /** Lets a page that opens its own window on load (e.g. `?firma=1`) go first. */
 const DELAY_MS = 600;
 
 /**
  * Opens once when the account has unread news. Closing it in any way counts as read. It waits
- * while another window is open or during an intake, and tries again at the next page.
+ * during an intake, while another window is open or while an element marked `data-news-wait` (the
+ * print banner after "Salva e stampa") is on the page, and tries again at the next page.
  */
 export function NewsDialog({ releases, latest }: { releases: NewsRelease[]; latest: number }) {
   const pathname = usePathname();
@@ -36,7 +39,7 @@ export function NewsDialog({ releases, latest }: { releases: NewsRelease[]; late
     const timer = setTimeout(() => {
       // the page that lists every release is the reading itself
       if (pathname === NEWS_PAGE) markRead();
-      else if (!document.querySelector('[role="dialog"], [role="alertdialog"]')) setOpen(true);
+      else if (!document.querySelector(WAIT_FOR)) setOpen(true);
     }, DELAY_MS);
     return () => clearTimeout(timer);
   }, [pathname, read, open, markRead]);

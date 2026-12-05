@@ -241,7 +241,7 @@ function SheetBody({
   }
 
   async function confirm(payLater: boolean) {
-    if (!selected || cost === null || busy) return;
+    if (!quote || !selected || cost === null || busy) return;
     const p = pricingInput();
     if (!p) return;
     setBusy(payLater ? "later" : "pay");
@@ -252,6 +252,7 @@ function SheetBody({
       if (!shipmentId) return;
       const r = await confirmShipmentAction({
         shipmentId,
+        environment: quote.environment,
         serviceId: selected.serviceId,
         pickupDate: chosenSlot?.date ?? null,
         pickupRange: chosenSlot?.range ?? null,

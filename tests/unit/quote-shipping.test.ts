@@ -85,7 +85,7 @@ function setup() {
 
 async function boughtPickup(s: ReturnType<typeof setup>) {
   const d = createDraft(s.db, { jobId: s.job.id, direction: "ritiro" }, "u1", s.deps);
-  const r = await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "libero", customerPriceCents: 1000, expectedCostCents: fakePriceCents(s.paccofacile, 108, d.parcels.map((p) => (p.type === "pacco" ? Math.max(1, p.weightGrams / 1000) : 1)), d.insuranceCents) }, "u1", s.deps);
+  const r = await confirmShipment(s.db, { shipmentId: d.id, environment: "sandbox", serviceId: 108, pricingMode: "libero", customerPriceCents: 1000, expectedCostCents: fakePriceCents(s.paccofacile, 108, d.parcels.map((p) => (p.type === "pacco" ? Math.max(1, p.weightGrams / 1000) : 1)), d.insuranceCents) }, "u1", s.deps);
   s.sent.length = 0;
   return r.shipment;
 }

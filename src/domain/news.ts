@@ -37,12 +37,7 @@ export const NEWS: readonly NewsRelease[] = [
       },
       {
         title: "Le novità, spiegate qui",
-        text: "Quando cambia qualcosa, si apre questa finestra. Puoi rileggere tutto quando vuoi dal menu con il tuo nome, alla voce «Novità».",
-      },
-      {
-        title: "Se cambi il conto delle spedizioni",
-        text: "Le spedizioni create con il conto Paccofacile precedente non si pagano più dal CRM: annullale e creane di nuove.",
-        adminOnly: true,
+        text: "Quando cambia qualcosa, si apre questa finestra. Puoi rileggere tutto quando vuoi dal menu del tuo profilo (sul telefono è il cerchio con le tue iniziali, in alto a destra), alla voce «Novità».",
       },
     ],
   },

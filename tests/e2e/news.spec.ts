@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Page } from "@playwright/test";
 import { LATEST_NEWS } from "../../src/domain/news";
 import { E2E_DATA_DIR } from "./global-setup";
-import { OPERATOR } from "./helpers";
+import { fillIntake, OPERATOR } from "./helpers";
 
 /** `0`: the operator has read nothing; `LATEST_NEWS`: everything (the state the other specs expect). */
 function setLastSeen(lastSeen: number) {
@@ -67,6 +67,24 @@ test("it never interrupts an intake and shows up at the next page", async ({ pag
   await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled({ timeout: 30_000 });
   await page.waitForTimeout(1500);
   await expect(dialog(page)).toHaveCount(0);
+  await page.goto("/");
+  await expect(dialog(page)).toBeVisible({ timeout: 20_000 });
+});
+
+test("it never covers the print banner after Salva e stampa", async ({ page }) => {
+  setLastSeen(LATEST_NEWS);
+  await signIn(page, "/w/rd/nuova");
+  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled({ timeout: 30_000 });
+  setLastSeen(0); // a release published while the intake is open
+  await page.reload();
+  await fillIntake(page);
+  await page.getByRole("button", { name: "Salva e stampa" }).click();
+  const banner = page.getByRole("region", { name: "Stampa documenti" });
+  await expect(banner).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(1500); // longer than the window's own delay
+  await expect(dialog(page)).toHaveCount(0);
+  await banner.getByRole("link", { name: "Apri ricevuta" }).click({ trial: true });
+  await banner.getByRole("button", { name: "Chiudi" }).click();
   await page.goto("/");
   await expect(dialog(page)).toBeVisible({ timeout: 20_000 });
 });

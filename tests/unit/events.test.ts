@@ -393,8 +393,7 @@ describe("ICS token and feed", () => {
     const { deps } = testDeps();
     const t = ensureIcalToken(db, "u1", SECRET);
     const stored = db.select({ v: user.icalToken }).from(user).where(eq(user.id, "u1")).get()!.v!;
-    expect(stored).not.toBe(t);
-    expect(t).not.toContain(stored);
+    expect(Buffer.from(stored, "base64url")).toHaveLength(16); // the nonce alone, no MAC
     expect(calendarFeedResponse(db, stored, deps, SECRET).status).toBe(404);
     // someone with a copy of the DB but another secret builds a well-formed link: 404
     const forged = ensureIcalToken(db, "u1", "another-secret-another-secret-0000");

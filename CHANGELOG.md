@@ -11,7 +11,10 @@ Regole:
 - se la modifica si vede usando il CRM, aggiungi anche la novità in `src/domain/news.ts`;
 - il repository è pubblico: niente indirizzi, utenti o segreti del server.
 
-## Non ancora pubblicato
+## 2026-12-05, seconda pubblicazione
+
+Revisione prima della pubblicazione: quattro revisori con metodi diversi, ogni segnalazione
+verificata sul codice da un agente giudice; applicate solo quelle confermate.
 
 ### Pulizia del codice (nessun cambio di comportamento)
 
@@ -27,8 +30,10 @@ Regole:
 - `src/domain/news.ts`: elenco delle uscite, la più recente per prima, con `n` crescente. Le voci
   `adminOnly` sono visibili solo agli amministratori.
 - `src/app/(app)/layout.tsx` calcola le novità non lette; `components/news/news-dialog.tsx` le mostra
-  una volta. Chiudere in qualsiasi modo vale come letto. La finestra non si apre durante una presa
-  in carico (`/w/*/nuova`) né sopra un'altra finestra; su `/novita` segna solo come letto.
+  una volta. Chiudere in qualsiasi modo vale come letto (se la chiusura non raggiunge il server,
+  ricompare al caricamento successivo). La finestra non si apre durante una presa in carico
+  (`/w/*/nuova`), sopra un'altra finestra o dove c'è un elemento `data-news-wait` (il banner di
+  stampa dopo «Salva e stampa»); su `/novita` segna solo come letto.
 - `server/news.ts`: `lastSeen` non torna mai indietro e non supera `LATEST_NEWS`.
 - Gli account creati da Impostazioni › Utenti nascono già aggiornati. Quelli creati con
   `scripts/create-user` vedono la finestra al primo accesso.
@@ -38,17 +43,22 @@ Regole:
 
 ### Correzioni
 
+- Spedizioni: `confirmShipment` richiede l'ambiente mostrato sulla scheda (`environment`). Se nel
+  frattempo è passato da Prova a Reale (o viceversa) non salva e non paga niente
+  (`environmentChanged`).
 - Spedizioni: `shipment.pfAccount` ricorda l'account Paccofacile che ha fatto `save` (migrazione
   `*_shipment_account`, solo `ALTER TABLE ADD`). Con un account diverso non si paga e non si chiede
   etichetta o dettaglio (`sameOrigin` / `assertSameOrigin` in `server/shipments/core.ts`); va
   annullata e rifatta. Righe precedenti: `null`, nessun controllo.
 - `conditions-editor.tsx`: il contatore usa `useGrouping: "always"`. In `it-IT` server e browser
   possono raggruppare diversamente i numeri di quattro cifre (come già in `lib/format.ts`).
+- Test `events.test.ts` sul link del calendario: falliva circa una volta su 16, quando il token
+  iniziava per caso con il nonce codificato. Ora controlla che nel database ci siano i soli 16 byte.
 - E2E `edit.spec` «Assegnatari»: falliva nella suite completa perché `guard.spec` lascia un utente
   di prova attivo e le pratiche nuove vengono assegnate anche a lui. Il test ora tiene solo i due
   utenti iniziali.
 
-## 2026-12-05
+## 2026-12-05, prima pubblicazione
 
 ### Email ai clienti attive (solo configurazione)
 
@@ -97,3 +107,13 @@ Regole:
   `grep -rn "TODO(task0)" src`. Servono le chiavi; si parte dall'ambiente di prova.
 - Google Places provato solo con il simulato.
 - Province sarde: `src/domain/provinces.ts` va confrontato con l'API vera.
+- Righe `shipment` con id Paccofacile e `pfAccount` nullo (possibili solo se create prima della
+  migrazione) non hanno il controllo sull'account. Dopo il deploy deve dare 0:
+  `select count(*) from shipment where pfShipmentId is not null and pfAccount is null`.
+- Etichetta o dettaglio di una spedizione **già pagata** con un altro account: si ritenta in
+  silenzio. Serve un messaggio che rimandi all'account usato per pagare, **senza** consigliare di
+  rifarla (si pagherebbe due volte).
+- Paccofacile vero (task 0): se `save` o il dettaglio restituiscono il prezzo, confrontarlo con
+  `costCents` prima di `buy`.
+- Pratica annullata mentre si scarica l'etichetta: il PDF viene comunque salvato e inviato
+  (`labels.ts` controlla lo stato solo all'ingresso).

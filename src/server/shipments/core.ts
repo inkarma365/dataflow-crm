@@ -98,6 +98,10 @@ export function requireClient(db: Db, deps: Deps): PaccofacileClient {
 
 const ENV_LABEL: Record<ShippingEnvironment, string> = { sandbox: "Prova", live: "Reale" };
 
+/** The environment on the sheet (or card) is no longer the current one: nothing is saved or paid. */
+export const environmentChanged = (shown: ShippingEnvironment, now: ShippingEnvironment) =>
+  `Le spedizioni sono passate da ${ENV_LABEL[shown]} a ${ENV_LABEL[now]} mentre la scheda era aperta: niente è stato pagato. Controlla di nuovo prezzo e corriere.`;
+
 export const OTHER_ACCOUNT = "Questa spedizione è stata creata con un altro account Paccofacile: annullala e creane una nuova.";
 
 const otherAccount = (s: Shipment, client: PaccofacileClient) => s.pfAccount !== null && s.pfAccount !== client.accountNumber;
