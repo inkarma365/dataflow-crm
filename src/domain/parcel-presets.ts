@@ -24,6 +24,9 @@ export const PRICING_LABELS: Record<PricingMode, string> = { gratis: "Gratis", c
 export const BILLING_TYPE_LABELS: Record<1 | 2, string> = { 2: "Fattura", 1: "Ricevuta" };
 export const BILLING_DATE_LABELS: Record<1 | 2, string> = { 1: "Mensile", 2: "Singola" };
 
+/** Saving Reale without both billing choices (server check and settings form). */
+export const BILLING_REQUIRED_FOR_LIVE = "Scegli documento d'acquisto e frequenza prima di passare a Reale.";
+
 /** Both billing choices are made: required before the first purchase in Reale (UX §9). */
 export function billingComplete(b: ShippingBilling): boolean {
   return b.type !== null && b.date !== null;
