@@ -1,6 +1,6 @@
 /**
  * The intake's "Salva e richiedi ritiro" (UX §3.1–3.4): the pickup `bozza` written inside the
- * `createJob` transaction. Kept apart from `shipments.ts` (which imports the job modules) so
+ * `createJob` transaction. Kept apart from `shipments/` (which imports the job modules) so
  * `jobs.ts` can use it without an import cycle; no Paccofacile call here, so the job is saved
  * even when Paccofacile is down.
  */

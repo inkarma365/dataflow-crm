@@ -4,7 +4,7 @@ import type { Db } from "@/db/client";
 import { setting } from "@/db/schema";
 import { decryptSecret, encryptSecret } from "@/domain/crypto";
 import type { ShippingSettings } from "@/domain/shipping-types";
-import { billingComplete } from "@/domain/parcel-presets";
+import { BILLING_REQUIRED_FOR_LIVE, billingComplete } from "@/domain/parcel-presets";
 import type { Deps } from "./deps";
 import { UserError } from "./errors";
 import { PaccofacileError, paccofacileUserMessage } from "./paccofacile/errors";
@@ -138,7 +138,7 @@ export function getShippingSettingsView(db: Db, env: Record<string, string | und
   };
 }
 
-export const BILLING_REQUIRED_FOR_LIVE = "Scegli documento d'acquisto e frequenza prima di passare a Reale.";
+export { BILLING_REQUIRED_FOR_LIVE };
 
 export type SaveShippingInput = { shipping: ShippingSettings; secrets?: ShippingSecretsPatch };
 

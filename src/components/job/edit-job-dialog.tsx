@@ -2,9 +2,10 @@
 
 import { Eye, EyeOff, Loader2, Pencil, RefreshCw, Store, Truck, Unlink } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useId, useState, useTransition, type CSSProperties } from "react";
+import { useId, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { editJobAction } from "@/app/(app)/pratiche/[id]/edit-actions";
+import { maskStyle, URGENCY_ON } from "@/components/intake/field-styles";
 import { SymptomChips } from "@/components/intake/symptom-chips";
 import { WS_DOT } from "@/components/shell/nav-items";
 import { Button } from "@/components/ui/button";
@@ -62,19 +63,6 @@ function mergeEdits(form: Form, started: EditableJob, current: EditableJob): For
   for (const k of Object.keys(now) as (keyof Form)[]) if (!same(form[k], before[k])) out[k] = form[k];
   return out as Form;
 }
-
-/** Same masking as the intake: a text field (never offered to the browser password manager). */
-function maskStyle(): CSSProperties {
-  return typeof CSS !== "undefined" && CSS.supports("-webkit-text-security", "disc")
-    ? ({ WebkitTextSecurity: "disc" } as CSSProperties)
-    : { color: "transparent", caretColor: "var(--foreground)", textShadow: "0 0 0.55em var(--foreground)" };
-}
-
-const URGENCY_ON: Record<string, string> = {
-  standard: "data-[state=on]:bg-muted",
-  priorita: "data-[state=on]:bg-amber-500/15 data-[state=on]:text-amber-800 dark:data-[state=on]:text-amber-300",
-  emergenza: "data-[state=on]:bg-destructive/15 data-[state=on]:text-destructive",
-};
 
 /**
  * "Modifica pratica": urgency, symptoms, description, accessories, visual condition, intake mode

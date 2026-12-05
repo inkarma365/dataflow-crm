@@ -5,7 +5,7 @@ import type { Status } from "@/domain/status";
 
 /**
  * Shipments that follow the job status, called inside the status transaction (status.ts), like
- * event-cleanup.ts (kept apart from shipments.ts to avoid an import cycle through events.ts):
+ * event-cleanup.ts (kept apart from shipments/ to avoid an import cycle through events.ts):
  * - riconsegnato: the return shipment already paid (label pending or ready) is delivered;
  * - annullato: drafts never sent to Paccofacile are cancelled (not one whose `save` is in flight:
  *   that request ends as `creata`, and `buy` refuses a closed job). Paid shipments stay as they are

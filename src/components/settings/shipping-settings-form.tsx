@@ -1,10 +1,10 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, Copy, FlaskConical, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertTriangle, Copy, FlaskConical, ShieldAlert } from "lucide-react";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { saveShippingAction, shippingCarriersAction, verifyShippingAction } from "@/app/(app)/impostazioni/actions";
-import { AddressField, addressInputId, type AddressFieldErrors } from "@/components/address/address-field";
+import { addressInputId, type AddressFieldErrors } from "@/components/address/address-field";
 import { CreditIndicator, useShippingCredit } from "@/components/shipping/credit-indicator";
 import {
   AlertDialog,
@@ -22,19 +22,21 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { addressFieldErrors, parseFormattedAddress, validateForShipping, type AddressParts, type ShipmentParty } from "@/domain/address";
-import { BILLING_DATE_LABELS, BILLING_TYPE_LABELS, billingComplete, PRICING_LABELS } from "@/domain/parcel-presets";
+import { BILLING_REQUIRED_FOR_LIVE, billingComplete, PRICING_LABELS } from "@/domain/parcel-presets";
 import { PRICING_MODES, type PricingMode, type ShippingEnvironment, type ShippingSettings } from "@/domain/shipping-types";
 import { useHydrated } from "@/hooks/use-hydrated";
-import { formatEuro } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { CarriersResult, ConnectionResult, ShippingSettingsView } from "@/server/shipping-settings";
 import { ParcelPresetsEditor, presetErrors, type PresetErrors } from "./parcel-presets-editor";
 import { SaveBar } from "./save-bar";
 import { SecretField } from "./secret-field";
 import { SettingsCard } from "./section";
+import { ShippingBillingFields } from "./shipping-billing-fields";
+import { ShippingCarrierField } from "./shipping-carrier-field";
+import { LAB_ADDRESS_ID, ShippingLabFields, type LabContact } from "./shipping-lab-fields";
+import { ShippingVerify } from "./shipping-verify";
 
 type Secrets = { accountNumber: string; token: string | null; apiKey: string | null };
-type LabContact = "name" | "phone" | "email";
 type Errors = {
   accountNumber?: string;
   token?: string;
@@ -49,11 +51,6 @@ const ENVIRONMENTS: { key: ShippingEnvironment; label: string }[] = [
   { key: "sandbox", label: "Prova" },
   { key: "live", label: "Reale" },
 ];
-
-const NO_CARRIER = "none";
-const UNSET = "unset";
-
-const LAB_ADDRESS_ID = "ship-lab-addr";
 
 function addressOf(p: ShipmentParty): AddressParts {
   return {
@@ -156,7 +153,7 @@ export function ShippingSettingsForm({ initial }: { initial: ShippingSettingsVie
     if ((lab.email ?? "").trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lab.email!.trim())) e.lab = { email: "Email non valida" };
     const presets = presetErrors(shipping.parcelPresets);
     if (Object.keys(presets).length) e.presets = presets;
-    if (billingMissing) e.billing = "Scegli documento d'acquisto e frequenza prima di passare a Reale.";
+    if (billingMissing) e.billing = BILLING_REQUIRED_FOR_LIVE;
     if (secrets.token !== null && !secrets.token.trim()) e.token = "Incolla il nuovo token, oppure annulla la sostituzione.";
     if (secrets.apiKey !== null && !secrets.apiKey.trim()) e.apiKey = "Incolla la nuova API key, oppure annulla la sostituzione.";
     if (!secrets.accountNumber.trim() && saved.secrets.accountNumber) e.accountNumber = "Account number mancante";
@@ -231,9 +228,6 @@ export function ShippingSettingsForm({ initial }: { initial: ShippingSettingsVie
       setVerifying(false);
     }
   }
-
-  const carrierOptions = carriers?.ok ? carriers.carriers : [];
-  const preferredMissing = shipping.preferredServiceId !== null && !carrierOptions.some((c) => c.serviceId === shipping.preferredServiceId);
 
   return (
     <div className="space-y-6" data-hydrated={hydrated}>
@@ -342,40 +336,15 @@ export function ShippingSettingsForm({ initial }: { initial: ShippingSettingsVie
             </Field>
           </div>
 
-          <div className="grid gap-2">
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11 md:h-9"
-                disabled={!hydrated || verifying || pending || connectionDirty || !configured}
-                aria-describedby="ship-verify-hint"
-                onClick={onVerify}
-              >
-                {verifying ? <Loader2 className="animate-spin" aria-hidden /> : <RefreshCw aria-hidden />}
-                Verifica collegamento
-              </Button>
-              <span id="ship-verify-hint" className="text-sm text-muted-foreground">
-                {connectionDirty ? "Salva le modifiche per verificarle." : !configured ? "Inserisci account number, token e API key, poi salva." : ""}
-              </span>
-            </div>
-            <div role="status" aria-live="polite" className="text-sm">
-              {verify?.ok && (
-                <p className="flex items-start gap-2 text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden />
-                  <span>
-                    Collegato come {verify.accountName}. Credito <span className="tabular-nums">{formatEuro(verify.creditCents)}</span>.
-                  </span>
-                </p>
-              )}
-              {verify && !verify.ok && (
-                <p className="flex items-start gap-2 text-destructive">
-                  <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-                  <span>{verify.error}</span>
-                </p>
-              )}
-            </div>
-          </div>
+          <ShippingVerify
+            hydrated={hydrated}
+            verifying={verifying}
+            pending={pending}
+            connectionDirty={connectionDirty}
+            configured={configured}
+            verify={verify}
+            onVerify={onVerify}
+          />
         </FieldGroup>
       </SettingsCard>
 
@@ -398,36 +367,7 @@ export function ShippingSettingsForm({ initial }: { initial: ShippingSettingsVie
               Servono nome, telefono e indirizzo completo per richiedere ritiri e spedizioni.
             </p>
           )}
-          <div className="grid gap-5 sm:grid-cols-2">
-            {(
-              [
-                { key: "name", label: "Nome sul pacco", props: { autoComplete: "organization", maxLength: 50 } },
-                { key: "phone", label: "Telefono", props: { type: "tel", inputMode: "tel", autoComplete: "tel" } },
-                { key: "email", label: "Email", props: { type: "email", inputMode: "email", autoComplete: "email" }, wide: true },
-              ] as const
-            ).map((f) => (
-              <Field key={f.key} data-invalid={!!errors.lab?.[f.key] || undefined} className={"wide" in f ? "sm:col-span-2" : undefined}>
-                <FieldLabel htmlFor={`ship-lab-${f.key}`}>{f.label}</FieldLabel>
-                <Input
-                  id={`ship-lab-${f.key}`}
-                  className="h-11 md:h-9"
-                  value={lab[f.key] ?? ""}
-                  aria-invalid={!!errors.lab?.[f.key] || undefined}
-                  disabled={pending}
-                  onChange={(e) => setLab({ [f.key]: f.key === "email" ? e.target.value || null : e.target.value })}
-                  {...f.props}
-                />
-                {errors.lab?.[f.key] && <FieldError>{errors.lab[f.key]}</FieldError>}
-              </Field>
-            ))}
-          </div>
-          <AddressField
-            idPrefix={LAB_ADDRESS_ID}
-            value={labAddress}
-            onChange={(a) => setLab(a)}
-            errors={errors.address}
-            disabled={pending}
-          />
+          <ShippingLabFields lab={lab} labAddress={labAddress} errors={errors} pending={pending} setLab={setLab} />
         </FieldGroup>
       </SettingsCard>
 
@@ -450,41 +390,17 @@ export function ShippingSettingsForm({ initial }: { initial: ShippingSettingsVie
       {/* 4. Carrier and prices */}
       <SettingsCard id="spedizioni-costi" title="Corriere e costi">
         <FieldGroup className="gap-5">
-          <Field>
-            <FieldLabel htmlFor="ship-carrier">Corriere preferito</FieldLabel>
-            {!configured ? (
-              <p className="rounded-lg border border-dashed px-3 py-2.5 text-sm text-muted-foreground">
-                Collega Paccofacile qui sopra per scegliere il corriere preferito.
-              </p>
-            ) : carriers && !carriers.ok ? (
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="text-destructive">{carriers.error}</span>
-                <Button type="button" variant="ghost" className="h-11 md:h-8" onClick={() => { setCarriers(null); setCarriersKey((k) => k + 1); }}>
-                  Riprova
-                </Button>
-              </div>
-            ) : (
-              <Select
-                value={shipping.preferredServiceId === null ? NO_CARRIER : String(shipping.preferredServiceId)}
-                onValueChange={(v) => patch({ preferredServiceId: v === NO_CARRIER ? null : Number(v) })}
-                disabled={pending || carriers === null}
-              >
-                <SelectTrigger id="ship-carrier" className="h-11! w-full min-w-0 sm:max-w-sm md:h-9!" aria-busy={carriers === null || undefined}>
-                  <SelectValue placeholder={carriers === null ? "Carico i corrieri…" : "Nessuno"} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NO_CARRIER}>Nessuno</SelectItem>
-                  {preferredMissing && <SelectItem value={String(shipping.preferredServiceId)}>Servizio {shipping.preferredServiceId}</SelectItem>}
-                  {carrierOptions.map((c) => (
-                    <SelectItem key={c.serviceId} value={String(c.serviceId)}>
-                      {c.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-            <FieldDescription>Viene preselezionato ed etichettato «Preferito». Non cambia l&apos;ordine per prezzo.</FieldDescription>
-          </Field>
+          <ShippingCarrierField
+            configured={configured}
+            carriers={carriers}
+            onRetry={() => {
+              setCarriers(null);
+              setCarriersKey((k) => k + 1);
+            }}
+            value={shipping.preferredServiceId}
+            onChange={(preferredServiceId) => patch({ preferredServiceId })}
+            pending={pending}
+          />
 
           <div className="grid gap-5 sm:grid-cols-2">
             {(
@@ -515,66 +431,15 @@ export function ShippingSettingsForm({ initial }: { initial: ShippingSettingsVie
             ))}
           </div>
 
-          <div className="grid gap-5 sm:grid-cols-2" role="group" aria-labelledby="ship-billing-label">
-            <p id="ship-billing-label" className="sr-only">
-              Documento d&apos;acquisto Paccofacile
-            </p>
-            <Field data-invalid={!!errors.billing || undefined}>
-              <FieldLabel htmlFor="ship-billing-type">Documento d&apos;acquisto</FieldLabel>
-              <Select
-                value={shipping.billing.type === null ? UNSET : String(shipping.billing.type)}
-                onValueChange={(v) => {
-                  patch({ billing: { ...shipping.billing, type: v === UNSET ? null : (Number(v) as 1 | 2) } });
-                  setErrors((e) => ({ ...e, billing: undefined }));
-                }}
-                disabled={pending}
-              >
-                <SelectTrigger id="ship-billing-type" className="h-11! w-full min-w-0 md:h-9!" aria-invalid={!!errors.billing || undefined}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={UNSET}>Da scegliere</SelectItem>
-                  {([2, 1] as const).map((t) => (
-                    <SelectItem key={t} value={String(t)}>
-                      {BILLING_TYPE_LABELS[t]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field data-invalid={!!errors.billing || undefined}>
-              <FieldLabel htmlFor="ship-billing-date">Frequenza fattura</FieldLabel>
-              <Select
-                value={shipping.billing.date === null ? UNSET : String(shipping.billing.date)}
-                onValueChange={(v) => {
-                  patch({ billing: { ...shipping.billing, date: v === UNSET ? null : (Number(v) as 1 | 2) } });
-                  setErrors((e) => ({ ...e, billing: undefined }));
-                }}
-                disabled={pending}
-              >
-                <SelectTrigger id="ship-billing-date" className="h-11! w-full min-w-0 md:h-9!" aria-invalid={!!errors.billing || undefined}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={UNSET}>Da scegliere</SelectItem>
-                  {([1, 2] as const).map((t) => (
-                    <SelectItem key={t} value={String(t)}>
-                      {BILLING_DATE_LABELS[t]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <div className="sm:col-span-2">
-              {errors.billing ? (
-                <FieldError>{errors.billing}</FieldError>
-              ) : (
-                <FieldDescription>
-                  Come Paccofacile documenta ogni acquisto. Obbligatorio prima di usare l&apos;ambiente Reale.
-                </FieldDescription>
-              )}
-            </div>
-          </div>
+          <ShippingBillingFields
+            billing={shipping.billing}
+            error={errors.billing}
+            pending={pending}
+            onChange={(billing) => {
+              patch({ billing });
+              setErrors((e) => ({ ...e, billing: undefined }));
+            }}
+          />
         </FieldGroup>
       </SettingsCard>
 
@@ -599,7 +464,7 @@ export function ShippingSettingsForm({ initial }: { initial: ShippingSettingsVie
               onClick={() => {
                 patch({ environment: "live" });
                 if (!billingComplete(shipping.billing)) {
-                  setErrors((e) => ({ ...e, billing: "Scegli documento d'acquisto e frequenza prima di passare a Reale." }));
+                  setErrors((e) => ({ ...e, billing: BILLING_REQUIRED_FOR_LIVE }));
                 }
               }}
             >

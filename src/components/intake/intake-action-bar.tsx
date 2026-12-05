@@ -1,0 +1,71 @@
+"use client";
+
+import { Loader2, PenLine, Printer } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { IntakeAfter } from "@/domain/intake";
+
+/** The intake's action bar: sticky at the bottom on mobile, at the end of the form on desktop. */
+export function IntakeActionBar({
+  pending,
+  disabled,
+  pickup,
+  submit,
+}: {
+  pending: IntakeAfter | null;
+  disabled: boolean;
+  /** "Salva e richiedi ritiro" instead of "Salva". */
+  pickup: boolean;
+  submit: (after: IntakeAfter) => void;
+}) {
+  return (
+  <div className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur md:static md:z-auto md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
+    <div className="mx-auto flex max-w-3xl items-center gap-2 md:justify-end">
+      <Button
+        type="button"
+        variant="outline"
+        aria-label="Salva e stampa"
+        disabled={disabled}
+        onClick={() => submit("print")}
+        className="h-12 flex-1 md:h-9 md:flex-none"
+      >
+        {pending === "print" ? <Loader2 className="animate-spin" aria-hidden /> : <Printer aria-hidden />}
+        <span className="md:hidden">Stampa</span>
+        <span className="hidden md:inline">Salva e stampa</span>
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        aria-label="Salva e firma"
+        disabled={disabled}
+        onClick={() => submit("sign")}
+        className="h-12 flex-1 md:h-9 md:flex-none"
+      >
+        {pending === "sign" ? <Loader2 className="animate-spin" aria-hidden /> : <PenLine aria-hidden />}
+        <span className="md:hidden">Firma</span>
+        <span className="hidden md:inline">Salva e firma</span>
+      </Button>
+      {pickup ? (
+        <Button
+          type="button"
+          disabled={disabled}
+          onClick={() => submit("ritiro")}
+          className="h-12 flex-[1.4] bg-brand text-sm leading-tight whitespace-normal text-brand-foreground hover:bg-brand/90 md:h-9 md:flex-none md:px-6"
+        >
+          {pending === "ritiro" && <Loader2 className="animate-spin" aria-hidden />}
+          Salva e richiedi ritiro
+        </Button>
+      ) : (
+        <Button
+          type="button"
+          disabled={disabled}
+          onClick={() => submit("open")}
+          className="h-12 flex-[1.4] bg-brand text-base text-brand-foreground hover:bg-brand/90 md:h-9 md:flex-none md:px-6 md:text-sm"
+        >
+          {pending === "open" && <Loader2 className="animate-spin" aria-hidden />}
+          Salva
+        </Button>
+      )}
+    </div>
+  </div>
+  );
+}

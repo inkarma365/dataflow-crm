@@ -12,27 +12,29 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { parcelsForQuote, parcelsSummary } from "@/domain/parcel-presets";
-import { longDay, pickupChoices, RANGE_IN_SENTENCE, shortDay, type PickupSlot } from "@/domain/pickup-dates";
-import { PICKUP_RANGE_LABELS, type Parcel, type PricingMode, type ShipmentDirection } from "@/domain/shipping";
+import type { PickupSlot } from "@/domain/pickup-dates";
+import type { Parcel, PricingMode, ShipmentDirection } from "@/domain/shipping";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { formatEuro } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { PickupProposal, QuotedService, ShipmentQuote, ShipmentView } from "@/server/shipments";
 import { CarrierList } from "./carrier-list";
+import { announceBooked } from "./announce-booked";
 import { PACCOFACILE_TOPUP_URL, CreditIndicator, useShippingCredit } from "./credit-indicator";
 import { InsuranceField, insuranceCents, insuranceSummary, type InsuranceValue } from "./insurance-field";
 import { ParcelEditor } from "./parcel-editor";
+import { PickupDatePicker } from "./pickup-date-picker";
 import { PricingPicker, pricingSummary, type PricingValue } from "./pricing-picker";
+import { requoteText } from "./requote-text";
 
 /** Re-quote this long after the last change to parcels or insurance (UX §3.3). */
-export const REQUOTE_DEBOUNCE_MS = 600;
+const REQUOTE_DEBOUNCE_MS = 600;
 
 const TITLE: Record<ShipmentDirection, string> = { ritiro: "Richiedi ritiro", ritorno: "Spedisci al cliente" };
 const DOWN = "Paccofacile non risponde";
 
-export type ShipmentSheetProps = {
+type ShipmentSheetProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   jobId: string;
@@ -101,7 +103,6 @@ type QuoteState =
 
 const slotOf = (s: QuotedService | undefined): PickupSlot | null =>
   s?.pickupDate && s.pickupRange ? { date: s.pickupDate, range: s.pickupRange } : null;
-const sameSlot = (a: PickupSlot | null, b: PickupSlot | null) => !!a && !!b && a.date === b.date && a.range === b.range;
 
 function SheetBody({
   jobId,
@@ -206,7 +207,6 @@ function SheetBody({
   // the pickup follows the selected service unless a later chip was chosen and is still allowed
   const firstSlot = slotOf(selected);
   const chosenSlot = slot && firstSlot && `${slot.date}${slot.range}` >= `${firstSlot.date}${firstSlot.range}` ? slot : firstSlot;
-  const choices = firstSlot ? pickupChoices(firstSlot) : [];
 
   const cost = selected?.priceTotalCents ?? null;
   const creditCents = credit?.ok ? credit.creditCents : null;
@@ -423,52 +423,15 @@ function SheetBody({
           />
         )}
 
-        {selected && firstSlot && (
-          <div className="mt-3 grid gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <span>
-                Ritiro <span className="font-medium">{longDay(chosenSlot!.date)}</span>, {PICKUP_RANGE_LABELS[chosenSlot!.range]}
-              </span>
-              <button
-                type="button"
-                className="inline-flex min-h-11 items-center gap-1 font-medium text-brand underline-offset-4 hover:underline md:min-h-8"
-                aria-expanded={showDates}
-                onClick={() => setShowDates(!showDates)}
-              >
-                <CalendarDays className="size-4" aria-hidden />
-                Cambia data
-              </button>
-            </div>
-            {showDates && (
-              <ToggleGroup
-                type="single"
-                variant="outline"
-                size="sm"
-                value={chosenSlot ? `${chosenSlot.date}|${chosenSlot.range}` : ""}
-                onValueChange={(v) => {
-                  if (!v) return;
-                  const [date, range] = v.split("|");
-                  setSlot({ date, range: range as PickupSlot["range"] });
-                }}
-                aria-label="Data di ritiro"
-                className="grid grid-cols-2 gap-2 sm:grid-cols-3"
-              >
-                {choices.map((c) => (
-                  <ToggleGroupItem key={`${c.date}|${c.range}`} value={`${c.date}|${c.range}`} className="h-11 justify-start px-2 md:h-8">
-                    {shortDay(c.date)}, {PICKUP_RANGE_LABELS[c.range]}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
-            )}
-            {direction === "ritorno" && chosenSlot && (
-              <p className="text-sm text-muted-foreground">
-                Prepara il pacco per {longDay(chosenSlot.date)}, {PICKUP_RANGE_LABELS[chosenSlot.range]}. Lo trovi anche in Oggi.
-              </p>
-            )}
-            {!sameSlot(chosenSlot, firstSlot) && (
-              <p className="text-xs text-muted-foreground">Una data diversa dalla prima disponibile si conferma con Paccofacile al momento del pagamento.</p>
-            )}
-          </div>
+        {selected && firstSlot && chosenSlot && (
+          <PickupDatePicker
+            direction={direction}
+            firstSlot={firstSlot}
+            chosenSlot={chosenSlot}
+            onChange={setSlot}
+            showDates={showDates}
+            onToggle={() => setShowDates(!showDates)}
+          />
         )}
 
         {direction === "ritiro" && (
@@ -495,12 +458,7 @@ function SheetBody({
             <CalendarDays aria-hidden />
             <AlertTitle>La data di ritiro non è più disponibile</AlertTitle>
             <AlertDescription>
-              <p>
-                Primo ritiro: {longDay(requote.next.pickupDate)}, {PICKUP_RANGE_LABELS[requote.next.pickupRange]}
-                {requote.previous.costCents !== null && requote.previous.costCents !== requote.next.costCents
-                  ? `. Il prezzo è cambiato: ora ${formatEuro(requote.next.costCents)} (prima ${formatEuro(requote.previous.costCents)}).`
-                  : "."}
-              </p>
+              <p>{requoteText(requote, false)}</p>
               <Button type="button" variant="outline" className="mt-2 h-11 md:h-8" disabled={quoting} onClick={() => acceptRequote(requote)}>
                 Usa questa data
               </Button>
@@ -570,30 +528,4 @@ function SheetBody({
       </div>
     </>
   );
-}
-
-
-/**
- * Outcome toast of a confirmation or payment (UX §12.3): "Ritiro prenotato: GLS, mercoledì 9
- * dicembre in mattinata." / "Spedizione prenotata: BRT passa in laboratorio lunedì 14 dicembre,
- * pomeriggio." [Stampa etichetta]; a shipment left to pay says so.
- */
-export function announceBooked(s: ShipmentView, payLater = false): void {
-  if (s.status === "creata") {
-    toast(payLater ? "Spedizione salvata: da pagare." : "Credito insufficiente: spedizione salvata, da pagare.");
-    return;
-  }
-  const wa = s.whatsappUrl;
-  const whatsapp = wa ? { label: "Avvisa su WhatsApp", onClick: () => window.open(wa, "_blank", "noopener") } : undefined;
-  if (s.direction === "ritiro") {
-    const when = s.pickupDate ? `, ${longDay(s.pickupDate)}${s.pickupRange ? ` ${RANGE_IN_SENTENCE[s.pickupRange]}` : ""}` : "";
-    toast.success(`Ritiro prenotato: ${s.carrier ?? "corriere"}${when}.`, { action: whatsapp });
-    return;
-  }
-  const day = s.pickupDate ? ` ${longDay(s.pickupDate)}${s.pickupRange ? `, ${PICKUP_RANGE_LABELS[s.pickupRange]}` : ""}` : "";
-  const label = s.labelUrl;
-  toast.success(`Spedizione prenotata: ${s.carrier ?? "il corriere"} passa in laboratorio${day}.`, {
-    // printing comes first; WhatsApp stays in the card's menu
-    action: label ? { label: "Stampa etichetta", onClick: () => window.open(label, "_blank", "noopener") } : whatsapp,
-  });
 }
