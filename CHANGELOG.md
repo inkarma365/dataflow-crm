@@ -29,6 +29,14 @@ Regole:
   finestra coprirebbe le pagine degli altri test; `news.spec.ts` le riapre.
 - E2E: la porta si sceglie con `E2E_PORT` (predefinita 3100), per più checkout in parallelo.
 
+### Correzioni
+
+- `conditions-editor.tsx`: il contatore usa `useGrouping: "always"`. In `it-IT` server e browser
+  possono raggruppare diversamente i numeri di quattro cifre (come già in `lib/format.ts`).
+- E2E `edit.spec` «Assegnatari»: falliva nella suite completa perché `guard.spec` lascia un utente
+  di prova attivo e le pratiche nuove vengono assegnate anche a lui. Il test ora tiene solo i due
+  utenti iniziali.
+
 ## 2026-12-05
 
 ### Email ai clienti attive (solo configurazione)

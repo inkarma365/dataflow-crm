@@ -40,7 +40,8 @@ type Form = { rd: string; re: string; custodyDays: string; workCopyDays: string 
 
 const PREVIEW_URL = "/impostazioni/condizioni/anteprima";
 const WS: Workspace[] = ["rd", "re"];
-const nf = new Intl.NumberFormat("it-IT");
+// "always": engines disagree on grouping four digits in it-IT, so server and browser would differ
+const nf = new Intl.NumberFormat("it-IT", { useGrouping: "always" });
 const toForm = (v: ConditionsValues): Form => ({ ...v, custodyDays: String(v.custodyDays), workCopyDays: String(v.workCopyDays) });
 
 /** Settings → Condizioni: RD/RE texts printed on the receipt, durations, PDF preview of the unsaved text. */

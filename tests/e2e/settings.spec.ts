@@ -231,7 +231,7 @@ test("conditions: live count, unsaved guard and admin-only PDF preview of the un
   const rd = page.getByRole("region", { name: "Recupero dati" });
   const text = rd.getByLabel("Condizioni Recupero dati");
   const before = (await text.inputValue()).length;
-  const nf = new Intl.NumberFormat("it-IT");
+  const nf = new Intl.NumberFormat("it-IT", { useGrouping: "always" });
   await expect(rd.getByTestId("char-count")).toContainText(`${nf.format(before)} /`);
   await text.fill(`${marker} entro {{custodyDays}} giorni.`);
   await expect(rd.getByTestId("char-count")).toContainText(`${nf.format(`${marker} entro {{custodyDays}} giorni.`.length)} /`);

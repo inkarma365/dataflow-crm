@@ -109,6 +109,12 @@ test("Assegnatari: add and remove; the last one cannot be removed", async ({ pag
   }
   await ensureAssigned("Operatore Test");
   await ensureAssigned("Admin Test");
+  // other specs leave more active users, and a new job goes to all of them: keep just these two
+  const others = list.getByRole("button", { name: /^Rimuovi (?!(Admin|Operatore) Test$)/ });
+  for (let left = await others.count(); left > 0; left--) {
+    await others.first().click();
+    await expect(others).toHaveCount(left - 1);
+  }
 
   await list.getByRole("button", { name: "Rimuovi Admin Test" }).click();
   await expect(list.getByText("Admin Test", { exact: true })).toHaveCount(0);
