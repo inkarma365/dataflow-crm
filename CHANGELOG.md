@@ -13,6 +13,13 @@ Regole:
 
 ## Non ancora pubblicato
 
+### Pulizia del codice (nessun cambio di comportamento)
+
+- `server/shipments.ts` diviso in `server/shipments/` (si importa sempre da `@/server/shipments`).
+- Divisi card e pannello spedizioni, modulo di accettazione e impostazioni spedizioni; tolti
+  duplicati, export inutilizzati e le dipendenze mai importate `react-hook-form` e
+  `@hookform/resolvers`.
+
 ### Novità per chi usa il CRM
 
 - Tabella `news_seen` (`userId`, `lastSeen`, `seenAt`), migrazione `20261205131143_news_seen`
@@ -31,6 +38,10 @@ Regole:
 
 ### Correzioni
 
+- Spedizioni: `shipment.pfAccount` ricorda l'account Paccofacile che ha fatto `save` (migrazione
+  `*_shipment_account`, solo `ALTER TABLE ADD`). Con un account diverso non si paga e non si chiede
+  etichetta o dettaglio (`sameOrigin` / `assertSameOrigin` in `server/shipments/core.ts`); va
+  annullata e rifatta. Righe precedenti: `null`, nessun controllo.
 - `conditions-editor.tsx`: il contatore usa `useGrouping: "always"`. In `it-IT` server e browser
   possono raggruppare diversamente i numeri di quattro cifre (come già in `lib/format.ts`).
 - E2E `edit.spec` «Assegnatari»: falliva nella suite completa perché `guard.spec` lascia un utente

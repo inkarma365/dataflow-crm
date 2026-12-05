@@ -98,12 +98,22 @@ export function requireClient(db: Db, deps: Deps): PaccofacileClient {
 
 const ENV_LABEL: Record<ShippingEnvironment, string> = { sandbox: "Prova", live: "Reale" };
 
-export function assertSameEnvironment(s: Shipment, client: PaccofacileClient) {
+export const OTHER_ACCOUNT = "Questa spedizione è stata creata con un altro account Paccofacile: annullala e creane una nuova.";
+
+const otherAccount = (s: Shipment, client: PaccofacileClient) => s.pfAccount !== null && s.pfAccount !== client.accountNumber;
+
+/** The client that saved the shipment (Prova / Reale and account): its Paccofacile id means nothing to another one. */
+export function sameOrigin(s: Shipment, client: PaccofacileClient): boolean {
+  return s.environment === client.environment && !otherAccount(s, client);
+}
+
+export function assertSameOrigin(s: Shipment, client: PaccofacileClient) {
   if (s.environment !== client.environment) {
     throw new UserError(
       `Questa spedizione è stata creata in ${ENV_LABEL[s.environment]}, ora le spedizioni sono in ${ENV_LABEL[client.environment]}: annullala e creane una nuova.`,
     );
   }
+  if (otherAccount(s, client)) throw new UserError(OTHER_ACCOUNT);
 }
 
 export type JobRow = { id: string; code: string; status: typeof job.$inferSelect.status };

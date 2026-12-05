@@ -349,6 +349,7 @@ export function createPaccofacileClient(
 
   return {
     environment: config.environment,
+    accountNumber: config.accountNumber,
     account: async () => parseAccount(await call("GET", "service/customers/account", undefined, PROBE)),
     credit: async () => parseCredit(await call("GET", "service/customers/credit", undefined, PROBE)),
     carriers: async () => parseCarriers(await call("GET", "service/carriers", undefined, PROBE)),

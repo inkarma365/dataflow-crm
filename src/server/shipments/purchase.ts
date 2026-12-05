@@ -17,7 +17,7 @@ import type { BuyBody, PaccofacileClient, QuoteService } from "@/server/paccofac
 import { getSettings, type Settings } from "@/server/settings";
 import {
   addSystemNote,
-  assertSameEnvironment,
+  assertSameOrigin,
   BILLING_MISSING,
   BUY_FAILED,
   BUY_UNCERTAIN,
@@ -107,7 +107,7 @@ export async function confirmShipment(db: Db, raw: ConfirmShipmentInput, byUserI
 
     if (s.status === "creata") {
       // already saved: only the customer price may change, then pay (never a second save)
-      assertSameEnvironment(s, client);
+      assertSameOrigin(s, client);
       assertSameSaved(s, v, raw.insuranceCents !== undefined, pickupNeedsCheck(s.pickupDate, deps.now()));
       const cost = s.costCents ?? 0;
       const priced = update(db, s.id, { pricingMode: v.pricingMode, customerPriceCents: customerPrice(v.pricingMode, cost, v.customerPriceCents ?? null), updatedAt: deps.now() });
@@ -224,6 +224,7 @@ async function saveAndBuy(
       buyStartedAt: null,
       saveStartedAt: now,
       environment: client.environment,
+      pfAccount: client.accountNumber,
       sender,
       recipient,
       parcels,
@@ -306,7 +307,7 @@ export async function payShipment(db: Db, raw: PayShipmentInput, byUserId: strin
     if (s.status !== "creata" || !s.pfShipmentId) throw new UserError(statusError(s));
     if (v.expectedCostCents !== s.costCents) throw new UserError(PAY_CHANGED);
     const client = requireClient(db, deps);
-    assertSameEnvironment(s, client);
+    assertSameOrigin(s, client);
     const settings = getSettings(db);
     const billing = billingFor(settings, client.environment);
     const notify = v.notifyCustomer ?? true;

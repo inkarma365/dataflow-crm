@@ -5,7 +5,7 @@ import { SHIPPING_TEMPLATE_LABELS } from "@/domain/defaults";
 import { errorResolutions, type ErrorResolution } from "@/domain/shipping";
 import type { Deps } from "@/server/deps";
 import { UserError } from "@/server/errors";
-import { addSystemNote, done, load, loadJob, logSafe, NOTE_SUBJECT, recoverInterrupted, subjectDone, update, withLock } from "./core";
+import { addSystemNote, done, load, loadJob, logSafe, NOTE_SUBJECT, recoverInterrupted, sameOrigin, subjectDone, update, withLock } from "./core";
 import { idInput, idOnly } from "./inputs";
 import { labelAttachments, labelStep } from "./labels";
 import { sendShipmentEmail } from "./messages";
@@ -134,7 +134,7 @@ export async function resolveShipmentError(db: Db, raw: ResolveShipmentErrorInpu
     if (row.direction === "ritorno") createReturnEvent(db, row, byUserId, deps);
     let emailSent = false;
     const client = deps.shipping(db);
-    if (client && client.environment === row.environment) {
+    if (client && sameOrigin(row, client)) {
       try {
         const r = await labelStep(db, row.id, client, byUserId, deps);
         row = r.shipment;

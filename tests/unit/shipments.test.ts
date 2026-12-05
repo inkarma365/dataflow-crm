@@ -34,6 +34,7 @@ import {
   payShipment,
   quotePreview,
   quoteShipment,
+  OTHER_ACCOUNT,
   refreshLabel,
   resolveShipmentError,
   ALREADY_ACTIVE,
@@ -1062,6 +1063,29 @@ describe("review regressions", () => {
     const before = s.paccofacile.calls.detail ?? 0;
     await refreshLabel(s.db, { shipmentId: paid.id }, "u1", s.deps).catch(() => null);
     expect(s.paccofacile.calls.detail ?? 0).toBe(before);
+  });
+
+  it("saved by another Paccofacile account → never paid, its label never asked", async () => {
+    const s = setup();
+    const d = draft(s);
+    await confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis", payLater: true }, "u1", s.deps);
+    expect(row(s, d.id).pfAccount).toBe("FAKE");
+    const base = s.deps.shipping(s.db)!;
+    const deps = { ...s.deps, shipping: () => ({ ...base, accountNumber: "OTHER" }) } as Deps;
+    const cost = row(s, d.id).costCents;
+    await expect(payShipment(s.db, { shipmentId: d.id, expectedCostCents: cost }, "u1", deps)).rejects.toThrow(OTHER_ACCOUNT);
+    await expect(confirmShipment(s.db, { shipmentId: d.id, serviceId: 108, pricingMode: "gratis" }, "u1", deps)).rejects.toThrow(OTHER_ACCOUNT);
+    expect(s.paccofacile.calls.buy ?? 0).toBe(0);
+
+    const s2 = setup();
+    s2.paccofacile.labelReadyAfter = 99;
+    const paid = await bought(s2);
+    const calls = () => [s2.paccofacile.calls.label ?? 0, s2.paccofacile.calls.detail ?? 0];
+    const before = calls();
+    const other = s2.deps.shipping(s2.db)!;
+    await refreshLabel(s2.db, { shipmentId: paid.id }, "u1", { ...s2.deps, shipping: () => ({ ...other, accountNumber: "OTHER" }) } as Deps);
+    expect(calls()).toEqual(before);
+    expect(row(s2, paid.id).status).toBe("pagata");
   });
 
   it("label download: a shipment delivered meanwhile stays consegnata", async () => {

@@ -142,6 +142,8 @@ export type DetailResult = { trackingNumbers: string[]; raw: unknown };
 
 export interface PaccofacileClient {
   readonly environment: ShippingEnvironment;
+  /** Account number of the credentials in use. */
+  readonly accountNumber: string;
   account(): Promise<Account>;
   credit(): Promise<Credit>;
   carriers(): Promise<Carrier[]>;

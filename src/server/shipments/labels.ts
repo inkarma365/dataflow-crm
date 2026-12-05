@@ -8,7 +8,7 @@ import { uploadsDir } from "@/server/attachments";
 import type { Deps } from "@/server/deps";
 import { UserError } from "@/server/errors";
 import type { PaccofacileClient } from "@/server/paccofacile/types";
-import { addSystemNote, isShipmentBusy, load, loadJob, logSafe, NOTE_SUBJECT, OF_SHIPMENT, recoverInterrupted, requireClient, SYSTEM_ACTOR, update, withLock, type Shipment } from "./core";
+import { addSystemNote, isShipmentBusy, load, loadJob, logSafe, NOTE_SUBJECT, OF_SHIPMENT, recoverInterrupted, requireClient, sameOrigin, SYSTEM_ACTOR, update, withLock, type Shipment } from "./core";
 import { idInput } from "./inputs";
 import { sendShipmentEmail } from "./messages";
 import { viewOf, type ShipmentResult } from "./view";
@@ -73,8 +73,8 @@ export async function labelStep(db: Db, id: string, client: PaccofacileClient, a
     return update(db, s.id, { labelAttempts: attempts, labelNextAttemptAt: next, updatedAt: now });
   };
 
-  // a shipment of the other environment (Prova / Reale): its id means nothing to this client
-  if ((needLabel || needTracking) && s.environment !== client.environment) return { shipment: retryLater(), emailSent: false };
+  // saved in the other environment (Prova / Reale) or by another account: its id means nothing to this client
+  if ((needLabel || needTracking) && !sameOrigin(s, client)) return { shipment: retryLater(), emailSent: false };
   let files: LabelFile[] | null = null;
   if (needLabel) {
     try {

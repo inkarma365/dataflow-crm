@@ -363,6 +363,8 @@ export const shipment = sqliteTable(
     direction: text("direction", { enum: SHIPMENT_DIRECTIONS }).notNull(),
     status: text("status", { enum: SHIPMENT_STATUS_KEYS }).notNull(),
     environment: text("environment", { enum: SHIPPING_ENVIRONMENTS }).notNull(),
+    /** Paccofacile account that sent `save`: `pfShipmentId` means nothing to another one. Null: not saved yet, or unknown. */
+    pfAccount: text("pfAccount"),
     pfShipmentId: integer("pfShipmentId"),
     serviceId: integer("serviceId"),
     carrier: text("carrier"),
