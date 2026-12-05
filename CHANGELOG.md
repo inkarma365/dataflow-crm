@@ -11,7 +11,7 @@ Regole:
 - se la modifica si vede usando il CRM, aggiungi anche la novità in `src/domain/news.ts`;
 - il repository è pubblico: niente indirizzi, utenti o segreti del server.
 
-## Non ancora pubblicato
+## 2026-12-05, terza pubblicazione
 
 Dalla revisione ChatGPT, arrivata dopo la pubblicazione; due difetti presenti da prima, confermati
 da un giudice.
