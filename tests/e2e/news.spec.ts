@@ -77,6 +77,7 @@ test("it never covers the print banner after Salva e stampa", async ({ page }) =
   await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled({ timeout: 30_000 });
   setLastSeen(0); // a release published while the intake is open
   await page.reload();
+  await expect(page.getByRole("button", { name: "Salva", exact: true })).toBeEnabled({ timeout: 30_000 }); // hydrated again
   await fillIntake(page);
   await page.getByRole("button", { name: "Salva e stampa" }).click();
   const banner = page.getByRole("region", { name: "Stampa documenti" });

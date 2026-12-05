@@ -54,6 +54,8 @@ verificata sul codice da un agente giudice; applicate solo quelle confermate.
   possono raggruppare diversamente i numeri di quattro cifre (come già in `lib/format.ts`).
 - Test `events.test.ts` sul link del calendario: falliva circa una volta su 16, quando il token
   iniziava per caso con il nonce codificato. Ora controlla che nel database ci siano i soli 16 byte.
+- E2E `news.spec`, banner di stampa: dopo il `reload` aspetta l'idratazione (in CI su mobile
+  scriveva nel modulo troppo presto).
 - E2E `edit.spec` «Assegnatari»: falliva nella suite completa perché `guard.spec` lascia un utente
   di prova attivo e le pratiche nuove vengono assegnate anche a lui. Il test ora tiene solo i due
   utenti iniziali.
